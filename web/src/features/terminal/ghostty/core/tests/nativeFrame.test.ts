@@ -61,6 +61,41 @@ function withSpaces(bytes: Uint8Array, first: number, end: number) {
 }
 
 describe("native terminal model", () => {
+  it("owns bitmap pixels across placement changes and clears them on presentation reset", () => {
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const packet = (words: number[]) => {
+      const frame = wireFrame(0, true, "A");
+      const bytes = new Uint8Array(frame.length + words.length * 4);
+      bytes.set(frame);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(0, bytes.length, true);
+      bytes[8] |= 4;
+      words.forEach((value, i) =>
+        view.setUint32(frame.length + 4 * i, value, true),
+      );
+      return bytes;
+    };
+    const bytes = packet([
+      1, 7, 1, 1, 4, 0xff336699, 1, 7, 1, 7, 2, 0, -1, 0, 0, 10, 20, 0, 0, 1, 1,
+    ]);
+    model.apply(decodeNativeFrame(bytes));
+    bytes.fill(0);
+    expect(model.images?.placements[0][3]).toBe(-1);
+    const image = model.images?.bitmaps.get(7);
+    expect(image?.pixels[0]).toBe(153);
+    model.apply(decodeNativeFrame(packet([0, 1, 7, 0])));
+    expect(model.images?.bitmaps.get(7)).toBe(image);
+    expect(model.images?.placements).toEqual([]);
+    model.resetPresentation();
+    expect(model.images).toBeUndefined();
+    expect(() => decodeNativeFrame(packet([1, 1, 0, 1, 4]))).toThrow();
+  });
   it("uses a cancelled read only after the shell exits", async () => {
     const writer = new BoundedPtyWriter(vi.fn());
     const session = {

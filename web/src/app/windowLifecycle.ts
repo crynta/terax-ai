@@ -1,10 +1,9 @@
+import { activeTerminalCwd } from "@/core/activeTerminalCwd";
 import { createCloseController, reportError } from "@/app/close";
 import {
-  type AgentEntity,
   type AgentFocus_Deserialize,
   type AgentNotification,
   commands,
-  type PaneNode,
   type Tab,
 } from "@/core/commands";
 import { listenForAgentNotificationEffects } from "@/features/agents";
@@ -18,19 +17,10 @@ type Options = {
   disposeLeaves?(ids: number[]): void;
   activeTab: () => Tab | null | undefined;
   root: () => string | null | undefined;
-  agents: () => Readonly<Record<string, AgentEntity | undefined>> | undefined;
   assistantVisible: () => boolean;
   visiblePaneIds?: () => readonly number[] | undefined;
   activateAgent: (notification: AgentNotification) => void | Promise<void>;
 };
-
-function paneCwd(node: PaneNode, id: number): string | null | undefined {
-  if (node.kind === "leaf") return node.id === id ? node.cwd : undefined;
-  for (const child of node.children) {
-    const cwd = paneCwd(child, id);
-    if (cwd !== undefined) return cwd;
-  }
-}
 
 function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "/";
@@ -41,10 +31,7 @@ function windowTitle(
   root: string | null | undefined,
 ) {
   const project = root ? basename(root) : "";
-  const cwd =
-    tab?.kind === "terminal"
-      ? (paneCwd(tab.tree, tab.activeLeafId) ?? tab.cwd)
-      : null;
+  const cwd = activeTerminalCwd(tab);
   const label = cwd ? basename(cwd) : tab?.title;
   return project && label && project !== label
     ? `${project} — ${label}`
@@ -101,12 +88,10 @@ export function createWindowLifecycle(options: Options) {
   const visible = createMemo(
     () => {
       const tab = options.activeTab();
-      if (!documentVisible() || tab?.kind !== "terminal") return [];
-      const leaves = paneLeafIds(tab.tree);
+      if (!documentVisible()) return [];
       const presented = options.visiblePaneIds?.();
-      return presented
-        ? leaves.filter((leaf) => presented.includes(leaf))
-        : leaves;
+      if (presented) return [...presented];
+      return tab?.kind === "terminal" ? paneLeafIds(tab.tree) : [];
     },
     { equals: sameIds },
   );
@@ -137,30 +122,6 @@ export function createWindowLifecycle(options: Options) {
       if (facts) void publishFocus(facts);
     },
   );
-
-  const acknowledged = createMemo(
-    () => {
-      if (!focused()) return [];
-      const leaves = new Set(visible());
-      if (!leaves.size) return [];
-      const ids = new Set<number>();
-      for (const entity of Object.values(options.agents() ?? {})) {
-        if (
-          entity?.ptyId != null &&
-          entity.leafId != null &&
-          leaves.has(entity.leafId) &&
-          (entity.activity === "attention" || entity.activity === "finished")
-        )
-          ids.add(entity.ptyId);
-      }
-      return Array.from(ids).sort((a, b) => a - b);
-    },
-    { equals: sameIds },
-  );
-  createEffect(acknowledged, (ptyIds) => {
-    if (native && ptyIds.length)
-      void commands.agentAcknowledge({ kind: "activity", ptyIds }).catch(log);
-  });
 
   const title = createMemo(() =>
     windowTitle(options.activeTab(), options.root()),

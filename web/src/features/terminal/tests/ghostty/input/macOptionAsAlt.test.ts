@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { coerceMacOptionAsAlt, optionActsAsMeta } from "../../../ghostty/input/macOptionAsAlt";
+import {
+  coerceMacOptionAsAlt,
+  optionActsAsMeta,
+} from "../../../ghostty/input/macOptionAsAlt";
 
 describe("coerceMacOptionAsAlt", () => {
   it.each([

@@ -16,6 +16,7 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
             hub: state.hub.clone(),
             class: PresentationClass::Hidden,
             signal: Arc::new(|_| {}),
+            title: Box::new(|_| {}),
             notify: Arc::new(|_| {}),
             pane_id,
             link: agent_detect::AgentLink::new(),
@@ -106,6 +107,48 @@ fn closing_all_ptys_spares_other_webviews_and_drops_only_the_callers_opens() {
     if let Some(session) = state.take(2) {
         reap(2, session, "test cleanup");
     }
+}
+
+#[test]
+fn opening_a_terminal_can_publish_without_blocking_a_concurrent_agent_read() {
+    let state = Arc::new(PtyState::default());
+    let session = open_in_pane(&state, 1, "main", Some(7));
+    state.sessions.write().unwrap().remove(&1);
+    state
+        .begin_open(1, Arc::from("main"), Some(7), || true)
+        .unwrap();
+    let mut readable = false;
+    state
+        .finish_open(1, &session, || {
+            readable = state
+                .sessions
+                .try_read()
+                .is_ok_and(|map| !map.contains_key(&1));
+            assert!(state.pending_opens.try_lock().is_err());
+        })
+        .unwrap();
+    assert_eq!(state.pane_pty("main", 7), Some(1));
+    state.close_all("main");
+    assert!(readable);
+}
+
+#[tokio::test]
+async fn erased_draft_stays_ineligible_until_a_confirmed_submit() {
+    let state = Arc::new(PtyState::default());
+    let session = open_in_pane(&state, 1, "main", Some(1));
+    session.write(b"\r".to_vec()).await.unwrap();
+    state.submitted(1);
+    assert!(state.agent_input_clean(1));
+    session.write(b"draft".to_vec()).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    session.write(vec![0x7f; 5]).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    session.write(b"\r".to_vec()).await.unwrap();
+    assert!(!state.agent_input_clean(1));
+    state.submitted(1);
+    assert!(state.agent_input_clean(1));
+    state.close_all("main");
+    assert!(!state.agent_input_clean(1));
 }
 
 #[tokio::test]

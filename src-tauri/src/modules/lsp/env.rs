@@ -1,40 +1,66 @@
 //! GUI-launched apps get a bare PATH on macOS, and servers like
 //! typescript-language-server need the user's PATH themselves to find
 //! `node`. Capture the login shell env once, reuse for detect and spawn.
+//! What it does not know is looked up in the PATH of an interactive shell:
+//! many installers write only to `.zshrc` or `.bashrc`.
 
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Two rows that miss a program at the same moment ask one shell.
+const AGAIN: Duration = Duration::from_secs(2);
+
+type Env = Arc<HashMap<String, String>>;
+static ENV: Mutex<Option<Env>> = Mutex::new(None);
 
 /// Empty on Windows (full user env is inherited there) or if capture failed.
-pub fn server_env_overlay() -> &'static HashMap<String, String> {
-    static ENV: OnceLock<HashMap<String, String>> = OnceLock::new();
-    ENV.get_or_init(|| {
-        #[cfg(unix)]
-        {
-            match capture_login_env() {
-                Some(env) => env,
-                None => {
-                    log::warn!("lsp: login shell env capture failed, using process env");
-                    HashMap::new()
-                }
-            }
-        }
-        #[cfg(windows)]
-        {
-            HashMap::new()
-        }
+pub fn server_env_overlay() -> Env {
+    ENV.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(|| Arc::new(login_env()))
+        .clone()
+}
+
+#[cfg(windows)]
+fn login_env() -> HashMap<String, String> {
+    HashMap::new()
+}
+
+#[cfg(unix)]
+fn login_env() -> HashMap<String, String> {
+    capture(&shell(), &["-l", "-c"], |_| {}).unwrap_or_else(|| {
+        log::warn!("lsp: login shell env capture failed, using process env");
+        HashMap::new()
     })
 }
 
 pub fn resolve_binary(command: &str) -> Option<PathBuf> {
+    resolve(command, Duration::MAX)
+}
+
+/// Also finds what was installed since Terax opened.
+pub fn resolve_new_binary(command: &str) -> Option<PathBuf> {
+    resolve(command, AGAIN)
+}
+
+fn resolve(command: &str, fresh: Duration) -> Option<PathBuf> {
     let command = command.trim();
     if command.is_empty() {
         return None;
     }
+    find(command).or_else(|| {
+        look_further(fresh);
+        find(command)
+    })
+}
+
+fn find(command: &str) -> Option<PathBuf> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let path = server_env_overlay()
         .get("PATH")
@@ -43,68 +69,211 @@ pub fn resolve_binary(command: &str) -> Option<PathBuf> {
     which::which_in(command, path, cwd).ok()
 }
 
+/// Adds the folders only an interactive shell knows, unless that was done less
+/// than `fresh` ago. Only its PATH is taken: other variables of an interactive
+/// shell, such as keys, are not for programs that Terax starts.
+fn look_further(fresh: Duration) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.is_some_and(|at| at.elapsed() < fresh) {
+        return;
+    }
+    if let Some(path) = wider_path() {
+        let known = server_env_overlay();
+        let current = known
+            .get("PATH")
+            .cloned()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
+        let joined = join(&path, &current);
+        if joined != current {
+            let mut env = HashMap::clone(&known);
+            env.insert("PATH".into(), joined);
+            *ENV.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(env));
+        }
+    }
+    *last = Some(Instant::now());
+}
+
+/// `first`, then the folders only `second` has.
+fn join(first: &str, second: &str) -> String {
+    let mut folders: Vec<PathBuf> = vec![];
+    for folder in std::env::split_paths(first).chain(std::env::split_paths(second)) {
+        if !folder.as_os_str().is_empty() && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    std::env::join_paths(folders)
+        .ok()
+        .and_then(|path| path.into_string().ok())
+        .unwrap_or_else(|| second.into())
+}
+
 #[cfg(unix)]
-fn capture_login_env() -> Option<HashMap<String, String>> {
+fn shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .map_or_else(|| "/bin/sh".into(), PathBuf::from)
+}
+
+#[cfg(unix)]
+fn wider_path() -> Option<String> {
+    let path = capture(&shell(), &["-l", "-i", "-c"], |_| {})?.remove("PATH");
+    if path.is_none() {
+        log::warn!("lsp: the interactive shell has no PATH");
+    }
+    path
+}
+
+/// An installer changes the PATH of the user in the registry, not here.
+#[cfg(windows)]
+fn wider_path() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ,
+        RRF_RT_REG_SZ,
+    };
+    fn read(root: HKEY, key: &str) -> Option<String> {
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (key, name) = (wide(key), wide("Path"));
+        let mut buffer = vec![0u16; 32 * 1024];
+        let mut bytes = (buffer.len() * 2) as u32;
+        // Expands variables such as %USERPROFILE%.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        buffer.truncate(bytes as usize / 2);
+        Some(
+            String::from_utf16_lossy(&buffer)
+                .trim_end_matches('\0')
+                .to_owned(),
+        )
+    }
+    let machine = read(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    );
+    let user = read(HKEY_CURRENT_USER, "Environment");
+    match (machine, user) {
+        (Some(machine), Some(user)) => Some(join(&machine, &user)),
+        (one, other) => one.or(other),
+    }
+}
+
+/// The environment a shell ends up with. It runs in a session of its own, so an
+/// interactive one can neither take the terminal nor wait for it.
+#[cfg(unix)]
+fn capture(
+    shell: &Path,
+    flags: &[&str],
+    prepare: impl FnOnce(&mut std::process::Command),
+) -> Option<HashMap<String, String>> {
     use shared_child::SharedChild;
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    use std::sync::Arc;
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut cmd = Command::new(&shell);
-    cmd.args(["-l", "-c", "/usr/bin/env -0"])
+    // The files a shell reads may print, before the list and after it.
+    const MARK: &str = "__TERAX_ENV__";
+    let mut cmd = Command::new(shell);
+    cmd.args(flags)
+        .arg(format!(
+            "printf %s {MARK}; /usr/bin/env -0; printf %s {MARK}"
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    prepare(&mut cmd);
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
 
     let child = Arc::new(SharedChild::spawn(&mut cmd).ok()?);
     let mut stdout = child.take_stdout()?;
     let (tx, rx) = mpsc::channel();
+    let shell = Arc::clone(&child);
     std::thread::Builder::new()
         .name("terax-lsp-env-capture".into())
         .spawn(move || {
+            // Something started by those files can hold the pipe open, so the
+            // second mark ends the list and not the end of the output.
+            let mark = MARK.as_bytes();
             let mut buf = Vec::with_capacity(8 * 1024);
-            let _ = stdout.read_to_end(&mut buf);
-            let _ = tx.send(buf);
+            let mut chunk = [0u8; 4096];
+            let end = loop {
+                let start = find_bytes(&buf, mark).map(|at| at + mark.len());
+                if let Some(start) = start {
+                    if let Some(end) = find_bytes(&buf[start..], mark) {
+                        break Some(buf[start..start + end].to_vec());
+                    }
+                }
+                match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break None,
+                    Ok(read) => buf.extend_from_slice(&chunk[..read]),
+                }
+            };
+            let _ = tx.send(end);
+            let _ = shell.wait();
         })
         .ok()?;
 
-    let bytes = match rx.recv_timeout(CAPTURE_TIMEOUT) {
-        Ok(b) => {
-            let _ = child.wait();
-            b
+    let Ok(bytes) = rx.recv_timeout(CAPTURE_TIMEOUT) else {
+        log::warn!("lsp: shell env capture timed out after {CAPTURE_TIMEOUT:?}");
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
         }
-        Err(_) => {
-            log::warn!("lsp: login shell env capture timed out after {CAPTURE_TIMEOUT:?}");
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
+        return None;
     };
 
-    let env: HashMap<String, String> = bytes
+    let env: HashMap<String, String> = bytes?
         .split(|&b| b == 0)
-        .filter(|chunk| !chunk.is_empty())
         .filter_map(|chunk| {
-            let s = std::str::from_utf8(chunk).ok()?;
-            let (k, v) = s.split_once('=')?;
-            if k.is_empty() {
-                return None;
-            }
-            Some((k.to_string(), v.to_string()))
+            let (k, v) = std::str::from_utf8(chunk).ok()?.split_once('=')?;
+            (!k.is_empty()).then(|| (k.to_string(), v.to_string()))
         })
         .collect();
-    if env.is_empty() {
-        return None;
-    }
-    Some(env)
+    (!env.is_empty()).then_some(env)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn folders_keep_their_order_and_appear_once() {
+        let path = |folders: &[&str]| {
+            std::env::join_paths(folders)
+                .unwrap()
+                .into_string()
+                .unwrap()
+        };
+        assert_eq!(
+            join(&path(&["/c", "/a"]), &path(&["/a", "/b", "/c"])),
+            path(&["/c", "/a", "/b"])
+        );
+        assert_eq!(join("", &path(&["/a"])), path(&["/a"]));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn resolve_binary_finds_sh() {
         let p = resolve_binary("sh").expect("sh must resolve");
@@ -116,5 +285,48 @@ mod tests {
         assert!(resolve_binary("").is_none());
         assert!(resolve_binary("   ").is_none());
         assert!(resolve_binary("terax-definitely-not-a-real-binary").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_set_only_for_interactive_shells_is_found_through_noise_and_stray_children() {
+        for (shell, file) in [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let home = tempfile::tempdir().unwrap();
+            // Ubuntu's .bashrc stops like this in a shell that is not interactive.
+            std::fs::write(
+                home.path().join(file),
+                "case $- in *i*) ;; *) return;; esac\necho 'Welcome back'\nsleep 30 &\nexport PATH=\"$HOME/.local/bin:$PATH\" SECRET=1\n",
+            )
+            .unwrap();
+            let at_home = |cmd: &mut std::process::Command| {
+                cmd.env("HOME", home.path()).env_remove("ZDOTDIR");
+            };
+            let bin = home.path().join(".local/bin");
+            let has = |env: &HashMap<String, String>| {
+                std::env::split_paths(&env["PATH"]).any(|folder| folder == bin)
+            };
+            let started = Instant::now();
+            assert!(!has(
+                &capture(Path::new(shell), &["-l", "-c"], at_home).unwrap()
+            ));
+            assert!(has(&capture(
+                Path::new(shell),
+                &["-l", "-i", "-c"],
+                at_home
+            )
+            .unwrap()));
+            assert!(started.elapsed() < Duration::from_secs(8), "{shell}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_fails_is_no_environment() {
+        let missing = Path::new("/nowhere/shell");
+        assert!(capture(missing, &["-l", "-c"], |_| {}).is_none());
+        assert!(capture(Path::new("/usr/bin/true"), &["-l", "-c"], |_| {}).is_none());
     }
 }

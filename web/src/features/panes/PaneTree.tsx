@@ -10,7 +10,7 @@ import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
 } from "@/core/terminalResizeInteraction";
-import { Button } from "@/ui/button";
+import { CardControls } from "./WorkspaceCards";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -20,6 +20,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   For,
   onSettled,
   Show,
@@ -75,6 +76,7 @@ export function capturePaneBounds(container: ParentNode): PaneBounds[] {
 type TerminalProps = {
   tab: TerminalTab;
   visible: boolean;
+  focused: boolean;
   maximized: number | undefined;
   toggleMaximize(leafId: number): void;
   focusLeaf(leafId: number): void;
@@ -85,7 +87,8 @@ type TerminalProps = {
 
 function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
   let element!: HTMLDivElement;
-  const focused = () => props.leaf.id === props.terminal.tab.activeLeafId;
+  const focused = () =>
+    props.terminal.focused && props.leaf.id === props.terminal.tab.activeLeafId;
   const focus = () => props.terminal.focusLeaf(props.leaf.id);
   const visible = () =>
     props.terminal.visible &&
@@ -147,20 +150,12 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
         runtime={props.terminal.runtime}
       />
       <Show when={props.terminal.tab.tree.kind === "split"}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          class={[
-            "absolute z-10 bg-background opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100",
-            props.terminal.tab.blocks ? "bottom-2 left-2" : "top-2 right-2",
-          ]}
-          onClick={() => props.terminal.toggleMaximize(props.leaf.id)}
-        >
-          {props.terminal.maximized === props.leaf.id
-            ? "Restore panes"
-            : "Maximize pane"}
-        </Button>
+        <span class="legacy-pane-tools">
+          <CardControls
+            maximize={() => props.terminal.toggleMaximize(props.leaf.id)}
+            maximized={props.terminal.maximized === props.leaf.id}
+          />
+        </span>
       </Show>
     </div>
   );
@@ -242,7 +237,7 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
                 data-pane-hidden={
                   props.terminal.maximized !== undefined ? "true" : undefined
                 }
-                class="bg-border/50 transition-colors duration-[var(--dur-fast)] after:w-3 hover:bg-border"
+                class="pane-divider bg-frame transition-colors duration-[var(--dur-fast)]"
               />
             </Show>
             <ResizablePanel
@@ -286,6 +281,7 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
 function TerminalTree(props: {
   tab: TerminalTab;
   visible: boolean;
+  focused: boolean;
   registry?: PaneContentRegistry;
   runtime?: PaneRuntime;
   onError?(error: unknown): void;
@@ -302,6 +298,8 @@ function TerminalTree(props: {
       ? id
       : undefined;
   };
+  const mountedId = untrack(() => props.tab.id);
+  onCleanup(() => props.onVisibleLeavesChanged?.(mountedId, []));
   let pendingFocus: { leafId: number } | undefined;
 
   createEffect(
@@ -350,7 +348,7 @@ function TerminalTree(props: {
   }
 
   const activeLeaf = createMemo(() =>
-    props.visible ? props.tab.activeLeafId : undefined,
+    props.focused && props.visible ? props.tab.activeLeafId : undefined,
   );
   createEffect(
     () => props.tab.activeLeafId,
@@ -373,6 +371,11 @@ function TerminalTree(props: {
     <div
       ref={element}
       data-pane-tab={props.tab.id}
+      data-pane-split={
+        props.tab.tree.kind === "split" && maximized() === undefined
+          ? ""
+          : undefined
+      }
       class="relative h-full w-full"
     >
       <TerminalNode
@@ -383,6 +386,9 @@ function TerminalTree(props: {
           },
           get visible() {
             return props.visible;
+          },
+          get focused() {
+            return props.focused;
           },
           get maximized() {
             return maximized();
@@ -412,6 +418,7 @@ function TerminalTree(props: {
 export function PaneTree(props: {
   tab: Tab;
   visible?: boolean;
+  focused?: boolean;
   registry?: PaneContentRegistry;
   runtime?: PaneRuntime;
   onError?(error: unknown): void;
@@ -422,6 +429,7 @@ export function PaneTree(props: {
       kind: props.tab.kind,
       tab: props.tab,
       visible: props.visible ?? true,
+      focused: props.focused ?? true,
     }) as Exclude<PaneContentData, { kind: "terminal" }>;
   return (
     <Show
@@ -437,6 +445,7 @@ export function PaneTree(props: {
       <TerminalTree
         tab={props.tab as TerminalTab}
         visible={props.visible ?? true}
+        focused={props.focused ?? true}
         registry={props.registry}
         runtime={props.runtime}
         onError={props.onError}
