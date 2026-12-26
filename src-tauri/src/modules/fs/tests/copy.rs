@@ -84,6 +84,29 @@ fn copies_files_and_directories_without_removing_sources() {
 }
 
 #[test]
+fn protected_sources_fail_without_publishing_partial_folders() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let direct = src.path().join(".env");
+    let folder = src.path().join("project");
+    let ordinary = src.path().join("notes.txt");
+    std::fs::write(&direct, b"example").unwrap();
+    std::fs::create_dir_all(folder.join(".ssh")).unwrap();
+    std::fs::write(folder.join(".ssh/config"), b"example").unwrap();
+    std::fs::write(folder.join("readme.txt"), b"example").unwrap();
+    std::fs::write(&ordinary, b"keep").unwrap();
+
+    let result = copy(&[direct, folder, ordinary], dest.path(), false);
+    assert_eq!(result.failed.len(), 2);
+    assert!(result
+        .failed
+        .iter()
+        .all(|item| item.message == "copy source is protected"));
+    assert_eq!(result.created, [s(dest.path().join("notes.txt"))]);
+    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn names_files_dotfiles_and_dotted_directories() {
     assert_eq!(copy_name(OsStr::new("a.txt"), 1, false), "a copy.txt");
     assert_eq!(copy_name(OsStr::new("a.txt"), 2, false), "a copy 2.txt");
@@ -259,16 +282,23 @@ fn unsupported_nested_entries_leave_no_partial_directory() {
 
 #[cfg(windows)]
 #[test]
-fn wsl_drvfs_results_keep_workspace_paths() {
+fn wsl_copy_preserves_host_paths_and_requires_absolute_sources() {
+    fn drvfs(path: &Path) -> String {
+        let host = s(std::fs::canonicalize(path).unwrap());
+        format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..])
+    }
+
     let src = tempfile::tempdir().unwrap();
     let dest = tempfile::tempdir().unwrap();
-    std::fs::write(src.path().join("a"), b"a").unwrap();
-    let host = s(std::fs::canonicalize(dest.path()).unwrap());
-    let wsl = format!("/mnt/{}{}", host[..1].to_ascii_lowercase(), &host[2..]);
+    let host = src.path().join("host.txt");
+    let linux = src.path().join("workspace.txt");
+    std::fs::write(&host, b"host").unwrap();
+    std::fs::write(&linux, b"workspace").unwrap();
+    let wsl = drvfs(dest.path());
     let registry = WorkspaceRegistry::default();
     registry.authorize(dest.path()).unwrap();
     let result = copy_batch(
-        vec![s(src.path().join("a"))],
+        vec![s(host), "relative.txt".into(), drvfs(&linux)],
         &wsl,
         &wsl,
         &WorkspaceEnv::Wsl {
@@ -279,6 +309,19 @@ fn wsl_drvfs_results_keep_workspace_paths() {
         true,
     )
     .unwrap();
-    assert!(result.failed.is_empty());
-    assert_eq!(result.created, [format!("{wsl}/a")]);
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].source, "relative.txt");
+    assert_eq!(result.failed[0].message, "copy source must be absolute");
+    assert_eq!(
+        result.created,
+        [format!("{wsl}/host.txt"), format!("{wsl}/workspace.txt")]
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("host.txt")).unwrap(),
+        b"host"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("workspace.txt")).unwrap(),
+        b"workspace"
+    );
 }

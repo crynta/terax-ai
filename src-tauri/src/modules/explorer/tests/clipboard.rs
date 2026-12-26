@@ -19,6 +19,7 @@ fn paste_reads_current_contents_and_keeps_valid_items_in_a_partial_batch() {
         paths,
         &to_canon(&dest),
         &dest,
+        &WorkspaceEnv::Local,
         &FileIndexState::default(),
         true,
     )

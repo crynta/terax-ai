@@ -83,7 +83,14 @@ fn copy_batch(
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
     let dest = copy_destination(dest_dir, root, workspace, registry)?;
-    copy_to_directory(sources, dest_dir, &dest, index, rename_on_conflict)
+    copy_to_directory(
+        sources,
+        dest_dir,
+        &dest,
+        workspace,
+        index,
+        rename_on_conflict,
+    )
 }
 
 /// Copies into an already-authorized canonical destination while using the
@@ -92,6 +99,7 @@ pub(crate) fn copy_to_directory(
     sources: Vec<String>,
     dest_dir: &str,
     dest: &Path,
+    workspace: &WorkspaceEnv,
     index: &FileIndexState,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
@@ -100,7 +108,14 @@ pub(crate) fn copy_to_directory(
     }
     let mut result = CopyResult::default();
     for source in sources {
-        match copy_item(Path::new(&source), dest, rename_on_conflict) {
+        let path = Path::new(&source);
+        let resolved = (source.starts_with('/') && !path.is_absolute())
+            .then(|| resolve_path(&source, workspace));
+        match copy_item(
+            resolved.as_deref().unwrap_or(path),
+            dest,
+            rename_on_conflict,
+        ) {
             Ok(name) => result
                 .created
                 .push(to_canon(Path::new(dest_dir).join(name))),
@@ -133,11 +148,15 @@ fn copy_item(src: &Path, dest: &Path, rename_on_conflict: bool) -> io::Result<Os
             "destination already exists",
         ));
     }
-    if metadata.is_dir() && dest.starts_with(std::fs::canonicalize(src)?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot copy a folder into itself",
-        ));
+    if !metadata.is_symlink() {
+        let actual = std::fs::canonicalize(src)?;
+        check_copy_source(&actual)?;
+        if metadata.is_dir() && dest.starts_with(actual) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot copy a folder into itself",
+            ));
+        }
     }
 
     // Publish only complete items; the same-filesystem rename is no-replace.
@@ -185,6 +204,11 @@ fn publish_copy(
     ))
 }
 
+fn check_copy_source(src: &Path) -> io::Result<()> {
+    super::read_policy::readable(src)
+        .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "copy source is protected"))
+}
+
 fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(io::Error::new(
@@ -192,6 +216,7 @@ fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
             "folder nesting exceeds the copy limit",
         ));
     }
+    check_copy_source(src)?;
     let metadata = std::fs::symlink_metadata(src)?;
     let kind = metadata.file_type();
     if kind.is_symlink() {
