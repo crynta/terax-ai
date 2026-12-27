@@ -21,16 +21,19 @@ type AnchorStyle = Pick<
 export class ImeAnchor {
   private saved: AnchorStyle | null = null;
 
+  private preview: HTMLSpanElement | null = null;
+
   constructor(
-    private readonly style: AnchorStyle,
+    private readonly input: HTMLTextAreaElement,
     private readonly cursorCell: () => AnchorRect | null,
+    private readonly font?: () => string,
   ) {}
 
   begin(): void {
     if (this.saved) return;
     const rect = this.cursorCell();
     if (!rect) return;
-    const { style } = this;
+    const { style } = this.input;
     this.saved = {
       left: style.left,
       top: style.top,
@@ -45,11 +48,49 @@ export class ImeAnchor {
     style.lineHeight = `${rect.height}px`;
   }
 
+  // Mirror only the IME's marked text. The hidden field may also contain a
+  // selected placeholder and its value and selection belong to the webview.
+  update(text: string): void {
+    const { input } = this;
+    if (!this.saved || !input.parentElement) return;
+    if (!this.preview) {
+      if (!text) return;
+      const preview = input.ownerDocument.createElement("span");
+      preview.setAttribute("aria-hidden", "true");
+      const { left, top, lineHeight } = input.style;
+      const room = input.parentElement.clientWidth - parseFloat(left);
+      Object.assign(preview.style, {
+        position: "absolute",
+        pointerEvents: "none",
+        zIndex: "9",
+        left,
+        top,
+        font: this.font?.() ?? "inherit",
+        lineHeight,
+        color: "var(--terminal-foreground)",
+        background: "var(--terminal-background)",
+        whiteSpace: "pre",
+        display: "flex",
+        justifyContent: "flex-end",
+        textDecoration: "underline",
+        width: "max-content",
+        maxWidth: "100%",
+        overflow: "hidden",
+        transform: `translateX(min(0px, calc(${room}px - 100%)))`,
+      });
+      input.after(preview);
+      this.preview = preview;
+    }
+    this.preview.textContent = text;
+  }
+
   end(): void {
+    this.preview?.remove();
+    this.preview = null;
     const saved = this.saved;
     if (!saved) return;
     this.saved = null;
-    const { style } = this;
+    const { style } = this.input;
     style.left = saved.left;
     style.top = saved.top;
     style.width = saved.width;

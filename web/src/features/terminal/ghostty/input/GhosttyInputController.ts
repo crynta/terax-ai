@@ -55,6 +55,7 @@ export type GhosttyInputControllerOptions = {
   readonly model: GhosttyTerminalModelApi;
   readonly input: HTMLTextAreaElement;
   readonly pointerTarget: HTMLElement;
+  readonly imeFont?: () => string;
   readonly cellSize: () => { width: number; height: number };
   /** CSS pixels the drawn grid is moved up inside the pointer target; zero when absent. */
   readonly gridShiftY?: () => number;
@@ -140,9 +141,12 @@ export class GhosttyInputController {
       "IME anchor",
       () => import("./ImeAnchor"),
       ({ ImeAnchor }) => {
-        this.imeAnchor = new ImeAnchor(options.input.style, () =>
-          this.cursorCell(),
+        this.imeAnchor = new ImeAnchor(
+          options.input,
+          () => this.cursorCell(),
+          options.imeFont,
         );
+        if (this.composing) this.imeAnchor.begin();
       },
     );
     this.loadCold(
@@ -249,6 +253,11 @@ export class GhosttyInputController {
       [input, "beforeinput", this.handleTextInput as EventListener],
       [input, "input", this.handleTextInput as EventListener],
       [input, "compositionstart", this.handleCompositionStart],
+      [
+        input,
+        "compositionupdate",
+        this.handleCompositionUpdate as EventListener,
+      ],
       [input, "compositionend", this.handleCompositionEnd as EventListener],
       [input, "paste", this.handlePaste as EventListener],
       [input, "focus", this.handleFocus],
@@ -610,6 +619,12 @@ export class GhosttyInputController {
     this.lastData = "";
     this.composing = true;
     this.imeAnchor?.begin();
+  };
+
+  private readonly handleCompositionUpdate = (
+    event: CompositionEvent,
+  ): void => {
+    this.imeAnchor?.update(event.data);
   };
 
   private readonly handleCompositionEnd = (event: CompositionEvent): void => {

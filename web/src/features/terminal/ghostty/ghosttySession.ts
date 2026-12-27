@@ -37,6 +37,7 @@ import type {
   GhosttyTerminalModelOptions,
 } from "./GhosttyTerminalModel";
 import {
+  fontCss,
   fontSpecKey,
   measureTerminalFont,
   readTerminalGpuTheme,
@@ -990,6 +991,7 @@ function createGhosttyInput(
   return new GhosttyInputController({
     model,
     input: surface.inputElement(),
+    imeFont: () => fontCss(session.font, false, false),
     pointerTarget: surface.eventTarget(),
     cellSize: () => ({
       width: surface.cellSize().width,
