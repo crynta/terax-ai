@@ -53,6 +53,55 @@ afterEach(() => {
 });
 
 describe("Solid terminal session adapter", () => {
+  it.each(["container", "focus"])(
+    "passes focus to the replacement when %s changes first",
+    (first) => {
+      vi.stubGlobal(
+        "requestAnimationFrame",
+        vi.fn(() => 1),
+      );
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const previous = {
+        ...attachment,
+        setPresentation: vi.fn(),
+        dispose: vi.fn(),
+      };
+      session.mount.mockReturnValueOnce(previous);
+      const [container, setContainer] = createSignal(
+        document.createElement("div"),
+      );
+      const [focused, setFocused] = createSignal(false);
+      const dispose = createRoot((dispose) => {
+        createTerminalSession({
+          container,
+          leafId: 7,
+          tabId: 4,
+          focused,
+          visible: () => true,
+          blocks: false,
+        });
+        return dispose;
+      });
+      try {
+        flush();
+        expect(previous.setPresentation).toHaveBeenCalledWith(true, false);
+        previous.setPresentation.mockClear();
+        if (first === "focus") setFocused(true);
+        setContainer(document.createElement("div"));
+        if (first === "container") setFocused(true);
+        flush();
+        expect(previous.dispose).toHaveBeenCalledOnce();
+        expect(previous.setPresentation).not.toHaveBeenCalled();
+        expect(attachment.setPresentation).toHaveBeenCalledExactlyOnceWith(
+          true,
+          true,
+        );
+      } finally {
+        dispose();
+      }
+    },
+  );
+
   it("replays presentation and cursor preferences when the container reattaches", () => {
     vi.stubGlobal(
       "requestAnimationFrame",

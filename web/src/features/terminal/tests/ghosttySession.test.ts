@@ -60,9 +60,9 @@ const createRenderer = vi.hoisted(() =>
     }) => renderer,
   ),
 );
-const failedFallback = vi.hoisted(() => ({
+const fallback = vi.hoisted(() => ({
   backend: "ghostty-webgl",
-  attach: vi.fn(() => {
+  attach: vi.fn((): void => {
     throw new Error("WebGL attachment failed");
   }),
   dispose: vi.fn(),
@@ -109,13 +109,18 @@ vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalRuntime", () => ({
 vi.mock("@/features/terminal/ghostty/gpu/WebGpuTerminalSurface", () => ({
   WebGpuTerminalSurface: { create: createRenderer },
 }));
-vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
+vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", async () => ({
+  replaceSessionSurface: (await import("../ghostty/replaceSessionSurface"))
+    .replaceSessionSurface,
   WebGlTerminalSurface: class {
-    readonly backend = failedFallback.backend;
-    readonly attach = failedFallback.attach;
-    readonly dispose = failedFallback.dispose;
+    readonly backend = fallback.backend;
+    readonly attach = fallback.attach;
+    readonly dispose = fallback.dispose;
     readonly inputElement = renderer.inputElement;
     readonly eventTarget = renderer.eventTarget;
+    readonly setVisible = renderer.setVisible;
+    readonly setFocused = renderer.setFocused;
+    readonly searchController = renderer.searchController;
   },
 }));
 const cancelPendingPastes = vi.hoisted(() => vi.fn());
@@ -786,6 +791,27 @@ it("disposes a renderer returned after leaf closure without disposing its model 
   expect(renderer.attach).not.toHaveBeenCalled();
 });
 
+it("publishes the search controller once when startup falls back to WebGL", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const onSearchReady = vi.fn();
+    renderer.attach.mockImplementationOnce(() => {
+      throw new Error("WebGPU attachment failed");
+    });
+    fallback.attach.mockImplementationOnce(() => {});
+    mount(document.createElement("div"), { onSearchReady }).setPresentation(
+      true,
+      false,
+    );
+    expect(await whenGhosttySessionReady(leafId)).toBe(true);
+    expect(fallback.attach).toHaveBeenCalledOnce();
+    expect(onSearchReady).toHaveBeenCalledExactlyOnceWith(search);
+    expect(openPty).toHaveBeenCalledOnce();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it("reports both failed surfaces at startup without opening a PTY", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -805,7 +831,7 @@ it("reports both failed surfaces at startup without opening a PTY", async () => 
       ),
     });
     expect(openPty).not.toHaveBeenCalled();
-    expect(failedFallback.dispose).toHaveBeenCalledOnce();
+    expect(fallback.dispose).toHaveBeenCalledOnce();
     expect(renderer.dispose).toHaveBeenCalledOnce();
   } finally {
     log.mockRestore();
@@ -832,7 +858,7 @@ it("keeps the original renderer, search and PTY when live WebGL replacement fail
       }),
     );
 
-    expect(failedFallback.dispose).toHaveBeenCalledOnce();
+    expect(fallback.dispose).toHaveBeenCalledOnce();
     expect(renderer.dispose).not.toHaveBeenCalled();
     expect(ghosttyBackendForLeaf(leafId)).toBe("ghostty-webgpu");
     expect([...ghosttySessionsForDiagnostics()][0]?.surface).toBe(renderer);

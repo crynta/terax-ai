@@ -8,7 +8,13 @@ import {
   mountGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
-import { type Accessor, createEffect, createSignal, untrack } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import { useTerminalSessionServices } from "./sessionServices";
 
 type Options = {
@@ -38,53 +44,47 @@ export function createTerminalSession(options: Options) {
     untrack(() => terminalBackendFor(settings().terminalRenderer));
   const actions = ghosttySessionActions(options.leafId);
   let mounted: ReturnType<typeof mountGhosttySession> | undefined;
-
-  createEffect(options.container, (container) => {
-    if (!container) return;
-    const attachment = mountGhosttySession({
-      leafId: options.leafId,
-      tabId: options.tabId,
-      backend,
-      container,
-      // The pane's cwd callback can update workspace state. The initial cwd
-      // only applies to a newly created session.
-      initialCwd: options.initialCwd,
-      blocks: options.blocks,
-      font: untrack(font),
-      services,
-      callbacks: {
-        onModel: setModel,
-        onError: setError,
-        onPty: options.onPty,
-        onSearchReady: options.onSearchReady,
-        onExit: options.onExit,
-        onCwd: options.onCwd,
-      },
-    });
-    mounted = attachment;
-    const { terminalCursorBlink, terminalCursorStyle } = untrack(settings);
-    attachment.setCursorOptions(terminalCursorBlink, terminalCursorStyle);
-    attachment.setPresentation(
-      untrack(options.visible),
-      untrack(options.focused),
-    );
-    return () => {
-      mounted = undefined;
-      attachment.dispose();
-    };
-  });
+  onCleanup(() => mounted?.dispose());
   createEffect(
-    () => [options.visible(), options.focused()] as const,
-    ([visible, focused]) => {
+    () =>
+      [
+        options.container(),
+        settings().terminalCursorBlink,
+        settings().terminalCursorStyle,
+        options.visible(),
+        options.focused(),
+      ] as const,
+    ([container, blink, style, visible, focused], previous) => {
+      if (container !== previous?.[0]) {
+        mounted?.dispose();
+        mounted =
+          container &&
+          mountGhosttySession({
+            leafId: options.leafId,
+            tabId: options.tabId,
+            backend,
+            container,
+            // The pane's cwd callback can update workspace state. The initial cwd
+            // only applies to a newly created session.
+            initialCwd: options.initialCwd,
+            blocks: options.blocks,
+            font: untrack(font),
+            services,
+            callbacks: {
+              onModel: setModel,
+              onError: setError,
+              onPty: options.onPty,
+              onSearchReady: options.onSearchReady,
+              onExit: options.onExit,
+              onCwd: options.onCwd,
+            },
+          });
+      }
+      mounted?.setCursorOptions(blink, style);
       mounted?.setPresentation(visible, focused);
     },
   );
   createEffect(font, (next) => mounted?.setFont(next));
-  createEffect(
-    () =>
-      [settings().terminalCursorBlink, settings().terminalCursorStyle] as const,
-    ([blink, style]) => mounted?.setCursorOptions(blink, style),
-  );
   createEffect(themeRevision, () => {
     const frame = requestAnimationFrame(actions.applyTheme);
     return () => cancelAnimationFrame(frame);
