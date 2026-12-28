@@ -40,71 +40,71 @@ const group: SpaceView_Serialize = {
   ],
 };
 
-it("runs the validated launch command after the owning tab publishes and its PTYs and hooks are ready", async () => {
-  let hooksReady!: () => void;
-  mocks.agentEnableHooks.mockReturnValue(
-    new Promise<void>((resolve) => {
-      hooksReady = resolve;
-    }),
-  );
-  let ready!: (value: boolean) => void;
-  mocks.whenGhosttySessionReady.mockImplementation((leaf: number) =>
-    leaf === 46
-      ? new Promise<boolean>((resolve) => {
-          ready = resolve;
-        })
-      : Promise.resolve(true),
-  );
-  mocks.ghosttyPtyIdForLeaf.mockImplementation((leaf: number) => leaf + 1);
-  mocks.writeToGhosttySession.mockReturnValue(true);
-  const [space, setSpace] = createStore<SpaceView_Serialize>({
-    ...group,
-    tabs: [],
-  });
-  const { launch, dispose } = createRoot((dispose) => ({
-    dispose,
-    launch: createAgentGroupLauncher(
-      () => space,
-      () => "expected-space",
-    ),
-  }));
-  try {
-    launch(44, "expected-space", {
-      agent: "codex",
-      command: "codex\ninvalid",
-      instances: 2,
-    });
-    expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
-    launch(44, "expected-space", {
-      agent: "codex",
-      command: " codex --profile dev ",
-      instances: 2,
-    });
-    flush();
-    expect(mocks.whenGhosttySessionReady).not.toHaveBeenCalled();
-    setSpace((draft) => {
-      draft.tabs.push(...group.tabs);
-    });
-    flush();
-    await vi.waitFor(() =>
-      expect(mocks.whenGhosttySessionReady).toHaveBeenCalledTimes(2),
+it.each([
+  ["codex", "codex --profile dev"],
+  ["claude", "claude"],
+] as const)(
+  "runs the validated %s launch command after the owning tab publishes and its PTYs are ready without changing agent setup",
+  async (agent, command) => {
+    vi.clearAllMocks();
+    let ready!: (value: boolean) => void;
+    mocks.whenGhosttySessionReady.mockImplementation((leaf: number) =>
+      leaf === 46
+        ? new Promise<boolean>((resolve) => {
+            ready = resolve;
+          })
+        : Promise.resolve(true),
     );
-    expect(mocks.writeToGhosttySession).not.toHaveBeenCalled();
-    hooksReady();
-    await vi.waitFor(() =>
-      expect(mocks.writeToGhosttySession).toHaveBeenCalledExactlyOnceWith(
-        47,
-        "codex --profile dev\r",
+    mocks.ghosttyPtyIdForLeaf.mockImplementation((leaf: number) => leaf + 1);
+    mocks.writeToGhosttySession.mockReturnValue(true);
+    const [space, setSpace] = createStore<SpaceView_Serialize>({
+      ...group,
+      tabs: [],
+    });
+    const { launch, dispose } = createRoot((dispose) => ({
+      dispose,
+      launch: createAgentGroupLauncher(
+        () => space,
+        () => "expected-space",
       ),
-    );
-    ready(true);
-    await vi.waitFor(() =>
-      expect(mocks.writeToGhosttySession).toHaveBeenLastCalledWith(
-        46,
-        "codex --profile dev\r",
-      ),
-    );
-  } finally {
-    dispose();
-  }
-});
+    }));
+    try {
+      launch(44, "expected-space", {
+        agent: "codex",
+        command: "codex\ninvalid",
+        instances: 2,
+      });
+      expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
+      launch(44, "expected-space", {
+        agent,
+        command: ` ${command} `,
+        instances: 2,
+      });
+      flush();
+      expect(mocks.whenGhosttySessionReady).not.toHaveBeenCalled();
+      setSpace((draft) => {
+        draft.tabs.push(...group.tabs);
+      });
+      flush();
+      await vi.waitFor(() =>
+        expect(mocks.whenGhosttySessionReady).toHaveBeenCalledTimes(2),
+      );
+      expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
+      await vi.waitFor(() =>
+        expect(mocks.writeToGhosttySession).toHaveBeenCalledExactlyOnceWith(
+          47,
+          `${command}\r`,
+        ),
+      );
+      ready(true);
+      await vi.waitFor(() =>
+        expect(mocks.writeToGhosttySession).toHaveBeenLastCalledWith(
+          46,
+          `${command}\r`,
+        ),
+      );
+    } finally {
+      dispose();
+    }
+  },
+);

@@ -40,8 +40,22 @@ export type TerminalPalette = Partial<{
   fontWeight: string;
   fontSize: number;
   ansi: [
-    string, string, string, string, string, string, string, string,
-    string, string, string, string, string, string, string, string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
   ];
 }>;
 

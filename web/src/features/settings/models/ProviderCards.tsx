@@ -29,8 +29,8 @@ const LOCAL_META = {
     urlPlaceholder: "http://localhost:1234/v1",
     modelPlaceholder: "qwen2.5-coder-7b-instruct",
     description:
-      "Run GGUF models via LM Studio's HTTP server (Developer tab → enable).",
-    hint: "The model id loaded in LM Studio — see the server's /v1/models page.",
+      "Run GGUF models via LM Studio's server. Turn it on in its Developer tab.",
+    hint: "The id of the model loaded in LM Studio.",
   },
   mlx: {
     url: "mlxBaseURL",
@@ -53,8 +53,8 @@ const LOCAL_META = {
     url: null,
     model: "openrouterModelId",
     urlPlaceholder: "",
-    modelPlaceholder: "anthropic/claude-sonnet-5, openai/gpt-5.6, …",
-    description: "Any model on OpenRouter — type its full provider/model id.",
+    modelPlaceholder: "anthropic/claude-sonnet-5",
+    description: "Any model on OpenRouter. Type its full provider/model id.",
     hint: "Browse ids at openrouter.ai/models.",
   },
 } as const;
@@ -227,7 +227,7 @@ export function EndpointCard(props: {
               value={props.endpoint.name}
               placeholder="My endpoint"
               save={(name) => props.save({ kind: "name", value: name })}
-              class="h-8 flex-1 text-[11.5px]"
+              class="h-8 flex-1 text-[12px] md:text-[12px]"
             />
           </FieldRow>
           <EndpointUrl
@@ -261,7 +261,7 @@ export function EndpointCard(props: {
                   return props.save({ kind: "contextLimit", value: limit });
                 }}
                 numeric
-                class="h-8 w-28 font-mono text-[11.5px]"
+                class="h-8 w-28 font-mono text-[12px] md:text-[12px]"
               />
               <span class="text-[10.5px] text-muted-foreground">tokens</span>
             </div>

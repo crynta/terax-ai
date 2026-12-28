@@ -9,6 +9,8 @@ export type DialogProps = {
   class?: string;
   wide?: boolean;
   hideHeader?: boolean;
+  /** A press beside it does not put it away. */
+  keepOpenOutside?: boolean;
   showCloseButton?: boolean;
   initialFocus?: () => HTMLElement | undefined;
   returnFocus?: HTMLElement;

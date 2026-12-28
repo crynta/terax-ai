@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   compatModelIdForEndpoint,
+  endpointContextLimit,
   endpointIdFromCompatModel,
   estimateCost,
   getAutocompleteEligibleModels,
@@ -128,6 +129,25 @@ describe("getModelContextLimit", () => {
     ["grok-4.5", 500_000],
   ] as const)("uses the published context limit for %s", (modelId, limit) => {
     expect(getModelContextLimit(modelId)).toBe(limit);
+  });
+});
+
+describe("endpointContextLimit", () => {
+  it("returns the limit of the endpoint behind a compat model id", () => {
+    const mid = compatModelIdForEndpoint(endpoint.id);
+    expect(endpointContextLimit(mid, [endpoint])).toBe(64_000);
+    expect(
+      endpointContextLimit(compatModelIdForEndpoint("missing"), [endpoint]),
+    ).toBeUndefined();
+  });
+
+  it("ignores endpoints for static model ids and unset limits", () => {
+    expect(endpointContextLimit("claude-opus-4-7", [endpoint])).toBeUndefined();
+    const mid = compatModelIdForEndpoint(endpoint.id);
+    expect(
+      endpointContextLimit(mid, [{ ...endpoint, contextLimit: null }]),
+    ).toBeUndefined();
+    expect(endpointContextLimit(mid, undefined)).toBeUndefined();
   });
 });
 

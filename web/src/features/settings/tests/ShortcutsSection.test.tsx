@@ -88,6 +88,29 @@ it("filters shortcut groups and captures modified keys after explicit activation
   expect(record.getAttribute("aria-label")).toContain("F6");
 });
 
+it("lists every binding of a shortcut", () => {
+  const view = mount({
+    "tab.new": [
+      { key: "F5", ctrl: true },
+      { key: "F6", alt: true },
+    ],
+  });
+  const record = view.getByRole("button", {
+    name: "Change shortcut for New tab (Ctrl F5 or Alt F6)",
+  });
+  for (const token of ["F5", "or", "F6"])
+    expect(within(record).getByText(token)).toBeTruthy();
+  const redo = view.getByRole("button", {
+    name: /Change shortcut for Redo \(.+ or .+\)/,
+  });
+  expect(redo.querySelectorAll('[data-slot="kbd-group"]')).toHaveLength(2);
+
+  view.setSnapshot({ shortcuts: { "tab.new": [] } });
+  flush();
+  expect(record.getAttribute("aria-label")).toContain("Unassigned");
+  expect(within(record).queryByText("or")).toBeNull();
+});
+
 it("reports conflicts from Rust and retains the snapshot binding", async () => {
   ipc.settingsUpdate.mockRejectedValue({
     shortcuts: "tab.new[0] conflicts with editor.save",
@@ -99,11 +122,10 @@ it("reports conflicts from Rust and retains the snapshot binding", async () => {
   fireEvent.click(record);
   flush();
   fireEvent.keyDown(record, { key: "s", ctrlKey: true });
-  await vi.waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith(
-      "shortcuts: tab.new[0] conflicts with editor.save",
-    ),
+  expect((await view.findByRole("alert")).textContent).toMatch(
+    /^"Save.*" already uses these keys\.$/,
   );
+  expect(toast.error).not.toHaveBeenCalled();
   expect(record.getAttribute("aria-label")).toContain("F5");
 });
 
@@ -137,9 +159,10 @@ it("clears an override, restores one default, and resets all after confirmation"
     null,
   );
   flush();
-  const reset = view.getByRole("button", { name: "Reset All" });
+  const reset = view.getByRole("button", { name: "Reset all" });
   await vi.waitFor(() => expect(reset.hasAttribute("disabled")).toBe(false));
   fireEvent.click(reset);
+  await vi.dynamicImportSettled();
   const dialog = await screen.findByRole("alertdialog", {
     name: "Reset all shortcuts?",
   });
@@ -158,6 +181,6 @@ it("clears an override, restores one default, and resets all after confirmation"
   const reopened = await screen.findByRole("alertdialog", {
     name: "Reset all shortcuts?",
   });
-  fireEvent.click(within(reopened).getByRole("button", { name: "Reset All" }));
+  fireEvent.click(within(reopened).getByRole("button", { name: "Reset all" }));
   expect(ipc.settingsUpdate).toHaveBeenLastCalledWith({ shortcuts: {} }, null);
 });

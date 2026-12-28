@@ -196,17 +196,17 @@ it.each(
 );
 
 it.each([
-  { mode: "running", assistantVisible: true },
-  { mode: "running", assistantVisible: false },
-  { mode: "prompt", assistantVisible: true },
+  { mode: "running", chatOpen: true },
+  { mode: "running", chatOpen: false },
+  { mode: "prompt", chatOpen: true },
 ] as const)(
-  "returns focus to the prompt after choosing Shell while $mode (AI visible: $assistantVisible)",
-  ({ mode, assistantVisible }) => {
+  "returns focus once the shell is ready and chat is closed ($mode, chat open: $chatOpen)",
+  ({ mode, chatOpen }) => {
     const state = mocks.leaf(mode, "");
     mocks.states.set(3, state);
     settings();
-    const [assistant, setAssistant] = createSignal(assistantVisible);
-    const ui = render(() => (
+    const [open, setOpen] = createSignal(chatOpen);
+    render(() => (
       <WorkspaceInputBar
         native={false}
         block
@@ -215,25 +215,23 @@ it.each([
         home={null}
         prompt={BlockPrompt}
         leafId={3}
-        assistantVisible={assistant()}
-        onMode={(mode) => setAssistant(mode === "ai")}
-        registry={{ chat: () => <textarea /> }}
+        focused={!open()}
       />
     ));
     flush();
     const handle = lastEditor();
     const target = handle.view.contentDOM;
     target.tabIndex = -1;
-    handle.focus.mockClear().mockImplementation(() => target.focus());
-    const button = ui.getByRole("button", { name: "Shell" });
-    button.focus();
-    fireEvent.click(button);
+    expect(handle.focus).not.toHaveBeenCalled();
+    handle.focus.mockImplementation(() => target.focus());
+    setOpen(false);
     flush();
     if (mode === "running") {
       expect(handle.focus).not.toHaveBeenCalled();
       state.changeMode("prompt");
       flush();
     }
+    expect(handle.focus).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(target);
   },
 );

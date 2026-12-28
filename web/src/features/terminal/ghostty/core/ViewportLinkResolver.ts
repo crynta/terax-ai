@@ -1,6 +1,8 @@
+import type { GithubRepo } from "@/core/commands";
 import {
   cellSpanSegments,
   detectTerminalLinks,
+  linkMatchers,
   lowerBound,
   type TerminalLinkHit,
   type TerminalLinkSegment,
@@ -45,16 +47,23 @@ type PlainScan = {
   origin: number;
   cols: number;
   startRow: number;
-  endRow: number;
+  firstLogicalRow: number;
+  lastLogicalRow: number;
+  bounds: { start: number; end: number }[];
   offsets: number[];
   links: TerminalTextLink[];
+  repo?: GithubRepo;
 };
 
 /** Finds the link, explicit (OSC 8) or detected in text, under a viewport cell. */
 export class ViewportLinkResolver {
   private plain: PlainScan | null = null;
 
-  constructor(private readonly model: ViewportLinkModel) {}
+  constructor(
+    private readonly model: ViewportLinkModel,
+    /** The repository `#123` belongs to here, once it is known. */
+    private readonly repository?: () => GithubRepo | undefined,
+  ) {}
 
   at(row: number, column: number): TerminalLinkHit | null {
     const source = this.model.linkSource();
@@ -73,17 +82,21 @@ export class ViewportLinkResolver {
     column: number,
   ): TerminalLinkHit | null {
     let scan = this.plain;
+    const repo = this.repository?.();
     if (
       !scan ||
+      scan.repo !== repo ||
       scan.revision !== source.revision ||
       scan.origin !== source.origin ||
       scan.cols !== source.cols ||
-      row < scan.startRow ||
-      row > scan.endRow
+      row < scan.firstLogicalRow ||
+      row > scan.lastLogicalRow
     ) {
-      scan = scanRows(source, row);
+      scan = scanRows(source, row, repo);
       this.plain = scan;
     }
+    const bounds = scan.bounds[row - scan.startRow];
+    if (column < bounds.start || column >= bounds.end) return null;
     const offset = scan.offsets[(row - scan.startRow) * source.cols + column];
     const link = scan.links.find(
       (candidate) => offset >= candidate.start && offset < candidate.end,
@@ -102,7 +115,15 @@ export class ViewportLinkResolver {
         Math.max(first, last),
         source.cols,
         scan.startRow,
-      ),
+      ).map((segment) => {
+        const range = scan.bounds[segment.row - scan.startRow];
+        return {
+          row: segment.row,
+          start: Math.max(segment.start, range.start),
+          end: Math.min(segment.end, range.end),
+        };
+      }),
+      alternatives: link.alternatives?.filter((option) => option.end > offset),
       path: link.path,
       line: link.line,
       column: link.column,
@@ -111,7 +132,11 @@ export class ViewportLinkResolver {
 }
 
 /** The text of the wrapped rows around `row`, bounded, with its link matches. */
-function scanRows(source: ViewportLinkSource, row: number): PlainScan {
+function scanRows(
+  source: ViewportLinkSource,
+  row: number,
+  repo?: GithubRepo,
+): PlainScan {
   let startRow = row;
   let endRow = row;
   while (startRow > 0 && row - startRow < 8 && source.rowWrapped[startRow]) {
@@ -124,6 +149,13 @@ function scanRows(source: ViewportLinkSource, row: number): PlainScan {
   ) {
     endRow++;
   }
+  // Some TUIs wrap their own text with a newline and indentation. Include
+  // one neighbour on each side in the same read. Only paths can cross it.
+  const firstLogicalRow = startRow;
+  const lastLogicalRow = endRow;
+  if (startRow > 0 && !source.rowWrapped[startRow]) startRow--;
+  if (endRow + 1 < source.rows && !source.rowWrapped[endRow + 1]) endRow++;
+  const bounds = [];
   let text = "";
   const offsets: number[] = [];
   const lines = source.readLines(
@@ -132,10 +164,21 @@ function scanRows(source: ViewportLinkSource, row: number): PlainScan {
   );
   for (let y = startRow; y <= endRow; y++) {
     const cells = lines.get(source.origin + y)?.cells;
+    const hard = y > startRow && !source.rowWrapped[y];
+    if (hard) text += "\n";
+    let start = 0;
+    let end = source.cols;
+    if (hard) {
+      while (start < end && (cells?.[start] ?? " ") === " ") start++;
+    }
+    if (y === endRow || !source.rowWrapped[y + 1]) {
+      while (end > start && (cells?.[end - 1] ?? " ") === " ") end--;
+    }
+    bounds.push({ start, end });
     for (let x = 0; x < source.cols; x++) {
       offsets.push(text.length);
       // Wide-character spacers read as "" and contribute no text.
-      text += cells?.[x] ?? " ";
+      if (x >= start && x < end) text += cells?.[x] ?? " ";
     }
   }
   return {
@@ -143,9 +186,12 @@ function scanRows(source: ViewportLinkSource, row: number): PlainScan {
     origin: source.origin,
     cols: source.cols,
     startRow,
-    endRow,
+    firstLogicalRow,
+    lastLogicalRow,
+    bounds,
     offsets,
-    links: detectTerminalLinks(text),
+    links: detectTerminalLinks(text, linkMatchers(repo)),
+    repo,
   };
 }
 

@@ -1,7 +1,11 @@
 import { CloseDialog } from "@/app/CloseDialog";
 import { createCloseController, reportError } from "@/app/close";
-import { type ClosePlan, commands } from "@/core/commands";
-import { toast } from "@/ui/toast";
+import {
+  type ClosePlan_Serialize as ClosePlan,
+  commands,
+  type Loss_Serialize as Loss,
+} from "@/core/commands";
+import { toast, toastEntries } from "@/ui/toast";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +27,27 @@ const busyPlan: ClosePlan = {
   busyLeafIds: [12],
   affectedSpaceIds: ["default"],
   closeWindow: true,
+  losses: [
+    {
+      kind: "process",
+      name: "node",
+      agent: null,
+      folder: "app",
+      leafId: 12,
+      tabId: null,
+    },
+  ],
 };
+
+const work = (over: Partial<Loss> = {}): Loss => ({
+  kind: "working",
+  name: "Fix the login",
+  agent: "claude",
+  folder: "app",
+  leafId: 13,
+  tabId: null,
+  ...over,
+});
 
 const optOutLabel = "Don't ask again about running processes";
 
@@ -75,7 +99,7 @@ it("discards the opt-out on cancel and saves it durably before confirmed quit", 
   expect((checkbox() as HTMLInputElement).checked).toBe(false);
   fireEvent.click(checkbox());
   flush();
-  fireEvent.click(screen.getByRole("button", { name: "Quit Anyway" }));
+  fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
   await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
   expect(commands.settingsUpdate).toHaveBeenCalledExactlyOnceWith(
     { confirmCloseRunningTerminal: false },
@@ -90,38 +114,38 @@ it("discards the opt-out on cancel and saves it durably before confirmed quit", 
 it.each([
   {
     target: { kind: "tab", tabId: 9 },
-    title: "Unsaved Changes",
+    title: "Unsaved changes",
     dirty: [9],
     busy: [],
     message: '"notes.txt" has unsaved changes',
   },
   {
     target: { kind: "leaf", leafId: 12 },
-    title: "Close Terminal?",
+    title: "Close terminal?",
     dirty: [],
     busy: [12],
-    message: "Closing this pane will terminate it",
+    message: "Closing this pane will stop it",
   },
   {
     target: { kind: "tabsToRight", anchorId: 1 },
-    title: "Close Tabs to the Right",
+    title: "Close tabs to the right",
     dirty: [],
     busy: [12],
     message: "running in a tab to the right",
   },
   {
     target: { kind: "otherTabs", anchorId: 1 },
-    title: "Close Other Tabs",
+    title: "Close other tabs",
     dirty: [9],
     busy: [12],
-    message: "discard the changes and terminate the process",
+    message: "discard the changes and stop the process",
   },
   {
     target: { kind: "window" },
     title: "Quit Terax?",
     dirty: [9],
     busy: [12],
-    message: "Quitting will terminate it and discard the changes",
+    message: "Quitting now ends this",
   },
   {
     target: {
@@ -130,7 +154,7 @@ it.each([
       paths: ["/notes.txt"],
       dirty: true,
     },
-    title: "Unsaved Changes",
+    title: "Unsaved changes",
     dirty: [9],
     busy: [],
     message: "The file has been deleted",
@@ -155,16 +179,21 @@ it.each([
               : target,
           dirtyTabIds: [...dirty],
           busyLeafIds: [...busy],
+          losses:
+            target.kind === "window"
+              ? [...busyPlan.losses, work({ kind: "file", tabId: 9 })]
+              : [],
         }}
         tabs={[{ id: 9, title: "notes.txt" }]}
         onConfirm={vi.fn().mockResolvedValue(undefined)}
         onCancel={vi.fn()}
       />
     ));
-    expect(
-      await screen.findByRole("alertdialog", { name: title }),
-    ).toBeTruthy();
-    expect(screen.getByText(message, { exact: false })).toBeTruthy();
+    // A dialog of an earlier case can still be leaving the page.
+    const dialog = (
+      await screen.findAllByRole("alertdialog", { name: title })
+    ).at(-1);
+    expect(dialog?.textContent).toContain(message);
     expect(!!screen.queryByRole("checkbox", { name: optOutLabel })).toBe(
       target.kind === "leaf",
     );
@@ -175,6 +204,7 @@ it("does not save the preference even when requested programmatically on a mixed
   vi.mocked(commands.workspaceClosePlan).mockResolvedValue({
     ...busyPlan,
     dirtyTabIds: [9],
+    losses: [...busyPlan.losses, work({ kind: "file", tabId: 9 })],
   });
   const controller = createCloseController(async () => {});
   await controller.request({ kind: "window" });
@@ -201,6 +231,7 @@ it("queues shell exits behind an open confirmation and releases only the leaves 
         target,
         closeWindow: false,
         busyLeafIds: [],
+        losses: [],
         leafIds: target.kind === "exitedLeaf" ? [target.leafId] : [],
       }),
     );
@@ -253,5 +284,111 @@ it("explains how to switch workspaces after a dirty editor rejection", () => {
     });
   } finally {
     notify.mockRestore();
+  }
+});
+
+const planWith = (losses: Loss[]): ClosePlan => ({
+  ...busyPlan,
+  busyLeafIds: losses.flatMap(({ leafId }) => leafId ?? []),
+  losses,
+});
+const server = busyPlan.losses;
+
+function quitting() {
+  const destroy = vi.fn().mockResolvedValue(undefined);
+  let controller!: ReturnType<typeof createCloseController>;
+  render(() => {
+    controller = createCloseController(destroy);
+    return (
+      <CloseDialog
+        plan={controller.pending()}
+        tabs={[]}
+        onConfirm={controller.confirm}
+        onCancel={controller.cancel}
+        onQuitWhenDone={controller.quitWhenDone}
+      />
+    );
+  });
+  const plan = (losses: Loss[]) =>
+    vi.mocked(commands.workspaceClosePlan).mockResolvedValue(planWith(losses));
+  return { destroy, controller, plan };
+}
+const waitingToast = () =>
+  toastEntries().find(
+    ({ notification, closing }) =>
+      !closing && notification.id === "quit-when-done",
+  )?.notification;
+
+it("quits without a question when everything goes on or can be continued", async () => {
+  const { destroy, controller, plan } = quitting();
+  plan([]);
+  await controller.request({ kind: "window" });
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it("names what would be lost and never offers to stop asking about agents", async () => {
+  const { controller, plan } = quitting();
+  plan([work(), ...server, work({ kind: "file", name: "main.rs", tabId: 9 })]);
+  await controller.request({ kind: "window" });
+  flush();
+  const dialog = await screen.findByRole("alertdialog");
+  expect(
+    [...dialog.querySelectorAll("li")].map((item) => item.textContent),
+  ).toEqual([
+    "Claude is working on “Fix the login”",
+    "node is running in app",
+    "main.rs has unsaved changes",
+  ]);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "Quit when done" })).toBeDefined();
+});
+
+it("does not offer to wait for a server or a file that never ends", async () => {
+  const { controller, plan } = quitting();
+  plan([...server, work({ kind: "file", name: "main.rs", tabId: 9 })]);
+  await controller.request({ kind: "window" });
+  flush();
+  await screen.findByRole("alertdialog");
+  expect(screen.queryByRole("button", { name: "Quit when done" })).toBeNull();
+});
+
+it("waits for the agent, tells before it quits, and lets the person stop it", async () => {
+  vi.useFakeTimers();
+  try {
+    const { destroy, controller, plan } = quitting();
+    const start = async () => {
+      plan([work(), ...server]);
+      await controller.request({ kind: "window" });
+      flush();
+      controller.quitWhenDone();
+      flush();
+    };
+    await start();
+    expect(waitingToast()?.description).toBe(
+      "Claude is working on “Fix the login”.",
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(destroy).not.toHaveBeenCalled();
+
+    plan(server);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(waitingToast()?.title).toBe("Quitting");
+    // Something new began. It was never agreed to, so it is waited for.
+    plan([work({ kind: "process", name: "cargo", leafId: 12 })]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(waitingToast()?.description).toBe("cargo is running in app.");
+    plan(server);
+    await vi.advanceTimersByTimeAsync(3_000);
+    waitingToast()?.cancel?.onClick?.(new MouseEvent("click"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(destroy).not.toHaveBeenCalled();
+
+    await start();
+    plan(server);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(waitingToast()).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
   }
 });

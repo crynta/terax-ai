@@ -4,6 +4,7 @@ import type {
   EditorFileVersion,
   EditorSaveResult,
 } from "@/core/editorBindings";
+import { errorText } from "@/core/errorText";
 import {
   detectEol,
   type Eol,
@@ -142,7 +143,7 @@ export function createFileDocument(
     } catch (error) {
       if (closed || request !== reads) return;
       if (state.kind === "text") setConflict("unavailable");
-      else setState({ kind: "error", message: String(error) });
+      else setState({ kind: "error", message: errorText(error) });
     }
   }
 

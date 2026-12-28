@@ -5,21 +5,21 @@ import type {
 } from "@/core/commands";
 import type { PaletteAction } from "@/features/palette/ShellPalette";
 import { paneLeafIds } from "@/features/panes";
+import { SHORTCUTS, type ShortcutHandlers } from "@/features/shortcuts";
+import { nameText, type TabAgents, tabNames } from "@/features/tabs";
 import {
-  SHORTCUTS,
-  type ShortcutHandlers,
-} from "@/features/shortcuts";
-import { tabLabel } from "@/features/tabs";
-import {
+  AiBrowserIcon,
   Cancel01Icon,
   DashboardSquare01Icon,
   FileEditIcon,
   FileSearchIcon,
+  GitCompareIcon,
   Globe02Icon,
   IncognitoIcon,
   KeyboardIcon,
   LayoutTwoColumnIcon,
   LayoutTwoRowIcon,
+  Mic01Icon,
   PaintBoardIcon,
   Search01Icon,
   Settings01Icon,
@@ -46,7 +46,7 @@ const catalogue: Entry[] = [
   },
   {
     id: "theme.pick",
-    title: "Change theme...",
+    title: "Change theme…",
     group: "General",
     keywords: ["theme", "appearance", "color", "dark", "light"],
     icon: PaintBoardIcon,
@@ -60,14 +60,15 @@ const catalogue: Entry[] = [
   },
   {
     id: "spaces.overview",
-    title: "Spaces: Overview",
+    title: "Open spaces",
     group: "Spaces",
     keywords: ["spaces", "sessions", "overview", "organize", "manage", "move"],
     icon: DashboardSquare01Icon,
+    shortcutId: "space.overview",
   },
   {
     id: "spaces.new",
-    title: "New Space",
+    title: "New space",
     group: "Spaces",
     keywords: ["space", "session", "workspace", "group", "create"],
     icon: DashboardSquare01Icon,
@@ -86,6 +87,7 @@ const catalogue: Entry[] = [
     group: "Tabs",
     keywords: ["blocks", "warp", "command blocks", "terminal"],
     icon: DashboardSquare01Icon,
+    shortcutId: "tab.newBlock",
   },
   {
     id: "tab.newPrivate",
@@ -97,9 +99,9 @@ const catalogue: Entry[] = [
   },
   {
     id: "tab.newEditor",
-    title: "New editor tab",
+    title: "New file",
     group: "Tabs",
-    keywords: ["file", "editor", "create"],
+    keywords: ["file", "editor", "tab", "create"],
     icon: FileEditIcon,
     shortcutId: "tab.newEditor",
   },
@@ -137,24 +139,48 @@ const catalogue: Entry[] = [
   },
   {
     id: "git.graph",
-    title: "Open git graph",
+    title: "Git history",
     group: "Git",
-    keywords: ["git", "graph", "history", "log", "commits"],
+    keywords: ["graph", "log", "commits", "open"],
     icon: SourceCodeIcon,
   },
   {
     id: "git.source",
-    title: "Toggle source control",
+    title: "Go to Git",
     group: "Git",
     keywords: ["git", "source control", "changes", "staging", "diff"],
     icon: SourceCodeIcon,
     shortcutId: "pane.source",
   },
   {
+    id: "voice.toggle",
+    title: "Dictate",
+    group: "General",
+    keywords: ["voice", "speech", "microphone", "talk"],
+    icon: Mic01Icon,
+    shortcutId: "voice.toggle",
+  },
+  {
+    id: "agents.focus",
+    title: "Go to agents",
+    group: "View",
+    keywords: ["sessions", "sidebar"],
+    icon: AiBrowserIcon,
+    shortcutId: "agents.focus",
+  },
+  {
+    id: "git.review",
+    title: "Review changes",
+    group: "Git",
+    keywords: ["review", "follow", "diff", "agent", "turn", "comment", "undo"],
+    icon: GitCompareIcon,
+    shortcutId: "review.toggle",
+  },
+  {
     id: "search.content",
-    title: "Find content in files",
+    title: "Find in files",
     group: "Search",
-    keywords: ["grep", "ripgrep", "text", "contents", "search in files"],
+    keywords: ["grep", "ripgrep", "text", "content", "search in files"],
     icon: FileSearchIcon,
     trailing: "#",
   },
@@ -168,7 +194,7 @@ const catalogue: Entry[] = [
   },
   {
     id: "search.focus",
-    title: "Find in current tab",
+    title: "Find in tab",
     group: "Search",
     keywords: ["find", "terminal", "editor", "current"],
     icon: Search01Icon,
@@ -184,7 +210,7 @@ const catalogue: Entry[] = [
   },
   {
     id: "sidebar.toggle",
-    title: "Toggle file explorer",
+    title: "Toggle sidebar",
     group: "View",
     keywords: ["sidebar", "files", "explorer"],
     icon: SidebarLeftIcon,
@@ -200,7 +226,7 @@ const catalogue: Entry[] = [
   },
   {
     id: "ai.toggle",
-    title: "Toggle AI agent",
+    title: "Ask Terax",
     group: "AI",
     keywords: ["assistant", "chat", "agent"],
     icon: SparklesIcon,
@@ -208,7 +234,7 @@ const catalogue: Entry[] = [
   },
   {
     id: "ai.askSelection",
-    title: "Ask AI about selection",
+    title: "Ask Terax about selection",
     group: "AI",
     keywords: ["selection", "explain", "assistant", "chat"],
     icon: SparklesIcon,
@@ -224,7 +250,9 @@ type Context = {
   openGit(): void;
   saveAs?(): void;
   launchAgents?(): void;
+  setUpAgents?(): void;
   switchSpace(id: string): void;
+  agents?: TabAgents;
   switchTab(id: number): void;
   spaces: readonly SpaceMeta_Serialize[];
   activeSpaceId?: string;
@@ -232,24 +260,19 @@ type Context = {
   activeTab?: Tab_Serialize;
   root: string | null;
   searchable: boolean;
+  canSplit: boolean;
 };
 
 export function paletteActions(ctx: Context): PaletteAction[] {
   const terminal =
     ctx.activeTab?.kind === "terminal" ? ctx.activeTab : undefined;
   const count = terminal ? paneLeafIds(terminal.tree).length : 0;
-  const splitReason = !terminal
-    ? "No terminal tab"
-    : terminal.blocks
-      ? "Block terminal"
-      : count >= 4
-        ? "Pane limit"
-        : undefined;
+  const splitReason = ctx.canSplit ? undefined : "Four panes at most";
   const reasons: Record<string, string | undefined> = {
     "tab.close": ctx.tabs.length < 2 && count < 2 ? "Last tab" : undefined,
-    "tab.newEditor": ctx.root ? undefined : "No workspace root",
-    "explorer.search": ctx.root ? undefined : "No workspace root",
-    "search.focus": ctx.searchable ? undefined : "No searchable view",
+    "tab.newEditor": ctx.root ? undefined : "No folder open",
+    "explorer.search": ctx.root ? undefined : "No folder open",
+    "search.focus": ctx.searchable ? undefined : "Nothing to search here",
     "pane.splitRight": splitReason,
     "pane.splitDown": splitReason,
   };
@@ -263,9 +286,7 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "history.open": changePage,
     "shortcuts.open": ctx.openShortcuts,
     "spaces.new": ctx.newSpace,
-    "spaces.overview": runShortcut("space.overview"),
     "git.graph": ctx.openGit,
-    "tab.newBlock": runShortcut("tab.newBlock"),
   };
   const actions: PaletteAction[] = catalogue.map((entry) => ({
     ...entry,
@@ -289,6 +310,15 @@ export function paletteActions(ctx: Context): PaletteAction[] {
       icon: TerminalIcon,
       run: ctx.launchAgents,
     });
+  if (ctx.setUpAgents)
+    actions.push({
+      id: "agent.setup",
+      title: "Set up agents",
+      group: "AI",
+      keywords: ["claude", "codex", "install", "hooks", "welcome", "start"],
+      icon: Settings01Icon,
+      run: ctx.setUpAgents,
+    });
   for (const space of ctx.spaces) {
     actions.push({
       id: `spaces.switch.${space.id}`,
@@ -301,22 +331,18 @@ export function paletteActions(ctx: Context): PaletteAction[] {
       run: () => ctx.switchSpace(space.id),
     });
   }
+  const names = tabNames(ctx.tabs, ctx.agents);
   for (const tab of ctx.tabs) {
     actions.push({
       id: `tabs.switch.${tab.id}`,
-      title: tabLabel(tab),
+      title: nameText(names.get(tab.id)),
       group: "Tabs",
       keywords: ["tab", "switch", tab.kind],
       disabledReason: tab.id === ctx.activeTab?.id ? "Current tab" : undefined,
       run: () => ctx.switchTab(tab.id),
     });
   }
-  const listed = new Set<string>([
-    "space.overview",
-    "tab.selectByIndex",
-    "tab.next",
-    "tab.prev",
-  ]);
+  const listed = new Set<string>(["tab.selectByIndex", "tab.next", "tab.prev"]);
   for (const entry of catalogue) {
     listed.add(entry.id);
     if (entry.shortcutId) listed.add(entry.shortcutId);
