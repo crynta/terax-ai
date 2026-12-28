@@ -199,6 +199,43 @@ fn move_refuses_to_replace_a_directory() {
     assert_eq!(std::fs::read(to.join("old.txt")).unwrap(), b"old");
 }
 
+/// For a drive that cannot refuse an existing name, such as exFAT:
+/// `TERAX_TEST_DRIVE=/Volumes/X cargo nextest run renames_and_moves_on_a_drive --run-ignored all`
+#[test]
+#[ignore = "needs a mounted drive"]
+fn renames_and_moves_on_a_drive_without_exclusive_rename() {
+    let drive = std::env::var("TERAX_TEST_DRIVE").unwrap();
+    let dir = tempfile::tempdir_in(drive).unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("a.txt"), b"a").unwrap();
+    rename(&at("a.txt"), &at("b.txt")).unwrap();
+    std::fs::write(at("c.txt"), b"c").unwrap();
+    assert!(rename(&at("b.txt"), &at("c.txt"))
+        .unwrap_err()
+        .contains("already exists"));
+    rename(&at("b.txt"), &at("B.txt")).unwrap();
+    std::fs::create_dir(at("docs")).unwrap();
+    let moved = move_path(dir.path(), &at("B.txt"), &at("docs/B.txt"), None).unwrap();
+    assert_eq!(moved, FsMoveResult::Moved);
+    assert_eq!(std::fs::read(at("docs/B.txt")).unwrap(), b"a");
+    assert_eq!(std::fs::read(at("c.txt")).unwrap(), b"c");
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn the_checked_rename_keeps_what_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::write(&from, b"from").unwrap();
+    std::fs::write(&to, b"to").unwrap();
+    let error = rename_checked(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&to).unwrap(), b"to");
+    std::fs::remove_file(&to).unwrap();
+    rename_checked(&from, &to).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"from");
+}
+
 #[test]
 fn rename_changes_directory_case() {
     let dir = tempfile::tempdir().unwrap();
