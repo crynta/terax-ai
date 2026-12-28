@@ -75,8 +75,10 @@ pub(super) fn availability(agent: &str) -> Availability {
 
 /// The programs that were new enough, and when they were last changed. The
 /// setup looks again at every focus of the window, and each start of an agent
-/// loads all of it.
-static READY: std::sync::Mutex<Vec<Program>> = std::sync::Mutex::new(vec![]);
+/// loads all of it. The shim of a version manager stays the same when the
+/// program behind it changes, so an answer holds for a minute only.
+static READY: std::sync::Mutex<Vec<(Program, std::time::Instant)>> = std::sync::Mutex::new(vec![]);
+const READY_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Claude and Codex may both be a link to one shim, so the name belongs to it.
 type Program = (String, std::path::PathBuf, std::time::SystemTime);
@@ -87,14 +89,19 @@ fn ask(agent: &str, binary: &std::path::Path) -> Availability {
         Some((agent.to_owned(), path, changed))
     });
     let ready = || READY.lock().unwrap_or_else(|e| e.into_inner());
-    if file.as_ref().is_some_and(|file| ready().contains(file)) {
+    let known = |file: &Program| {
+        ready()
+            .iter()
+            .any(|(ready, at)| ready == file && at.elapsed() < READY_FOR)
+    };
+    if file.as_ref().is_some_and(known) {
         return Availability::Ready;
     }
     let found = start(agent, binary);
     if let (Availability::Ready, Some(file)) = (&found, file) {
         let mut ready = ready();
-        ready.retain(|(agent, path, _)| (agent, path) != (&file.0, &file.1));
-        ready.push(file);
+        ready.retain(|((agent, path, _), _)| (agent, path) != (&file.0, &file.1));
+        ready.push((file, std::time::Instant::now()));
     }
     found
 }
@@ -452,6 +459,18 @@ mod tests {
         assert!(matches!(ask("claude", &shim), Availability::Old));
         assert!(matches!(ask("claude", &shim), Availability::Old));
         assert_eq!(starts(), 4);
+
+        write("2.1.358", 3_000);
+        assert!(matches!(ask("claude", &shim), Availability::Ready));
+        let path = std::fs::canonicalize(&shim).unwrap();
+        let long_ago = std::time::Instant::now().checked_sub(READY_FOR).unwrap();
+        for ((_, file, _), at) in READY.lock().unwrap().iter_mut() {
+            if *file == path {
+                *at = long_ago;
+            }
+        }
+        assert!(matches!(ask("claude", &shim), Availability::Ready));
+        assert_eq!(starts(), 6);
     }
 
     /// What npm puts on the PATH on Windows: a script for sh and one for cmd.

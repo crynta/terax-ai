@@ -110,6 +110,47 @@ it("opens the folder menu with its folders in it, or after a moment without", as
   });
 });
 
+it("offers no folders of a place that is gone, and none after Escape", async () => {
+  const answers: ((folders: string[]) => void)[] = [];
+  native.listSubdirs.mockImplementation(
+    () => new Promise((resolve) => answers.push(resolve)),
+  );
+  const [cwd, setCwd] = createSignal("/work/project");
+  const view = render(() => (
+    <StatusBar
+      cwd={cwd()}
+      home="/home/dev"
+      onCd={vi.fn()}
+      onAsk={vi.fn()}
+      privateActive={false}
+    />
+  ));
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    flush();
+  };
+  view.getByRole("button", { name: "project" }).click();
+  setCwd("/work/other");
+  flush();
+  answers[0](["docs"]);
+  await settle();
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  const other = view.getByRole("button", { name: "other" });
+  fireEvent.keyDown(other, { key: "Enter" });
+  fireEvent.keyDown(other, { key: "Escape" });
+  answers[1](["docs"]);
+  await settle();
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  other.click();
+  answers[2](["docs"]);
+  await screen.findByRole("menu");
+  setCwd("/work/third");
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
 it("puts the chat away from the same place without changing its size", () => {
   const [open, setOpen] = createSignal(false);
   const onAsk = vi.fn();

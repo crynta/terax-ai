@@ -106,4 +106,8 @@ fn saving_through_a_link_changes_the_file_behind_it() {
     let (result, _) = save_editor_file(&link, b"newer", Some(&version)).unwrap();
     assert!(matches!(result, EditorSaveResult::Unavailable));
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    // "Save my version" still has to keep the text somewhere.
+    let (result, _) = save_editor_file(&link, b"newer", None).unwrap();
+    assert!(matches!(result, EditorSaveResult::Saved { .. }));
+    assert_eq!(std::fs::read(&link).unwrap(), b"newer");
 }

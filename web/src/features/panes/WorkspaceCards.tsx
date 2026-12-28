@@ -1,4 +1,5 @@
-import { commands, type Card, type WorkspaceLayout } from "@/core/commands";
+import { reportError } from "@/app/close";
+import { type Card, commands, type WorkspaceLayout } from "@/core/commands";
 import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
@@ -14,7 +15,6 @@ import {
   Show,
   type Element as View,
 } from "solid-js";
-import { reportError } from "@/app/close";
 import { moveCards } from "./cardMotion";
 
 type Split = Extract<WorkspaceLayout, { kind: "split" }>;
@@ -204,11 +204,16 @@ export function CardHeaders(props: {
   const layout = props.model;
   const cards = () => layout.layout()?.cards ?? [];
   const frames = new Set<HTMLElement>();
+  let motion: Animation[] = [];
   // By the tab that names a card, which stays while its active tab changes.
   createEffect(
     () => (layout.zoomed() ? undefined : layout.layout()),
     (now, before) => {
-      if (now && before) moveCards(frames, named(before), named(now));
+      if (!now) for (const one of motion.splice(0)) one.cancel();
+      else if (before) {
+        const started = moveCards(frames, named(before), named(now));
+        if (started.length) motion = started;
+      }
     },
   );
   return (

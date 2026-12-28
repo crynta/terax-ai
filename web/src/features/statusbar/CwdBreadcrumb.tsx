@@ -1,6 +1,4 @@
-import { MenuItem } from "@/ui/menu-items";
 import { commands, type WorkspaceEnv } from "@/core/commands";
-import { DropdownMenu } from "@/ui/menu-popup";
 import { type Segment, segmentsFromCwd } from "@/features/statusbar/pathUtils";
 import { Badge } from "@/ui/badge";
 import {
@@ -11,6 +9,8 @@ import {
   BreadcrumbSeparator,
 } from "@/ui/breadcrumb";
 import { Icon } from "@/ui/Icon";
+import { MenuItem } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
 import {
   ArrowDown01Icon,
   Folder01Icon,
@@ -18,10 +18,11 @@ import {
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import {
+  createEffect,
   createMemo,
   createSignal,
-  flush,
   For,
+  flush,
   onCleanup,
   Show,
 } from "solid-js";
@@ -190,9 +191,27 @@ function CurrentDirectory(props: {
 }) {
   const [folders, setFolders] = createSignal<string[] | string>();
   let asked = 0;
+  let dismiss: (() => void) | undefined;
+  const cancel = () => {
+    asked++;
+    dismiss?.();
+    dismiss = undefined;
+  };
   onCleanup(() => {
     asked++;
   });
+  // Folders of the place before must not be offered for the new one.
+  createEffect(
+    () =>
+      JSON.stringify([
+        props.segment.fullPath,
+        props.showHidden,
+        props.environment,
+      ]),
+    (_, before) => {
+      if (before !== undefined) cancel();
+    },
+  );
   // The menu opens above its button, so one that fills up later would grow
   // upwards under the eyes.
   const open = (show: () => void) => {
@@ -237,6 +256,7 @@ function CurrentDirectory(props: {
           aria-controls={trigger.open() ? trigger.id : undefined}
           id={trigger.triggerId}
           onKeyDown={(event) => {
+            if (event.key === "Escape") asked++;
             const opens = ["Enter", " ", "ArrowDown", "ArrowUp"];
             if (trigger.open() || !opens.includes(event.key))
               return trigger.onKeyDown(event);
@@ -264,41 +284,44 @@ function CurrentDirectory(props: {
         </button>
       )}
     >
-      {() => (
-        <For
-          each={names()}
-          fallback={
-            <div
-              role="status"
-              class="px-2 py-1.5 text-xs text-muted-foreground"
-            >
-              {folders() === undefined
-                ? "Loading…"
-                : typeof folders() === "string"
-                  ? folders()
-                  : "No subfolders"}
-            </div>
-          }
-        >
-          {(name) => (
-            <MenuItem
-              onSelect={() => {
-                const path = props.segment.fullPath;
-                props.onCd(
-                  path.endsWith("/") ? path + name : `${path}/${name}`,
-                );
-              }}
-            >
-              <Icon
-                icon={Folder01Icon}
-                class="size-3.5 text-muted-foreground"
-                strokeWidth={1.75}
-              />
-              <span class="truncate">{name}</span>
-            </MenuItem>
-          )}
-        </For>
-      )}
+      {(close) => {
+        dismiss = () => close(false);
+        return (
+          <For
+            each={names()}
+            fallback={
+              <div
+                role="status"
+                class="px-2 py-1.5 text-xs text-muted-foreground"
+              >
+                {folders() === undefined
+                  ? "Loading…"
+                  : typeof folders() === "string"
+                    ? folders()
+                    : "No subfolders"}
+              </div>
+            }
+          >
+            {(name) => (
+              <MenuItem
+                onSelect={() => {
+                  const path = props.segment.fullPath;
+                  props.onCd(
+                    path.endsWith("/") ? path + name : `${path}/${name}`,
+                  );
+                }}
+              >
+                <Icon
+                  icon={Folder01Icon}
+                  class="size-3.5 text-muted-foreground"
+                  strokeWidth={1.75}
+                />
+                <span class="truncate">{name}</span>
+              </MenuItem>
+            )}
+          </For>
+        );
+      }}
     </DropdownMenu>
   );
 }

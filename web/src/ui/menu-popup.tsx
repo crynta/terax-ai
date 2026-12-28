@@ -4,8 +4,8 @@ import {
   createSignal,
   createUniqueId,
   type Element,
-  lazy,
   Loading,
+  lazy,
   onCleanup,
   Show,
 } from "solid-js";
@@ -33,7 +33,10 @@ type MenuPopupProps = {
   onClose(): void;
   onExit?: () => void;
   restoreFocus?: () => void;
-  children: (close: () => void, anchor: () => MenuAnchor) => Element;
+  children: (
+    close: (focus?: boolean) => void,
+    anchor: () => MenuAnchor,
+  ) => Element;
 };
 
 const Surface = lazy(() => import("@/ui/menu-surface"), {

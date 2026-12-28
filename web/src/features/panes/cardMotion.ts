@@ -66,18 +66,22 @@ export function moveCards(
   frames: Iterable<HTMLElement>,
   before: Rects,
   after: Rects,
-) {
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+): Animation[] {
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    return [];
   const origins = cardOrigins(before, after);
-  if (!origins.size) return;
+  const running: Animation[] = [];
+  if (!origins.size) return running;
   for (const frame of frames) {
     const id = Number(frame.dataset.name);
     const from = origins.get(id);
     const to = after.get(id);
-    if (from && to)
-      frame.animate?.([inset(from), inset(to)], {
-        duration: DURATION,
-        easing: EASING,
-      });
+    if (!from || !to) continue;
+    const motion = frame.animate?.([inset(from), inset(to)], {
+      duration: DURATION,
+      easing: EASING,
+    });
+    if (motion) running.push(motion);
   }
+  return running;
 }
