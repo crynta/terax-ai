@@ -2,11 +2,12 @@ use std::io;
 
 use tauri::{
     menu::{Menu, MenuEvent, MenuId, MenuItem},
-    AppHandle, Manager, Runtime,
+    AppHandle, Emitter, Manager, Runtime,
 };
 
 const GUARDED_QUIT_MENU_ID: &str = "terax.quit";
 const QUIT_ACCELERATOR: &str = "Command+Q";
+const CLOSE_MENU_ID: &str = "terax.close";
 
 fn invalid_default_menu(message: &'static str) -> tauri::Error {
     io::Error::new(io::ErrorKind::InvalidData, message).into()
@@ -48,11 +49,58 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )?;
     app_menu.remove_at(quit_index)?;
     app_menu.insert(&guarded_quit, quit_index)?;
+    replace_close(app, &menu)?;
 
     Ok(menu)
 }
 
+/// A page inside a web preview keeps Command+W from the window, so the menu
+/// gets it. The default items would then close Terax instead of the tab.
+fn replace_close<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
+    let mut replaced = false;
+    for item in menu.items()? {
+        let Some(submenu) = item.as_submenu() else {
+            continue;
+        };
+        for (index, item) in submenu.items()?.iter().enumerate() {
+            let Some(native) = item.as_predefined_menuitem() else {
+                continue;
+            };
+            if !native.text()?.starts_with("Close") {
+                continue;
+            }
+            submenu.remove_at(index)?;
+            if !std::mem::replace(&mut replaced, true) {
+                let close =
+                    MenuItem::with_id(app, CLOSE_MENU_ID, "Close", true, Some("Command+W"))?;
+                submenu.insert(&close, index)?;
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn close_focused<R: Runtime>(app: &AppHandle<R>) {
+    let windows = app.webview_windows();
+    let Some(window) = windows.values().find(|w| w.is_focused().unwrap_or(false)) else {
+        return;
+    };
+    let result = if window.label() == "main" {
+        window.emit_to("main", "terax:close-tab", ())
+    } else {
+        window.close()
+    };
+    if let Err(error) = result {
+        log::error!("could not close from the menu: {error}");
+    }
+}
+
 pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+    if event.id() == CLOSE_MENU_ID {
+        close_focused(app);
+        return;
+    }
     if !is_guarded_quit(event.id()) {
         return;
     }
