@@ -569,11 +569,8 @@ fn backup(dir: &Path, text: &str) -> Result<tempfile::TempPath, String> {
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let parent = fs::canonicalize(dir.parent().unwrap()).map_err(|e| e.to_string())?;
-        if dir.is_symlink()
-            || dir.join(".git").exists()
-            || parent.ancestors().any(|d| d.join(".git").exists())
-        {
-            return Err("Private backup directory is linked or inside a repository.".into());
+        if dir.is_symlink() || dir.join(".git").exists() {
+            return Err("Private backup directory is linked or a repository.".into());
         }
         fs::DirBuilder::new()
             .recursive(true)
@@ -581,6 +578,11 @@ fn backup(dir: &Path, text: &str) -> Result<tempfile::TempPath, String> {
             .create(dir)
             .map_err(|e| e.to_string())?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        // Some people keep their whole home folder in Git. A copy of a config
+        // must not get into it.
+        if parent.ancestors().any(|d| d.join(".git").exists()) {
+            fs::write(dir.join(".gitignore"), "*\n").map_err(|e| e.to_string())?;
+        }
     }
     #[cfg(not(unix))]
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -610,7 +612,7 @@ impl ClaudeLock {
         name.push(".lock");
         let lock = PathBuf::from(name);
         fs::create_dir_all(lock.parent().unwrap()).map_err(|e| e.to_string())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             match fs::create_dir(&lock) {
                 Ok(()) => {
@@ -839,20 +841,23 @@ pub async fn settings_agent_setup(
         let paths = configs(&agent)?;
         let available = status::availability(&agent);
         let limits = agent == "claude" && status_line::chosen(&app);
-        let conflict = |error: String| Preview {
-            limits: LimitsChange::None,
-            installed: dir.join(format!("{agent}.receipt")).exists(),
-            revision: String::new(),
-            files: vec![],
-            replacements: 0,
-            coordination: cfg!(unix),
-            status: Some(status::SetupStatus {
-                state: status::SetupState::Changed,
-                reason: format!("{}.", error.trim_end_matches('.')),
-                action: "Change that, then try again.".into(),
-                can_apply: false,
-                sessions: vec![],
-            }),
+        let conflict = |error: String| {
+            log::warn!("agent setup: {agent} cannot be set up: {error}");
+            Preview {
+                limits: LimitsChange::None,
+                installed: dir.join(format!("{agent}.receipt")).exists(),
+                revision: String::new(),
+                files: vec![],
+                replacements: 0,
+                coordination: cfg!(unix),
+                status: Some(status::SetupStatus {
+                    state: status::SetupState::Changed,
+                    reason: format!("{}.", error.trim_end_matches('.')),
+                    action: "Change that, then try again.".into(),
+                    can_apply: false,
+                    sessions: vec![],
+                }),
+            }
         };
         let mut plan = match prepare(&dir, &agent, &paths, remove, limits) {
             Ok(plan) => plan,
@@ -871,7 +876,8 @@ pub async fn settings_agent_setup(
                     control::install_bridge(&dir)?;
                 }
             }
-            apply_current(&dir, &agent, &paths, remove, limits, &revision)?;
+            apply_current(&dir, &agent, &paths, remove, limits, &revision)
+                .inspect_err(|error| log::warn!("agent setup: {agent} was not changed: {error}"))?;
             let _ = app.emit("terax:agent-setup-changed", &agent);
             // The change is made. What stands in the way of the next one is no
             // reason to call it failed.
@@ -1464,6 +1470,28 @@ mod tests {
             let result = fs::read_to_string(&path).unwrap();
             assert!(result.contains("manual") && !result.contains("terax"));
         }
+    }
+
+    #[test]
+    fn a_home_folder_in_git_can_be_set_up_and_never_gets_the_copies() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("private");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(home.path().join(".git")).unwrap();
+        let file = home.path().join("settings.json");
+        fs::write(&file, r#"{"model":"opus"}"#).unwrap();
+        let paths = [(File::Settings, file)];
+        let plan = prepare(&dir, "claude", &paths, false).unwrap();
+        plan.apply(&plan.preview.revision).unwrap();
+        let copies = dir.join("backups");
+        assert_eq!(
+            fs::read_to_string(copies.join(".gitignore")).unwrap(),
+            "*\n"
+        );
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 2);
+        let plan = prepare(&dir, "claude", &paths, true).unwrap();
+        plan.apply(&plan.preview.revision).unwrap();
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
     }
 
     #[test]
