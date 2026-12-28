@@ -31,21 +31,25 @@ export class ImeAnchor {
 
   begin(): void {
     if (this.saved) return;
+    const { left, top, width, height, lineHeight } = this.input.style;
+    if (this.pin()) this.saved = { left, top, width, height, lineHeight };
+  }
+
+  /** After a resize or a new font the old place is wrong for both. */
+  refresh(): void {
+    if (this.saved && this.pin()) this.place();
+  }
+
+  private pin(): boolean {
     const rect = this.cursorCell();
-    if (!rect) return;
+    if (!rect) return false;
     const { style } = this.input;
-    this.saved = {
-      left: style.left,
-      top: style.top,
-      width: style.width,
-      height: style.height,
-      lineHeight: style.lineHeight,
-    };
     style.left = `${rect.left}px`;
     style.top = `${rect.top}px`;
     style.width = `${rect.width}px`;
     style.height = `${rect.height}px`;
     style.lineHeight = `${rect.height}px`;
+    return true;
   }
 
   // Mirror only the IME's marked text. The hidden field may also contain a
@@ -57,16 +61,10 @@ export class ImeAnchor {
       if (!text) return;
       const preview = input.ownerDocument.createElement("span");
       preview.setAttribute("aria-hidden", "true");
-      const { left, top, lineHeight } = input.style;
-      const room = input.parentElement.clientWidth - parseFloat(left);
       Object.assign(preview.style, {
         position: "absolute",
         pointerEvents: "none",
         zIndex: "9",
-        left,
-        top,
-        font: this.font?.() ?? "inherit",
-        lineHeight,
         color: "var(--terminal-foreground)",
         background: "var(--terminal-background)",
         whiteSpace: "pre",
@@ -76,12 +74,26 @@ export class ImeAnchor {
         width: "max-content",
         maxWidth: "100%",
         overflow: "hidden",
-        transform: `translateX(min(0px, calc(${room}px - 100%)))`,
       });
       input.after(preview);
       this.preview = preview;
+      this.place();
     }
     this.preview.textContent = text;
+  }
+
+  private place(): void {
+    const { input, preview } = this;
+    if (!preview || !input.parentElement) return;
+    const { left, top, lineHeight } = input.style;
+    const room = input.parentElement.clientWidth - parseFloat(left);
+    Object.assign(preview.style, {
+      left,
+      top,
+      font: this.font?.() ?? "inherit",
+      lineHeight,
+      transform: `translateX(min(0px, calc(${room}px - 100%)))`,
+    });
   }
 
   end(): void {

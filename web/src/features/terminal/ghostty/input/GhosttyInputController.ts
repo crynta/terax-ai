@@ -94,6 +94,8 @@ export class GhosttyInputController {
   private readonly wheel = new WheelAccumulator();
   private readonly pasteQueue = new Set<QueuedPaste>();
   private composing = false;
+  /** Kept for an anchor that loads after the first keys. */
+  private composition = "";
   private optionKeys = 0;
   private lastData = "";
   private lastSource: InputSource | null = null;
@@ -146,7 +148,9 @@ export class GhosttyInputController {
           () => this.cursorCell(),
           options.imeFont,
         );
-        if (this.composing) this.imeAnchor.begin();
+        if (!this.composing) return;
+        this.imeAnchor.begin();
+        this.imeAnchor.update(this.composition);
       },
     );
     this.loadCold(
@@ -618,12 +622,14 @@ export class GhosttyInputController {
   private readonly handleCompositionStart = (): void => {
     this.lastData = "";
     this.composing = true;
+    this.composition = "";
     this.imeAnchor?.begin();
   };
 
   private readonly handleCompositionUpdate = (
     event: CompositionEvent,
   ): void => {
+    this.composition = event.data;
     this.imeAnchor?.update(event.data);
   };
 
@@ -678,6 +684,11 @@ export class GhosttyInputController {
       this.emitText("\x1b[O", "keydown", false, false);
     }
   };
+
+  /** The grid or its font changed under a composition. */
+  layoutChanged(): void {
+    this.imeAnchor?.refresh();
+  }
 
   private cursorCell(): {
     left: number;

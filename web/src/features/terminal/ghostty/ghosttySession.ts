@@ -799,6 +799,7 @@ async function initializeSessionGeneration(
     cursorStyle: preferences.terminalCursorStyle,
     onResize: (cols: number, rows: number) => {
       if (alive() && !connectOutput) session.ptyResize.send(cols, rows);
+      session.input?.layoutChanged();
     },
     onFirstFrame: () => mark("firstFrameMs"),
     onFrame: () => {
@@ -1307,6 +1308,7 @@ async function applySessionFont(
     return;
   }
   session.surface.setFontMetrics(metrics);
+  session.input?.layoutChanged();
   ghosttyBlocks(session.leafId)?.changed();
   if (session.surfaceOptions)
     session.surfaceOptions = { ...session.surfaceOptions, metrics };

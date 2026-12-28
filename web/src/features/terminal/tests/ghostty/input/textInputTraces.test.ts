@@ -24,6 +24,8 @@ function harness(
   pointerTarget.append(input);
   const sent: string[] = [];
   const cursor = { x: 4, y: 2 };
+  const cell = { width: 10, height: 20 };
+  const font = { css: "14px monospace" };
   const model = {
     cols: 80,
     rows: 24,
@@ -52,7 +54,8 @@ function harness(
     model,
     input,
     pointerTarget,
-    cellSize: () => ({ width: 10, height: 20 }),
+    imeFont: () => font.css,
+    cellSize: () => cell,
     gridShiftY: () => 0,
     isMac: over.isMac ?? false,
     onPaste: over.onPaste,
@@ -93,7 +96,7 @@ function harness(
       }
     }
   };
-  return { input, sent, cursor, controller, play, text: () => sent.join("") };
+  return { input, sent, cursor, cell, font, controller, play, text: () => sent.join("") };
 }
 
 describe("text input traces", () => {
@@ -367,6 +370,49 @@ describe("text input traces", () => {
       ]);
       expect(h.input.nextElementSibling).toBeNull();
       expect(h.sent).toEqual(["你"]);
+    });
+
+    it("shows what was typed before the anchor had loaded", async () => {
+      h = harness();
+      h.play([["compositionstart"], ["compositionupdate", "ㄋ"]]);
+      await vi.dynamicImportSettled();
+      expect(h.input.nextElementSibling?.textContent).toBe("ㄋ");
+      h.play([["compositionend", "你"]]);
+      expect(h.input.nextElementSibling).toBeNull();
+      expect(h.sent).toEqual(["你"]);
+    });
+
+    it("shows nothing when the composition ended before the anchor had loaded", async () => {
+      h = harness();
+      h.play([
+        ["compositionstart"],
+        ["compositionupdate", "か"],
+        ["compositionend", ""],
+      ]);
+      await vi.dynamicImportSettled();
+      expect(h.input.nextElementSibling).toBeNull();
+    });
+
+    it("follows a new size and font while composing", async () => {
+      h = harness();
+      await vi.dynamicImportSettled();
+      h.controller.layoutChanged();
+      expect(h.input.style.left).toBe("");
+      h.play([["compositionstart"], ["compositionupdate", "か"]]);
+      const preview = h.input.nextElementSibling as HTMLElement;
+      Object.assign(h.cell, { width: 12, height: 24 });
+      h.cursor.x = 3;
+      h.font.css = "17px monospace";
+      h.controller.layoutChanged();
+      for (const { style } of [h.input, preview]) {
+        expect(style.left).toBe("36px");
+        expect(style.top).toBe("48px");
+        expect(style.lineHeight).toBe("24px");
+      }
+      expect(preview.style.font).toContain("17px");
+      expect(preview.textContent).toBe("か");
+      h.play([["compositionend", ""]]);
+      expect(h.input.style.left).toBe("");
     });
 
     it("clears uncommitted kana on cancellation or blur", async () => {
