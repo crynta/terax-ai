@@ -223,9 +223,6 @@ function Meter(props: {
         >
           <span class="usage-part">
             <Mark agent={props.agent} />
-            <span class="usage-model">
-              {model() || shortAgent(props.agent)}
-            </span>
           </span>
           <Show when={context()}>
             {(context) => (
