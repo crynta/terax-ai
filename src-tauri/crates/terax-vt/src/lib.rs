@@ -249,6 +249,13 @@ impl Terminal {
                 check(sys::ghostty_key_encoder_set_from_terminal(
                     encoder, self.raw,
                 ))?;
+                // The window already decided whether Option types a character
+                // or is Alt. macOS builds drop the escape prefix without this.
+                check(sys::ghostty_key_encoder_set(
+                    encoder,
+                    sys::GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+                    ptr::from_ref(&sys::GHOSTTY_OPTION_AS_ALT_TRUE).cast(),
+                ))?;
                 check(sys::ghostty_key_event_set_key(event, key))?;
                 check(sys::ghostty_key_event_set_action(event, action))?;
                 check(sys::ghostty_key_event_set_mods(event, mods))?;

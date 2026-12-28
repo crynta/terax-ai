@@ -16,6 +16,7 @@ import {
   screen,
   within,
 } from "@solidjs/testing-library";
+import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -45,9 +46,14 @@ const pendingClose = vi.hoisted(() =>
   vi.fn<() => ClosePlan | null>(() => null),
 );
 const cancelClose = vi.hoisted(() => vi.fn());
+const requestClose = vi.hoisted(() => vi.fn());
 vi.mock("@/app/windowLifecycle", () => ({
   createWindowLifecycle: () => ({
-    close: { pending: pendingClose, request: vi.fn(), cancel: cancelClose },
+    close: {
+      pending: pendingClose,
+      request: requestClose,
+      cancel: cancelClose,
+    },
   }),
 }));
 vi.mock("@/core/commands", () => ({
@@ -1236,4 +1242,67 @@ it("offers to set up the agents until that is answered, and again when asked", a
     flush();
     expect(dialog()).toBeNull();
   }
+});
+
+it("closes the active split pane once when the menu asks for it", async () => {
+  const stop = vi.fn<() => void>();
+  const handlers = new Map<string, () => void>();
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    handlers.set(name, handler as unknown as () => void);
+    return name === "terax:close-tab" ? stop : () => {};
+  });
+  const leaf = (id: number) => ({
+    kind: "leaf",
+    id,
+    cwd: "/work",
+    slotId: null,
+  });
+  vi.mocked(useTopic).mockImplementation(((name: string) => {
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Project", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (name === "space:a")
+      return {
+        value: {
+          activeTabId: 1,
+          tabMru: [1],
+          tabs: [
+            {
+              id: 1,
+              kind: "terminal",
+              title: "Shell",
+              activeLeafId: 3,
+              cold: false,
+              tree: {
+                kind: "split",
+                id: 9,
+                dir: "row",
+                children: [leaf(2), leaf(3)],
+              },
+            },
+          ],
+        },
+      };
+    return {};
+  }) as unknown as typeof useTopic);
+  const view = render(() => <App registry={{ terminal: () => null }} />);
+  const close = handlers.get("terax:close-tab");
+  close?.();
+  expect(requestClose).toHaveBeenCalledExactlyOnceWith({
+    kind: "leaf",
+    leafId: 3,
+  });
+  pendingClose.mockReturnValue({} as ClosePlan);
+  close?.();
+  expect(requestClose).toHaveBeenCalledOnce();
+  pendingClose.mockReturnValue(null);
+  view.unmount();
+  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  vi.mocked(listen).mockImplementation(async () => () => {});
 });

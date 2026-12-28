@@ -19,7 +19,10 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
+/* The newest command is next to the input, so Up moves up to older ones. */
 .cm-history-list {
+  display: flex;
+  flex-direction: column-reverse;
   max-height: 24rem;
   overflow-y: auto;
   padding: 4px;
@@ -27,6 +30,7 @@
 
 .cm-history-item {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 7px;
   padding: 6px 9px;

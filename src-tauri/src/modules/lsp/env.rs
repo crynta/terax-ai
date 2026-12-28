@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Two rows that miss a program at the same moment ask one shell.
 const AGAIN: Duration = Duration::from_secs(2);
+/// Tabs restored together share one shell, a later one sees edited files.
+const TERMINAL_AGE: Duration = Duration::from_secs(30);
 
 type Env = Arc<HashMap<String, String>>;
 static ENV: Mutex<Option<Env>> = Mutex::new(None);
@@ -38,6 +40,56 @@ fn login_env() -> HashMap<String, String> {
         log::warn!("lsp: login shell env capture failed, using process env");
         HashMap::new()
     })
+}
+
+/// What a program gets when the person starts it by hand in a new terminal: also
+/// what only an interactive shell sets. For sessions they open in a pane, never
+/// for programs Terax runs by itself. Empty on Windows, where it is inherited.
+pub fn terminal_env() -> Env {
+    static LAST: Mutex<Option<(Instant, Env)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, env)) = &*last {
+        if at.elapsed() < TERMINAL_AGE {
+            return env.clone();
+        }
+    }
+    let env = Arc::new(read_terminal_env());
+    *last = Some((Instant::now(), env.clone()));
+    env
+}
+
+#[cfg(windows)]
+fn read_terminal_env() -> HashMap<String, String> {
+    HashMap::new()
+}
+
+#[cfg(unix)]
+fn read_terminal_env() -> HashMap<String, String> {
+    let read = |flags: &[&str]| {
+        capture(&shell(), flags, |cmd| {
+            for (key, value) in crate::modules::workspace::appimage_env_overrides() {
+                match value {
+                    Some(value) => cmd.env(key, value),
+                    None => cmd.env_remove(key),
+                };
+            }
+        })
+    };
+    // Something in the interactive files can hang without a terminal.
+    let mut env = read(&["-l", "-i", "-c"])
+        .or_else(|| read(&["-l", "-c"]))
+        .unwrap_or_default();
+    env.retain(|key, _| !belongs_to_the_shell(key));
+    env
+}
+
+/// True for that one shell without a terminal, wrong for a program in a pane.
+#[cfg(unix)]
+fn belongs_to_the_shell(key: &str) -> bool {
+    matches!(
+        key,
+        "PWD" | "OLDPWD" | "SHLVL" | "_" | "TTY" | "GPG_TTY" | "TERM" | "COLUMNS" | "LINES"
+    ) || key.starts_with("TERAX_")
 }
 
 pub fn resolve_binary(command: &str) -> Option<PathBuf> {
@@ -186,10 +238,17 @@ fn capture(
 
     // The files a shell reads may print, before the list and after it.
     const MARK: &str = "__TERAX_ENV__";
+    // A login bash leaves this file out, a terminal of ours reads it.
+    let bash = flags.contains(&"-i") && shell.file_name().is_some_and(|name| name == "bash");
+    let first = if bash {
+        "[ -r ~/.bashrc ] && . ~/.bashrc; "
+    } else {
+        ""
+    };
     let mut cmd = Command::new(shell);
     cmd.args(flags)
         .arg(format!(
-            "printf %s {MARK}; /usr/bin/env -0; printf %s {MARK}"
+            "{first}printf %s {MARK}; /usr/bin/env -0; printf %s {MARK}"
         ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -290,7 +349,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_path_set_only_for_interactive_shells_is_found_through_noise_and_stray_children() {
-        for (shell, file) in [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")] {
+        for (shell, file) in [
+            ("/bin/zsh", ".zshrc"),
+            ("/bin/bash", ".bash_profile"),
+            ("/bin/bash", ".bashrc"),
+        ] {
             if !Path::new(shell).exists() {
                 continue;
             }
@@ -319,6 +382,17 @@ mod tests {
             )
             .unwrap()));
             assert!(started.elapsed() < Duration::from_secs(8), "{shell}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_in_a_pane_keeps_its_own_terminal() {
+        for key in ["PWD", "SHLVL", "GPG_TTY", "TERM", "TERAX_PANE_ID"] {
+            assert!(belongs_to_the_shell(key), "{key}");
+        }
+        for key in ["PATH", "JAVA_HOME", "NVM_DIR", "LANG", "TERM_PROGRAM_THEME"] {
+            assert!(!belongs_to_the_shell(key), "{key}");
         }
     }
 
