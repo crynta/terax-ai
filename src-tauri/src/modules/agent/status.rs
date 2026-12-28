@@ -73,7 +73,33 @@ pub(super) fn availability(agent: &str) -> Availability {
     ask(agent, &binary)
 }
 
+/// The programs that were new enough, and when they were last changed. The
+/// setup looks again at every focus of the window, and each start of an agent
+/// loads all of it.
+static READY: std::sync::Mutex<Vec<Program>> = std::sync::Mutex::new(vec![]);
+
+/// Claude and Codex may both be a link to one shim, so the name belongs to it.
+type Program = (String, std::path::PathBuf, std::time::SystemTime);
+
 fn ask(agent: &str, binary: &std::path::Path) -> Availability {
+    let file = std::fs::canonicalize(binary).ok().and_then(|path| {
+        let changed = path.metadata().and_then(|meta| meta.modified()).ok()?;
+        Some((agent.to_owned(), path, changed))
+    });
+    let ready = || READY.lock().unwrap_or_else(|e| e.into_inner());
+    if file.as_ref().is_some_and(|file| ready().contains(file)) {
+        return Availability::Ready;
+    }
+    let found = start(agent, binary);
+    if let (Availability::Ready, Some(file)) = (&found, file) {
+        let mut ready = ready();
+        ready.retain(|(agent, path, _)| (agent, path) != (&file.0, &file.1));
+        ready.push(file);
+    }
+    found
+}
+
+fn start(agent: &str, binary: &std::path::Path) -> Availability {
     let started = std::time::Instant::now();
     match probe(agent, binary, true) {
         // The shims of Volta, mise and asdf find the real program through HOME.
@@ -391,5 +417,55 @@ mod tests {
         std::fs::write(&shim, "#!/bin/sh\n[ \"$HOME\" = \"$CLAUDE_CONFIG_DIR\" ] && exit 1\n[ -z \"$(ls -A \"$CLAUDE_CONFIG_DIR\")\" ] || exit 2\necho '2.1.358 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(ask("claude", &shim), Availability::Ready));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_good_version_is_asked_again_only_after_the_program_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("shim");
+        let write = |version: &str, at: u64| {
+            let count = root.path().join("starts");
+            let text = format!(
+                "#!/bin/sh\necho >> '{}'\necho '{version}'\n",
+                count.display()
+            );
+            std::fs::write(&shim, text).unwrap();
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            let file = std::fs::File::options().write(true).open(&shim).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let starts = || {
+            std::fs::read_to_string(root.path().join("starts"))
+                .map_or(0, |text| text.lines().count())
+        };
+        write("2.1.358", 1_000);
+        assert!(matches!(ask("claude", &shim), Availability::Ready));
+        assert!(matches!(ask("claude", &shim), Availability::Ready));
+        assert_eq!(starts(), 1);
+        // The same file under the other name is another question.
+        assert!(matches!(ask("codex", &shim), Availability::Ready));
+        assert_eq!(starts(), 2);
+        write("2.1.300", 2_000);
+        assert!(matches!(ask("claude", &shim), Availability::Old));
+        assert!(matches!(ask("claude", &shim), Availability::Old));
+        assert_eq!(starts(), 4);
+    }
+
+    /// What npm puts on the PATH on Windows: a script for sh and one for cmd.
+    #[test]
+    #[cfg(windows)]
+    fn an_agent_from_npm_tells_its_version_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("codex"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(
+            root.path().join("codex.cmd"),
+            "@echo off\r\nif not \"%1\"==\"--version\" exit /b 1\r\necho codex-cli 0.180.0\r\n",
+        )
+        .unwrap();
+        let found = which::which_in("codex", Some(root.path()), root.path()).unwrap();
+        assert!(matches!(ask("codex", &found), Availability::Ready));
     }
 }
