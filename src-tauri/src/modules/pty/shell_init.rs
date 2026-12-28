@@ -267,10 +267,33 @@ pub(super) fn agent_command(
     let program = crate::modules::lsp::env::resolve_binary(binary).ok_or("Agent CLI not found")?;
     let mut command = CommandBuilder::new(program);
     command.args(&argv[1..]);
-    apply_common(&mut command, None, false, control.as_ref());
+    apply_terminal_env(
+        &mut command,
+        &crate::modules::lsp::env::terminal_env(),
+        control.as_ref(),
+    );
     command.cwd(cwd);
     resume_images(&mut command, binary, native);
     Ok(command)
+}
+
+/// No shell runs before the program, so it gets what the shell would have set.
+fn apply_terminal_env(
+    cmd: &mut CommandBuilder,
+    env: &std::collections::HashMap<String, String>,
+    control: Option<&ShellControlEnv>,
+) {
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    apply_common(cmd, None, false, control);
+    if let Some(path) = env.get("PATH") {
+        let ours = control.and_then(|control| control.cli_bin_dir.clone());
+        let folders = ours.into_iter().chain(std::env::split_paths(path));
+        if let Ok(path) = std::env::join_paths(folders) {
+            cmd.env("PATH", path);
+        }
+    }
 }
 
 // List resumes and foreground attaches bypass shell integration. Only a
@@ -1464,6 +1487,34 @@ mod tests {
                 .and_then(|path| std::env::split_paths(path).next()),
             Some(std::path::PathBuf::from("/app/bin"))
         );
+    }
+    #[test]
+    fn a_resumed_session_finds_the_programs_of_the_persons_shell() {
+        let control = ShellControlEnv {
+            address: "127.0.0.1:1234".into(),
+            token: "secret".into(),
+            pane_id: 42,
+            cli_path: None,
+            cli_bin_dir: Some("/app/bin".into()),
+        };
+        let path = std::env::join_paths(["/opt/homebrew/bin", "/usr/bin"]).unwrap();
+        let env = [
+            ("PATH".to_string(), path.into_string().unwrap()),
+            ("JAVA_HOME".to_string(), "/java".to_string()),
+        ]
+        .into();
+        for control in [Some(&control), None] {
+            let mut command = CommandBuilder::new("claude");
+            super::apply_terminal_env(&mut command, &env, control);
+            let folders: Vec<_> = std::env::split_paths(command.get_env("PATH").unwrap()).collect();
+            let mut expected = vec!["/opt/homebrew/bin".into(), "/usr/bin".into()];
+            if control.is_some() {
+                expected.insert(0, std::path::PathBuf::from("/app/bin"));
+            }
+            assert_eq!(folders, expected);
+            assert_eq!(command.get_env("JAVA_HOME"), Some(OsStr::new("/java")));
+            assert_eq!(command.get_env("TERAX_TERMINAL"), Some(OsStr::new("1")));
+        }
     }
     #[test]
     fn foreground_resume_preserves_pane_and_user_switch() {
