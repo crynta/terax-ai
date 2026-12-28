@@ -53,28 +53,34 @@ pub fn terminal_env() -> Env {
             return env.clone();
         }
     }
-    let env = read_terminal_env().map_or_else(server_env_overlay, Arc::new);
+    let env = Arc::new(read_terminal_env());
     *last = Some((Instant::now(), env.clone()));
     env
 }
 
 #[cfg(windows)]
-fn read_terminal_env() -> Option<HashMap<String, String>> {
-    None
+fn read_terminal_env() -> HashMap<String, String> {
+    HashMap::new()
 }
 
 #[cfg(unix)]
-fn read_terminal_env() -> Option<HashMap<String, String>> {
-    let mut env = capture(&shell(), &["-l", "-i", "-c"], |cmd| {
-        for (key, value) in crate::modules::workspace::appimage_env_overrides() {
-            match value {
-                Some(value) => cmd.env(key, value),
-                None => cmd.env_remove(key),
-            };
-        }
-    })?;
+fn read_terminal_env() -> HashMap<String, String> {
+    let read = |flags: &[&str]| {
+        capture(&shell(), flags, |cmd| {
+            for (key, value) in crate::modules::workspace::appimage_env_overrides() {
+                match value {
+                    Some(value) => cmd.env(key, value),
+                    None => cmd.env_remove(key),
+                };
+            }
+        })
+    };
+    // Something in the interactive files can hang without a terminal.
+    let mut env = read(&["-l", "-i", "-c"])
+        .or_else(|| read(&["-l", "-c"]))
+        .unwrap_or_default();
     env.retain(|key, _| !belongs_to_the_shell(key));
-    Some(env)
+    env
 }
 
 /// True for that one shell without a terminal, wrong for a program in a pane.
@@ -232,10 +238,17 @@ fn capture(
 
     // The files a shell reads may print, before the list and after it.
     const MARK: &str = "__TERAX_ENV__";
+    // A login bash leaves this file out, a terminal of ours reads it.
+    let bash = flags.contains(&"-i") && shell.file_name().is_some_and(|name| name == "bash");
+    let first = if bash {
+        "[ -r ~/.bashrc ] && . ~/.bashrc; "
+    } else {
+        ""
+    };
     let mut cmd = Command::new(shell);
     cmd.args(flags)
         .arg(format!(
-            "printf %s {MARK}; /usr/bin/env -0; printf %s {MARK}"
+            "{first}printf %s {MARK}; /usr/bin/env -0; printf %s {MARK}"
         ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -336,7 +349,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_path_set_only_for_interactive_shells_is_found_through_noise_and_stray_children() {
-        for (shell, file) in [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bash_profile")] {
+        for (shell, file) in [
+            ("/bin/zsh", ".zshrc"),
+            ("/bin/bash", ".bash_profile"),
+            ("/bin/bash", ".bashrc"),
+        ] {
             if !Path::new(shell).exists() {
                 continue;
             }

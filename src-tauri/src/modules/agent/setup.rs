@@ -581,7 +581,7 @@ fn backup(dir: &Path, text: &str) -> Result<tempfile::TempPath, String> {
         // Some people keep their whole home folder in Git. A copy of a config
         // must not get into it.
         if parent.ancestors().any(|d| d.join(".git").exists()) {
-            fs::write(dir.join(".gitignore"), "*\n").map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(".gitignore"), "*\n")?;
         }
     }
     #[cfg(not(unix))]
