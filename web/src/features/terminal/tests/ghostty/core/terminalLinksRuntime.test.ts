@@ -35,10 +35,20 @@ function setup(
   const target = Object.assign(new EventTarget(), {
     style: { cursor: "" },
     getBoundingClientRect: () => ({ left: 100, top: 50 }),
-    ownerDocument: { createElement: () => ({ style: {}, setAttribute() {}, replaceChildren() {}, append() {}, remove() {} }) },
+    ownerDocument: {
+      createElement: () => ({
+        style: {},
+        setAttribute() {},
+        replaceChildren() {},
+        append() {},
+        remove() {},
+      }),
+    },
     append() {},
   }) as unknown as HTMLElement;
-  const scrollbar = { contains: (node: unknown) => node === scrollbarNode } as unknown as Node;
+  const scrollbar = {
+    contains: (node: unknown) => node === scrollbarNode,
+  } as unknown as Node;
   const onActivate = vi.fn();
   const options: LazyTerminalLinksOptions = {
     target,
@@ -69,7 +79,8 @@ function setup(
       shiftKey: false,
       ...rest,
     });
-    if (eventTarget) Object.defineProperty(event, "target", { value: eventTarget });
+    if (eventTarget)
+      Object.defineProperty(event, "target", { value: eventTarget });
     target.dispatchEvent(event);
     return event;
   };
@@ -102,10 +113,13 @@ describe("createTerminalLinks", () => {
     links.dispose();
   });
 
-  it("stands aside for an application tracking the mouse unless Shift is held", () => {
+  it("reserves modified clicks for links even in mouse-tracking applications", () => {
     const tracked = setup(true);
     tracked.fire("pointermove", 8 * 8 + 2, 5);
-    expect(tracked.target.style.cursor).not.toBe("pointer");
+    expect(tracked.target.style.cursor).toBe("pointer");
+    expect(tracked.fire("pointerdown", 66, 5).defaultPrevented).toBe(true);
+    tracked.fire("pointerup", 66, 5);
+    expect(tracked.onActivate).toHaveBeenCalledOnce();
     tracked.fire("pointermove", 8 * 8 + 3, 5, { shiftKey: true });
     expect(tracked.target.style.cursor).toBe("pointer");
     tracked.links.dispose();
@@ -121,8 +135,9 @@ describe("createTerminalLinks", () => {
 
 describe("deferTerminalLinks", () => {
   it("opens the link after a modified click and 70 queued hover moves", async () => {
-    const { fire, links, onActivate } = setup(false, deferTerminalLinks);
-    fire("pointerdown", 66, 5, { pointerId: 1, buttons: 1 });
+    const { fire, links, onActivate } = setup(true, deferTerminalLinks);
+    const press = fire("pointerdown", 66, 5, { pointerId: 1, buttons: 1 });
+    expect(press.defaultPrevented).toBe(true);
     fire("pointerup", 66, 5, { pointerId: 1, buttons: 0 });
     for (let i = 0; i < 70; i++) {
       fire("pointermove", 67 + i, 5, { pointerId: 1, buttons: 0 });

@@ -39,6 +39,7 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
     tabs: [tab],
     root: null,
     searchable: false,
+    canSplit: false,
   };
   const rows = paletteActions(ctx);
   const row = (id: string) => {
@@ -48,8 +49,13 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
   };
   expect(new Set(rows.map((item) => item.id)).size).toBe(rows.length);
   for (const item of rows) expect(typeof item.run, item.id).toBe("function");
-  expect(row("pane.splitRight").disabledReason).toBe("No terminal tab");
-  expect(row("explorer.search").disabledReason).toBe("No workspace root");
+  expect(row("pane.splitRight").disabledReason).toBe("Four panes at most");
+  expect(
+    paletteActions({ ...ctx, canSplit: true }).find(
+      (item) => item.id === "pane.splitRight",
+    )?.disabledReason,
+  ).toBeUndefined();
+  expect(row("explorer.search").disabledReason).toBe("No folder open");
   expect(row("tab.close").disabledReason).toBe("Last tab");
   expect(row("spaces.switch.a").disabledReason).toBe("Current space");
   expect(row("tabs.switch.7").disabledReason).toBe("Current tab");
@@ -72,4 +78,40 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
   ])
     expect(action).toHaveBeenCalledOnce();
   expect(ctx.switchSpace).toHaveBeenCalledExactlyOnceWith("b");
+});
+
+const ctx: Parameters<typeof paletteActions>[0] = {
+  handlers: {},
+  shortcut: () => "",
+  openShortcuts: vi.fn(),
+  openGit: vi.fn(),
+  newSpace: vi.fn(),
+  switchSpace: vi.fn(),
+  switchTab: vi.fn(),
+  spaces: [],
+  tabs: [],
+  root: null,
+  searchable: false,
+  canSplit: false,
+};
+
+it("goes to the agents only where there are any", () => {
+  const goToAgents = vi.fn();
+  paletteActions({ ...ctx, handlers: { "agents.focus": goToAgents } })
+    .find(({ id }) => id === "agents.focus")
+    ?.run();
+  expect(goToAgents).toHaveBeenCalled();
+});
+
+it("finds the setup of the agents by what people call them", () => {
+  const setUpAgents = vi.fn();
+  const action = paletteActions({ ...ctx, setUpAgents }).find(
+    ({ id }) => id === "agent.setup",
+  );
+  expect(action?.title).toBe("Set up agents");
+  expect(action?.keywords).toEqual(
+    expect.arrayContaining(["claude", "codex", "hooks"]),
+  );
+  action?.run?.();
+  expect(setUpAgents).toHaveBeenCalledOnce();
 });

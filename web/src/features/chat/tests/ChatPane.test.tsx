@@ -319,7 +319,9 @@ it("shows a saved legacy model but only offers current models for new turns", as
   const trigger = view.getByRole("button", { name: "Model" });
   expect(trigger.textContent).toContain("Grok Build 0.1");
   fireEvent.click(trigger);
-  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
   expect(screen.queryByRole("button", { name: "Grok Build 0.1" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Recent" }));
   flush();
@@ -841,8 +843,8 @@ it("lets users configure a keyless provider or manage agent profiles", async () 
   expect(view.client.settingsUpdate).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));
   expect(await screen.findByText("Built-in")).toBeDefined();
-  fireEvent.click(screen.getByRole("menuitem", { name: /Manage agents/ }));
-  expect(onOpenSettings).toHaveBeenCalledWith("agents");
+  fireEvent.click(screen.getByRole("menuitem", { name: /Manage personas/ }));
+  expect(onOpenSettings).toHaveBeenCalledWith("assistant");
 });
 
 it("keeps a turn observable when hidden and brings its background approval forward", async () => {
@@ -880,25 +882,17 @@ it("keeps a turn observable when hidden and brings its background approval forwa
   expect(onAgentStatus).toHaveBeenCalledWith({ label: "Awaiting approval" });
 });
 
-it("submits from the external composer controls and refocuses the message", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  try {
-    const view = fixture({}, undefined, { controlsHost: host });
-    await view.findByText("Ask Terax anything");
-    const input = view.getByRole("textbox", { name: "Message" });
-    fireEvent.input(input, { target: { value: "Send from the status bar" } });
-    flush();
-    const send = screen.getByRole("button", { name: "Send" });
-    expect(host.contains(send)).toBe(true);
-    fireEvent.click(send);
-    expect(view.client.aiStartTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ text: "Send from the status bar" }),
-    );
-    expect(document.activeElement).toBe(input);
-  } finally {
-    host.remove();
-  }
+it("keeps the keyboard in the message after sending", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.input(input, { target: { value: "Send this" } });
+  flush();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(view.client.aiStartTurn).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "Send this" }),
+  );
+  expect(document.activeElement).toBe(input);
 });
 
 it.each(["/", "#"])(

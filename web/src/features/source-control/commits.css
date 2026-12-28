@@ -1,0 +1,195 @@
+.commits {
+  display: flex;
+  position: relative;
+  /* As tall as the person made it, or less in a window without the room. */
+  flex: 0 1 var(--height);
+  flex-direction: column;
+  min-height: 2.25rem;
+  border-top: 1px solid color-mix(in oklab, var(--border) 40%, transparent);
+
+  &[data-closed] {
+    flex: none;
+    height: 2.25rem;
+  }
+
+  & button {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 1.625rem;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+    outline: none;
+    text-align: left;
+
+    &:is(:hover, :focus-visible, [aria-haspopup][aria-expanded="true"]) {
+      background: color-mix(in oklab, var(--foreground) 5%, transparent);
+    }
+  }
+
+  & ul {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    padding: 0 0.375rem 0.375rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  & li {
+    position: relative;
+
+    /* One line through all of them, from the first dot to the last. */
+    &::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0.78125rem;
+      width: 1px;
+      background: color-mix(in oklab, var(--foreground) 14%, transparent);
+    }
+
+    &:first-child::before {
+      top: 0.8125rem;
+    }
+
+    &:last-child::before {
+      bottom: 0.8125rem;
+    }
+
+    & button {
+      gap: 0.5rem;
+      width: 100%;
+      padding: 0 0.375rem;
+    }
+  }
+
+  & i {
+    position: relative;
+    flex: none;
+    width: 0.375rem;
+    height: 0.375rem;
+    margin: 0 0.25rem;
+    border-radius: 50%;
+    background: color-mix(in oklab, var(--foreground) 30%, var(--background));
+  }
+
+  & [data-local] i {
+    background: var(--background);
+    box-shadow: 0 0 0 1.5px var(--color-sky-500);
+  }
+
+  & li span:not(.sr-only) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: color-mix(in oklab, var(--foreground) 72%, transparent);
+  }
+
+  & button:is([data-local], :hover, :focus-visible, [aria-expanded="true"])
+    > span:not(.sr-only) {
+    color: var(--foreground);
+  }
+
+  & small {
+    flex: none;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+  }
+}
+
+/* Easy to catch, and only there when somebody reaches for it. */
+.commits-edge {
+  position: absolute;
+  z-index: 10;
+  inset: -5px 0 auto;
+  height: 9px;
+  outline: none;
+  cursor: ns-resize;
+  touch-action: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 3px 0 auto;
+    height: 2px;
+    background: var(--ring);
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+
+  &:hover::after {
+    opacity: 0.45;
+    transition-delay: 80ms;
+  }
+
+  &:is([data-active], :focus-visible)::after {
+    opacity: 0.75;
+  }
+}
+
+/* Everything below is on the other side too. */
+.commits-remote {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  height: 1.375rem;
+  padding: 0 0.375rem;
+  color: var(--muted-foreground);
+
+  & svg {
+    flex: none;
+    background: var(--background);
+  }
+
+  .commits li & span {
+    flex: 0 1 auto;
+    font-size: 10.5px;
+    color: inherit;
+  }
+
+  &::after {
+    content: "";
+    flex: 1 0 0.75rem;
+    height: 1px;
+    background: color-mix(in oklab, var(--border) 55%, transparent);
+  }
+}
+
+.commits-top {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 0.25rem 0.375rem 0;
+
+  & button {
+    color: var(--muted-foreground);
+
+    &:first-child {
+      flex: 1;
+      gap: 5px;
+      padding: 0 0.375rem;
+      font-size: 11.5px;
+      font-weight: 500;
+
+      & svg {
+        opacity: 0.7;
+      }
+    }
+
+    &:not(:first-child) {
+      justify-content: center;
+      width: 1.75rem;
+
+      &:hover {
+        color: var(--foreground);
+      }
+    }
+  }
+}

@@ -3,14 +3,19 @@ import {
   type ManualUpdateInfo,
   type UpdaterSnapshot_Serialize,
 } from "@/core/commands";
+import { errorText } from "@/core/errorText";
+import { formatBytes } from "@/core/formatBytes";
+import { lossLines } from "@/core/losses";
 import { useTopic } from "@/core/state";
 import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
+import { toast } from "@/ui/toast";
 import { Progress } from "@/ui/progress";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { arch } from "@tauri-apps/plugin-os";
 import {
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -53,14 +58,69 @@ export function distroCommand(
   }
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+/** Release notes are markdown. As plain text they keep their lines and lose their marks. */
+export function plainNotes(body: string): string {
+  return body
+    .replace(/\r\n?/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6} +/gm, "")
+    .replace(/^( *)[-*] +/gm, "$1• ")
+    .replace(/\*\*|`/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const failed = (title: string) => (error: unknown) =>
+  toast.error(title, { description: errorText(error) });
+
+const WAITING = "update-waiting";
+
+/** The update waits for work in progress, so it must not cover the window. */
+function sayWaiting(topic: { value?: UpdaterSnapshot_Serialize }) {
+  const losses = createMemo(() => {
+    const status = topic.value?.status;
+    return status?.kind === "waiting" ? status.losses : undefined;
+  });
+  let shown = false;
+  const hide = () => {
+    if (!shown) return;
+    shown = false;
+    toast.dismiss(WAITING);
+  };
+  const later = () => {
+    if (!shown) return;
+    shown = false;
+    void commands.updaterDismiss().catch(console.error);
+  };
+  createEffect(losses, (losses) => {
+    if (!losses) return hide();
+    shown = true;
+    toast.message("The update is ready", {
+      id: WAITING,
+      duration: Number.POSITIVE_INFINITY,
+      description: losses.length
+        ? `Terax restarts when this is done: ${lossLines(losses).join(". ")}.`
+        : "Everything is done. Terax restarts in a few seconds.",
+      cancel: { label: "Later", onClick: later },
+      action: {
+        label: "Restart now",
+        onClick: () => {
+          shown = false;
+          void commands
+            .updaterRestartNow()
+            .catch(failed("Could not install the update"));
+        },
+      },
+      onDismiss: later,
+    });
+  });
+  onCleanup(hide);
 }
 
 export function UpdaterNotice() {
   const topic = useTopic("updater") as { value?: UpdaterSnapshot_Serialize };
+  sayWaiting(topic);
   const status = createMemo(() => {
     const status = topic.value?.status;
     switch (status?.kind) {
@@ -71,22 +131,31 @@ export function UpdaterNotice() {
         return status;
     }
   });
+  let installing = false;
+  createEffect(
+    () => topic.value?.status,
+    (status) => {
+      if (installing && status?.kind === "error")
+        failed("Could not install the update")(status.message);
+      installing = /^(downloading|waiting|ready)$/.test(status?.kind ?? "");
+    },
+  );
   const [submitting, setSubmitting] = createSignal(false);
-  const dismiss = () => {
+  const canDismiss = () => {
     const kind = status()?.kind;
-    if (
-      !submitting() &&
-      (kind === "available" || kind === "manual-available")
-    ) {
-      void commands.updaterDismiss().catch(console.error);
-    }
+    return (
+      !submitting() && (kind === "available" || kind === "manual-available")
+    );
+  };
+  const dismiss = () => {
+    if (canDismiss()) void commands.updaterDismiss().catch(console.error);
   };
   const install = () => {
     if (submitting() || status()?.kind !== "available") return;
     setSubmitting(true);
     void commands
       .updaterDownloadAndInstall()
-      .catch(console.error)
+      .catch(failed("Could not install the update"))
       .finally(() => setSubmitting(false));
   };
   const title = () => {
@@ -99,7 +168,7 @@ export function UpdaterNotice() {
       case "downloading":
         return "Downloading update…";
       case "ready":
-        return "Update ready";
+        return "Installing update…";
       default:
         return "";
     }
@@ -123,14 +192,15 @@ export function UpdaterNotice() {
         wide
         title={title()}
         onDismiss={dismiss}
-        showCloseButton={status()?.kind !== "downloading"}
+        showCloseButton={canDismiss()}
       >
         <Switch>
           <Match when={available()}>
             {(update) => (
               <>
-                <p class="text-sm text-muted-foreground">
-                  {update().body || "A new version is ready to install."}
+                <p class="max-h-60 overflow-y-auto whitespace-pre-line text-sm text-muted-foreground">
+                  {plainNotes(update().body ?? "") ||
+                    "A new version is ready to install."}
                 </p>
                 <div class="flex justify-end gap-2">
                   <Button
@@ -148,7 +218,7 @@ export function UpdaterNotice() {
                     onClick={install}
                     disabled={submitting()}
                   >
-                    Install &amp; restart
+                    Install and restart
                   </Button>
                 </div>
               </>
@@ -166,8 +236,8 @@ export function UpdaterNotice() {
             )}
           </Match>
           <Match when={status()?.kind === "ready"}>
-            <p class="text-sm text-muted-foreground">
-              Restart Terax to finish installing.
+            <p aria-live="polite" class="text-sm text-muted-foreground">
+              Terax restarts by itself when this is done.
             </p>
           </Match>
         </Switch>
@@ -184,7 +254,7 @@ function DownloadProgress(props: { downloaded: number; total: number | null }) {
       <p class="text-sm text-muted-foreground">
         {percent() == null
           ? formatBytes(props.downloaded)
-          : `${percent()?.toFixed(0)}% — ${formatBytes(props.downloaded)}`}
+          : `${formatBytes(props.downloaded)} of ${formatBytes(props.total ?? 0)}`}
       </p>
       <Progress
         aria-label="Download progress"
@@ -218,15 +288,15 @@ function ManualUpdate(props: {
       setCopied(true);
       timeout = setTimeout(() => setCopied(false), 1500);
     } catch (error) {
-      console.error(error);
+      failed("Could not copy the command")(error);
     }
   };
 
   return (
     <>
       <p class="text-sm text-muted-foreground">
-        You're on v{props.info.currentVersion}. Pick your distro and run the
-        command, or grab the package from GitHub.
+        You're on v{props.info.currentVersion}. Run the command for your system,
+        or download the package.
       </p>
       <div class="mt-2 flex flex-col gap-2">
         <fieldset class="flex gap-1 rounded-md bg-muted/40 p-1">
@@ -273,7 +343,9 @@ function ManualUpdate(props: {
           type="button"
           size="sm"
           onClick={() =>
-            void openUrl(props.info.releaseUrl).catch(console.error)
+            void openUrl(props.info.releaseUrl).catch(
+              failed("Could not open the browser"),
+            )
           }
         >
           Download package

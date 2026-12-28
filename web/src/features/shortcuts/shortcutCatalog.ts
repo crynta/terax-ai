@@ -47,7 +47,7 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   },
   {
     id: "tab.newBlock",
-    label: "New Blocks terminal",
+    label: "New block terminal",
     group: "Tabs",
   },
   {
@@ -62,7 +62,7 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   },
   {
     id: "tab.newEditor",
-    label: "New editor tab",
+    label: "New file",
     group: "Tabs",
   },
   {
@@ -112,7 +112,22 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   },
   {
     id: "pane.source",
-    label: "Toggle source panel",
+    label: "Go to Git",
+    group: "Panes",
+  },
+  {
+    id: "voice.toggle",
+    label: "Dictate",
+    group: "General",
+  },
+  {
+    id: "agents.focus",
+    label: "Go to agents",
+    group: "Panes",
+  },
+  {
+    id: "review.toggle",
+    label: "Review changes",
     group: "Panes",
   },
   {
@@ -176,32 +191,27 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
   },
   {
     id: "ai.toggle",
-    label: "Toggle AI agent",
-    group: "AI",
-  },
-  {
-    id: "ai.toggleMini",
-    label: "Toggle AI chat window",
+    label: "Ask Terax",
     group: "AI",
   },
   {
     id: "ai.askSelection",
-    label: "Ask AI about selection",
+    label: "Ask Terax about selection",
     group: "AI",
   },
   {
     id: "agent.focusAttention",
-    label: "Jump to agent needing attention",
+    label: "Open For you",
     group: "AI",
   },
   {
     id: "sidebar.toggle",
-    label: "Toggle file explorer",
+    label: "Toggle sidebar",
     group: "View",
   },
   {
     id: "explorer.focus",
-    label: "Toggle file explorer focus",
+    label: "Go to files",
     group: "View",
   },
   {

@@ -15,7 +15,8 @@ export function SearchInline(props: {
   const [open, setOpen] = createSignal(false);
   const expanded = () => !props.compact || open();
   const label = () => {
-    const base = props.target?.kind === "git-history" ? "Git search" : "Search";
+    const base =
+      props.target?.kind === "git-history" ? "Search commits" : "Search";
     return props.shortcut ? `${base} (${props.shortcut})` : base;
   };
   let input: HTMLInputElement | undefined;
@@ -63,6 +64,7 @@ export function SearchInline(props: {
               size="icon"
               class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               onClick={focus}
+              disabled={!props.target}
               title={label()}
               aria-label={label()}
             >
@@ -88,9 +90,11 @@ export function SearchInline(props: {
               });
             }}
             value={query()}
+            disabled={!props.target}
+            title={props.target ? undefined : "Nothing to search in this tab"}
             placeholder={label()}
             aria-label={label()}
-            class="h-7 w-full bg-muted/80 pr-7 pl-7 text-[13px]! placeholder:text-muted-foreground/70 focus-visible:ring-0"
+            class="h-7 w-full bg-muted/80 pr-7 pl-7 text-[13px]! placeholder:text-muted-foreground focus-visible:ring-0"
             onInput={(event) => {
               const next = event.currentTarget.value;
               setQuery(next);
@@ -123,7 +127,7 @@ export function SearchInline(props: {
                 clear();
                 input?.focus();
               }}
-              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 hover:bg-accent hover:text-foreground"
               aria-label="Clear search"
             >
               <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />

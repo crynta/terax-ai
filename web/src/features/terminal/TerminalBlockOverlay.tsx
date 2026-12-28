@@ -364,7 +364,7 @@ function Toolbar(props: {
             />
             <BlockAction
               icon={SparklesIcon}
-              label="Attach to AI chat"
+              label="Ask Terax about this"
               disabled={!props.onAttachToChat}
               onClick={() => {
                 const command = props.block().command;
@@ -418,6 +418,7 @@ function BlockSearch(props: {
   const [matches, setMatches] = createSignal<BlockMatch[]>([]);
   const [index, setIndex] = createSignal(0);
   const [pending, setPending] = createSignal(false);
+  const [query, setQuery] = createSignal("");
   let input!: HTMLInputElement;
   let search: AbortController | undefined;
 
@@ -425,16 +426,17 @@ function BlockSearch(props: {
     input.focus();
     return () => search?.abort();
   });
-  const run = (query: string) => {
+  const run = (text: string) => {
     search?.abort();
     props.clearSearch();
     setMatches([]);
     setIndex(0);
-    setPending(!!query);
-    if (!query) return;
+    setQuery(text);
+    setPending(!!text);
+    if (!text) return;
     const controller = new AbortController();
     search = controller;
-    void props.searchBlock(query, controller.signal).then(
+    void props.searchBlock(text, controller.signal).then(
       (found) => {
         if (controller.signal.aborted) return;
         setPending(false);
@@ -480,7 +482,9 @@ function BlockSearch(props: {
           ? "Searching"
           : matches().length
             ? `${index() + 1}/${matches().length}`
-            : "0"}
+            : query()
+              ? "No matches"
+              : ""}
       </span>
       <SearchButton
         title="Previous"
@@ -555,14 +559,7 @@ function Watermark(props: { state: GhosttyBlockSession }) {
           <Hint label="Browse your command history" keys="↑" />
           <Hint label="Autocomplete paths and commands" keys="Tab" />
           <Hint
-            label="Switch between Shell and AI"
-            keys={shortcutLabel(
-              "terminal.toggleInput",
-              topic?.value?.shortcuts,
-            )}
-          />
-          <Hint
-            label="Open the AI assistant"
+            label="Ask Terax"
             keys={shortcutLabel("ai.toggle", topic?.value?.shortcuts)}
           />
         </div>

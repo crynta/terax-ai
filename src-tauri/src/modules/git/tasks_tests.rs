@@ -10,6 +10,9 @@ use crate::modules::git::operations;
 use crate::modules::git::testutil::{authorized, git_in, scratch, TestRepo};
 use crate::modules::git::worktree::{self, RemoveBlocker, WorktreeAddRequest, WorktreeBranch};
 
+#[path = "tests/checkpoint_refusals.rs"]
+mod checkpoint_refusals;
+
 fn add_request(branch: WorktreeBranch, task: &str) -> WorktreeAddRequest {
     WorktreeAddRequest {
         path: None,

@@ -7,7 +7,7 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import { type JSX, Portal } from "@solidjs/web";
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createSignal,
@@ -21,7 +21,7 @@ import {
 import { composerTrigger, createComposerPicker } from "./composerPicker";
 import type { ProviderId } from "./config";
 
-const VoiceInput = lazy(() => import("./VoiceInput"));
+const DictateButton = lazy(() => import("./DictateButton"));
 
 import { type ModelChoice, ModelPicker } from "./ModelPicker";
 
@@ -52,7 +52,6 @@ export function ChatComposer(props: {
   models: ModelChoice[];
   favoriteModelIds: readonly string[];
   recentModelIds: readonly string[];
-  controlsHost?: HTMLElement;
   providerAvailable?: (provider: ProviderId) => boolean;
   planMode: boolean;
   pendingEdits: number;
@@ -75,6 +74,15 @@ export function ChatComposer(props: {
     () => props.workspace,
   );
   const activeIndex = () => (picker.canAccept() ? picker.index() : -1);
+  createEffect(
+    activeIndex,
+    (index) => {
+      if (index >= 0)
+        document
+          .getElementById(`${listId}-${index}`)
+          ?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   let dismissed: ReturnType<typeof composerTrigger>;
   const updatePicker = () => {
     const trigger =
@@ -364,7 +372,8 @@ export function ChatComposer(props: {
         }}
         onBlur={() => picker.setTrigger(undefined)}
         aria-label="Message"
-        placeholder="Ask Terax anything   -   # for snippets and commands, @ for files"
+        data-draft={props.sessionId ?? ""}
+        placeholder="Ask anything. @ for files, # for snippets"
         rows={1}
         value={props.draft.text}
         onInput={(event) => {
@@ -426,13 +435,7 @@ export function ChatComposer(props: {
         }}
         class="field-sizing-content max-h-40 min-h-5 w-full resize-none bg-transparent px-1 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground/60"
       />
-      <Show when={props.controlsHost} fallback={<Controls />}>
-        {(host) => (
-          <Portal mount={host()}>
-            <Controls />
-          </Portal>
-        )}
-      </Show>
+      <Controls />
     </form>
   );
 
@@ -482,17 +485,7 @@ export function ChatComposer(props: {
           providerAvailable={props.providerAvailable}
         />
         <Loading>
-          <VoiceInput
-            sessionId={props.sessionId}
-            enabled={props.enabled && !props.busy}
-            onResult={(text) => {
-              const draft = props.draft;
-              const separator =
-                draft.text && !/\s$/.test(draft.text) ? " " : "";
-              props.onDraft({ ...draft, text: draft.text + separator + text });
-            }}
-            onError={(error) => props.onError(error)}
-          />
+          <DictateButton field={() => textarea} />
         </Loading>
         <Show
           when={props.busy}
