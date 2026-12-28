@@ -1,6 +1,5 @@
 import type { WorkspaceEnv } from "@/core/commands";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
-import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
 import { Kbd } from "@/ui/kbd";
 import {
@@ -14,6 +13,9 @@ import { ReviewButton, type ReviewButtonProps } from "./ReviewButton";
 import { type Element, lazy, Loading, Show } from "solid-js";
 
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
+const WorkspaceEnvSelector = lazy(() => import("./WorkspaceEnvSelector"), {
+  export: "WorkspaceEnvSelector",
+});
 
 type Diagnostics = { errors: number; warnings: number };
 
@@ -46,10 +48,12 @@ export function StatusBar(props: {
         {IS_WINDOWS && (
           <Show when={props.onWorkspaceChange}>
             {(onSelect) => (
-              <WorkspaceEnvSelector
-                environment={props.environment}
-                onSelect={(env) => onSelect()(env)}
-              />
+              <Loading>
+                <WorkspaceEnvSelector
+                  environment={props.environment}
+                  onSelect={(env) => onSelect()(env)}
+                />
+              </Loading>
             )}
           </Show>
         )}
