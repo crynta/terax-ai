@@ -38,6 +38,7 @@ it("keeps a single find trigger when switching to compact chrome", () => {
   const onOpenCommandPalette = vi.fn();
   const onOpenSettings = vi.fn();
   const onFind = vi.fn();
+  const [shortcut, setShortcut] = createSignal("⌘F");
   let observerCallback: ResizeObserverCallback | undefined;
   const disconnect = vi.fn();
   class Observer {
@@ -61,7 +62,7 @@ it("keeps a single find trigger when switching to compact chrome", () => {
         <span>{compact() ? "Compact tabs" : "Tabs"}</span>
       )}
       onFind={onFind}
-      searchShortcut="⌘F"
+      searchShortcut={shortcut()}
     />
   ));
   view.getByRole("button", { name: "Toggle sidebar" }).click();
@@ -74,6 +75,10 @@ it("keeps a single find trigger when switching to compact chrome", () => {
   const trigger = view.getByRole("button", { name: "Find in tab" });
   expect(trigger.title).toBe("Find in tab (⌘F)");
   expect(trigger.textContent).toContain("⌘F");
+  setShortcut("Ctrl+Shift+F");
+  flush();
+  expect(trigger.title).toBe("Find in tab (Ctrl+Shift+F)");
+  expect(trigger.textContent).toBe("Find");
   fireEvent.click(trigger);
   expect(onFind).toHaveBeenCalledOnce();
   expect(view.getByText("Tabs")).toBeDefined();

@@ -115,9 +115,9 @@ export function Header(props: Props) {
         <Icon icon={Search01Icon} size={15} strokeWidth={1.75} />
         <Show when={!compact()}>
           Find
-          <kbd class="font-sans text-[11px] empty:hidden">
-            {props.searchShortcut}
-          </kbd>
+          <Show when={props.searchShortcut && props.searchShortcut.length <= 3}>
+            <kbd class="font-sans text-[11px]">{props.searchShortcut}</kbd>
+          </Show>
         </Show>
       </Button>
       {IS_MAC && notifications()}
