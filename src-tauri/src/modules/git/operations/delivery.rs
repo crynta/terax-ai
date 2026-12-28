@@ -650,6 +650,8 @@ fn published_ref(settings: &str, remote: &str, branch: &str) -> Option<String> {
         let Some((from, to)) = spec.split_once(':') else {
             continue;
         };
+        // Git stops at the first matching destination. A leading "main:"
+        // prevents a later wildcard from recording the remote-tracking ref.
         if to.is_empty() && matched.is_some() {
             continue;
         }

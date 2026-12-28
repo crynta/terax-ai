@@ -409,6 +409,32 @@ fn a_first_commit_and_an_amend_report_the_actual_revision() {
 }
 
 #[test]
+fn an_empty_first_fetch_destination_stops_publication_before_the_remote_changes() {
+    let repo = TestRepo::new();
+    let (_keep, remote) = with_remote(&repo);
+    repo.git(&["config", "remote.origin.fetch", "refs/heads/main:"]);
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    assert!(matches!(
+        operations::push(&repo.registry, &repo.path(), true, &repo.ws),
+        Err(GitError::Unsupported(_))
+    ));
+    assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/main"]), "");
+
+    // Git can still send the commit, but it does not store origin/main.
+    repo.git(&["push", "-q", "origin", "main"]);
+    assert_eq!(
+        git_in(&remote, &["rev-parse", "main"]),
+        repo.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(repo.git(&["for-each-ref", "refs/remotes/origin/main"]), "");
+}
+
+#[test]
 fn a_fetch_only_source_keeps_the_unique_tracking_destination() {
     let repo = TestRepo::new();
     let (_keep, remote) = with_remote(&repo);
