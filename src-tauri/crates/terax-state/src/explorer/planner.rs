@@ -11,15 +11,11 @@ pub fn relative_path_for_copy<'a>(root: &str, path: &'a str) -> &'a str {
     }
 }
 
-pub fn paste_target_dir<'a>(
-    selected: Option<(&'a str, bool)>,
-    root: &'a str,
-    windows: bool,
-) -> &'a str {
+pub fn paste_target_dir<'a>(selected: Option<(&'a str, bool)>, root: &'a str) -> Option<&'a str> {
     match selected {
-        Some((path, true)) => path,
-        Some((path, false)) => parent_dir(path, windows, root),
-        None => root,
+        Some((path, true)) => Some(path),
+        Some((_, false)) => None,
+        None => Some(root),
     }
 }
 

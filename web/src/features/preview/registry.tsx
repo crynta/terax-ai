@@ -1,5 +1,5 @@
 import { reportError } from "@/app/close";
-import { commands, type WorkspaceEnv } from "@/core/commands";
+import { commands, type Tab, type WorkspaceEnv } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes";
 import { isMarkdownPath } from "@/core/utils";
 import { createSignal, lazy, Loading } from "solid-js";
@@ -12,7 +12,7 @@ const Markdown = lazy(() => import("@/features/markdown"), {
 export function previewRegistry(options: {
   spaceId(): string | undefined;
   workspace(): WorkspaceEnv | undefined;
-  root(): string | null;
+  root(tab: Tab): string | null;
 }) {
   const [pending, setPending] = createSignal<{
     tabId: number;
@@ -49,6 +49,7 @@ export function previewRegistry(options: {
       <Loading>
         <Preview
           url={props.tab.url}
+          focused={props.focused}
           visible={props.visible}
           onUrlChange={(url) =>
             void commands
@@ -67,7 +68,7 @@ export function previewRegistry(options: {
         <Markdown
           path={props.tab.path}
           workspace={options.workspace()}
-          workspaceRoot={options.root()}
+          workspaceRoot={options.root(props.tab)}
           visible={props.visible}
           onSetView={(mode) =>
             void commands

@@ -1,4 +1,5 @@
 import { commands, type Tab } from "@/core/commands";
+import { sameEditorPath } from "@/core/desktopPaths";
 import type { SearchTarget } from "@/core/searchTarget";
 import {
   createEffect,
@@ -13,12 +14,21 @@ type PaneSearch<K extends SearchTarget["kind"]> = SearchTarget & { kind: K };
 
 export type PaneCapabilities = {
   terminal: {
+    readonly ptyId?: number;
     search?: PaneSearch<"terminal">;
     insertCommand?(text: string): boolean | Promise<boolean>;
+    /** Pastes into the program that runs here. Never where a line would run. */
+    pasteText?(text: string): boolean;
+    /** Types here without running it, wherever the keyboard is. */
+    typeText?(text: string): boolean;
     clear?(): void;
     toggleInput?(): void;
     navigateBlocks?(direction: -1 | 1): void;
     cd?(path: string): MaybePromise;
+    /** The newest output is on screen. */
+    atEnd?(): boolean;
+    /** Shows the newest output and takes the keyboard. */
+    toEnd?(): void;
     selection?(): string | null;
   };
   editor: {
@@ -141,7 +151,7 @@ export function createPaneRuntime(
         arrival?.request === request ? arrival.tabId : undefined;
       if (
         request.path === undefined ||
-        path !== request.path ||
+        !sameEditorPath(path, request.path) ||
         (request.observedTarget !== undefined &&
           tabId !== request.observedTarget) ||
         (committed !== undefined && tabId !== committed)

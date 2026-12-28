@@ -7,8 +7,10 @@ import {
   type WorkspaceEnv,
 } from "@/core/commands";
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
+import { errorText } from "@/core/errorText";
 import { parentDir } from "@/core/pathParent";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
+import { writeClipboardText } from "@/core/textClipboard";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { Button } from "@/ui/button";
 import { FileIcon, FolderIcon } from "@/ui/FileIcon";
@@ -28,7 +30,6 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -102,12 +103,17 @@ type Scope = {
 };
 
 const gitText: Record<GitCode, string> = {
-  M: "text-amber-200/85",
-  A: "text-[#73C991]/90",
-  U: "text-[#73C991]/90",
-  R: "text-sky-300/85",
-  D: "text-rose-200/80",
+  M: "text-amber-700 dark:text-amber-200/85",
+  A: "text-emerald-700 dark:text-[#73C991]/90",
+  U: "text-emerald-700 dark:text-[#73C991]/90",
+  R: "text-sky-700 dark:text-sky-300/85",
+  D: "text-rose-700 dark:text-rose-200/80",
 };
+
+// Rust keeps one file clipboard per webview, shared across workspace changes.
+// Only pastes queued behind a failed copy should skip the old contents.
+type CopyFailure = { reason: unknown; reported: boolean };
+let pendingFileClipboard: Promise<CopyFailure | undefined> | undefined;
 
 export function FileExplorer(props: Props) {
   const scope = createMemo(
@@ -140,7 +146,7 @@ export function FileExplorer(props: Props) {
             strokeWidth={1.5}
             class="text-muted-foreground"
           />
-          <div class="text-xs text-muted-foreground">No current directory</div>
+          <div class="text-xs text-muted-foreground">No folder open</div>
         </div>
       }
     >
@@ -154,7 +160,7 @@ function Explorer(props: Props & { scope: Scope }) {
   const windows = IS_WINDOWS && workspace?.kind !== "wsl";
   const reportError = (error: unknown) => {
     if (props.onError) props.onError(error);
-    else toast.error(String(error));
+    else toast.error(errorText(error));
   };
   const explorer = useExplorer(
     {
@@ -197,13 +203,27 @@ function Explorer(props: Props & { scope: Scope }) {
   let cancelConflict: (() => void) | undefined;
 
   const tree = createMemo((previous: TreeRows | undefined) => {
-    const meta = explorer.meta() ?? { root: rootPath, expanded: [] };
+    const meta = explorer.meta() ?? {
+      root: rootPath,
+      expanded: [],
+      preferences: untrack(() => props.preferences),
+    };
     const next = treeRows(meta, explorer.nodes(), edit());
     return previous && equalTreeRows(previous, next) ? previous : next;
   });
+  const editKey = () => {
+    const current = edit();
+    if (!current) return;
+    return rowKey({
+      kind: current.kind === "rename" ? "entry" : "create",
+      path: current.path,
+    });
+  };
   const node = (path: string) => explorer.nodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
+  const destinationDir = (path: string) =>
+    isDirectory(path) ? path : parentDir(path, windows, root());
   const names = (path: string) =>
     node(path)?.entry?.name ?? rootName(path, windows);
   const keyPath = (path: string) =>
@@ -269,7 +289,7 @@ function Explorer(props: Props & { scope: Scope }) {
     if (!id || !explorer.isCurrent(id)) return;
     void run(id).catch((error) => {
       if (explorer.isCurrent(id))
-        reportError(message ? `${message}: ${String(error)}` : error);
+        reportError(message ? `${message}: ${errorText(error)}` : error);
     });
   }
 
@@ -328,27 +348,65 @@ function Explorer(props: Props & { scope: Scope }) {
           ? "Some items could not be copied"
           : "Copy failed",
         {
-          description: `${source}: ${message}`,
+          description: `${source}: ${errorText(message)}`,
         },
       );
     }
     if (result.created.length) setSelectWhenListed(result.created.map(keyPath));
   }
 
-  function paste(path: string | null) {
-    if (pasteBusy) return;
-    perform(async (id) => {
-      pasteBusy = true;
+  function queueFileClipboard(
+    action: "copy" | "paste",
+    run: (id: string) => Promise<unknown>,
+  ) {
+    const id = explorer.id();
+    const pasting = action === "paste";
+    if (!id || !explorer.isCurrent(id) || (pasting && pasteBusy)) return;
+    if (pasting) pasteBusy = true;
+    const previous = pendingFileClipboard;
+    const execute = async (): Promise<CopyFailure | undefined> => {
+      const failure = previous && (await previous);
+      if (pasting && failure) return failure;
+      if (!explorer.isCurrent(id))
+        return pasting
+          ? undefined
+          : { reason: "Source workspace changed", reported: false };
       try {
-        const result = await commands.explorerPaste(id, path);
-        if (!explorer.isCurrent(id)) return;
-        if (!result.created.length && !result.failed.length)
-          toast.message("No files on the clipboard");
-        else chooseCopies(result, id);
-      } finally {
-        pasteBusy = false;
+        await run(id);
+      } catch (reason) {
+        if (!pasting) return { reason, reported: false };
+        if (explorer.isCurrent(id))
+          reportError(`Paste failed: ${errorText(reason)}`);
       }
-    }, "Paste failed");
+    };
+    const pending = execute();
+    pendingFileClipboard = pending;
+    void pending.then((failure) => {
+      if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
+      if (pasting) pasteBusy = false;
+      if (failure && !failure.reported && explorer.isCurrent(id)) {
+        failure.reported = true;
+        reportError(`Could not copy files: ${errorText(failure.reason)}`);
+      }
+    });
+  }
+
+  function copyFiles(paths: string[]) {
+    queueFileClipboard("copy", (id) =>
+      commands.explorerClipboardSet(id, paths),
+    );
+  }
+
+  function paste(directory: string | null) {
+    queueFileClipboard("paste", async (id) => {
+      if (directory && !isDirectory(directory))
+        throw new Error("The destination folder is no longer available");
+      const result = await commands.explorerPaste(id, directory);
+      if (!explorer.isCurrent(id)) return;
+      if (!result.created.length && !result.failed.length)
+        toast.message("No files on the clipboard");
+      else chooseCopies(result, id);
+    });
   }
 
   function copy(
@@ -453,12 +511,7 @@ function Explorer(props: Props & { scope: Scope }) {
   const drag = createExplorerDrag({
     enabled: () => enabled() && !query().trim() && !edit(),
     viewport: () => viewport,
-    target: ({ path }) =>
-      path
-        ? isDirectory(path)
-          ? path
-          : parentDir(path, windows, root())
-        : root(),
+    target: ({ path }) => (path ? destinationDir(path) : root()),
     parent: (path) => parentDir(path, windows, root()),
     selected(path) {
       if (selected().has(path))
@@ -591,11 +644,7 @@ function Explorer(props: Props & { scope: Scope }) {
     (visible) => {
       if (!visible) return;
       props.register?.({
-        focus() {
-          focusTree();
-          const first = tree().entries[0];
-          if (!selected().size && first) select(first.path, true);
-        },
+        focus: focusTree,
         isFocused: () => container.contains(document.activeElement),
         focusSearch() {
           if (
@@ -669,7 +718,7 @@ function Explorer(props: Props & { scope: Scope }) {
   }
 
   function clipboard(text: string) {
-    perform(async () => writeText(text), "Could not copy path");
+    perform(() => writeClipboardText(text), "Could not copy path");
   }
 
   function menuActions(menu: Context): MenuAction[] {
@@ -705,7 +754,7 @@ function Explorer(props: Props & { scope: Scope }) {
           item("Rename", () => setEdit({ path, kind: "rename" }));
         item(
           "Paste",
-          () => paste(menu.target?.path ?? null),
+          () => paste(menu.target ? destination : null),
           IS_MAC ? "⌘V" : "Ctrl+V",
         );
       }
@@ -713,22 +762,22 @@ function Explorer(props: Props & { scope: Scope }) {
       item("Copy Path", () => clipboard(path));
       if (menu.target && !menu.search)
         item("Copy Relative Path", () =>
-          perform(async (id) => {
-            const relative = await commands.explorerRelativePath(id, path);
-            if (explorer.isCurrent(id)) await writeText(relative);
-          }, "Could not copy relative path"),
+          perform(
+            (id) =>
+              writeClipboardText(commands.explorerRelativePath(id, path), {
+                isCurrent: () => explorer.isCurrent(id),
+              }),
+            "Could not copy relative path",
+          ),
         );
     }
     if (!menu.search && menu.paths.length)
-      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () => {
-        perform(
-          (id) => commands.explorerClipboardSet(id, menu.paths),
-          "Could not copy files",
-        );
-      });
+      item(menu.paths.length > 1 ? "Copy Files" : "Copy File", () =>
+        copyFiles(menu.paths),
+      );
     if (menu.target && menu.paths.length <= 1 && props.onAttachToAgent) {
-      separator("Agent");
-      item("Attach to Agent", () => props.onAttachToAgent?.(path));
+      separator("Ask Terax");
+      item("Ask Terax About This", () => props.onAttachToAgent?.(path));
     }
     if (!menu.target) item("Refresh", refresh);
     if (!menu.search && menu.paths.length) {
@@ -795,13 +844,10 @@ function Explorer(props: Props & { scope: Scope }) {
     ) {
       if (key === "v") {
         event.preventDefault();
-        paste(path);
+        paste(path ? destinationDir(path) : null);
       } else if (key === "c" && selected().size) {
         event.preventDefault();
-        perform(
-          (id) => commands.explorerClipboardSet(id, [...selected()]),
-          "Could not copy files",
-        );
+        copyFiles([...selected()]);
       }
       return;
     }
@@ -865,26 +911,35 @@ function Explorer(props: Props & { scope: Scope }) {
   function renderRow(row: Row) {
     const indentation = { "padding-left": `${6 + row.depth * 12}px` };
     if (row.kind === "status") {
-      const error =
-        row.path === root()
-          ? explorer.openingError() || (row.error ? row.message : "")
-          : row.error
-            ? row.message
-            : "";
+      const opening = () =>
+        row.path === root() ? errorText(explorer.openingError()) : "";
+      const failed = () => row.state === "error" || !!opening();
+      const message = () => opening() || row.message;
       return (
         <div
           class={[
-            row.depth ? "h-6 truncate px-2 leading-6" : "px-3 py-2",
-            "text-[11px]",
-            error ? "text-destructive" : "text-muted-foreground",
+            "flex h-6 items-center gap-2 pr-2 text-xs",
+            failed() ? "text-destructive" : "text-muted-foreground",
           ]}
-          style={
-            row.depth
-              ? { "padding-left": `${24 + row.depth * 12}px` }
-              : undefined
-          }
+          style={{
+            "padding-left": `${row.depth ? 28 + row.depth * 12 : 12}px`,
+          }}
         >
-          {error || row.message}
+          <span class="min-w-0 truncate" title={failed() ? message() : ""}>
+            {message()}
+          </span>
+          <Show when={failed()}>
+            <button
+              type="button"
+              class="shrink-0 rounded-sm font-medium text-foreground/80 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              onClick={() => {
+                if (opening()) explorer.retry();
+                else perform((id) => commands.explorerRefresh(id, row.path));
+              }}
+            >
+              Retry
+            </button>
+          </Show>
         </div>
       );
     }
@@ -945,7 +1000,7 @@ function Explorer(props: Props & { scope: Scope }) {
             class={[
               "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[13px] transition-colors hover:bg-accent/70",
               chosen()
-                ? "bg-accent text-foreground"
+                ? "bg-accent/60 text-foreground group-focus-within/tree:bg-accent"
                 : explorer.meta()?.preferences.gitDecorations &&
                     row.kind === "entry" &&
                     row.gitignored
@@ -1002,23 +1057,27 @@ function Explorer(props: Props & { scope: Scope }) {
     <div ref={container} class="flex h-full flex-col outline-none">
       <div class="flex h-8 shrink-0 items-center gap-1 border-b border-border/60 px-2">
         <span
-          class="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
+          class="flex min-w-0 flex-1 items-center text-xs font-medium text-foreground/80"
           title={root()}
         >
           <FolderIcon
             name={rootName(root(), windows)}
             height={15}
             width={15}
-            class="mx-1.5"
+            class="mx-1.5 shrink-0"
           />
-          {rootName(root(), windows)}
+          <span class="truncate">{rootName(root(), windows)}</span>
         </span>
         <Button
           variant="ghost"
           size="icon"
-          class="size-6 text-muted-foreground hover:text-foreground"
+          class={[
+            "size-6 text-muted-foreground hover:text-foreground",
+            search() && "bg-accent text-foreground",
+          ]}
           title="Search files"
           aria-label="Search files"
+          aria-pressed={search() ? "true" : "false"}
           onClick={() => {
             if (search()) closeSearch();
             else setSearch(true);
@@ -1069,6 +1128,11 @@ function Explorer(props: Props & { scope: Scope }) {
           showHidden={props.preferences.showHidden}
           onClose={closeSearch}
           onOpenFile={(path) => props.onOpenFile(path)}
+          onReveal={(path) => {
+            closeSearch();
+            revealExpansion = undefined;
+            setReveal(keyPath(path));
+          }}
           onMenu={(event, hit: SearchHit) =>
             openContext(event, { path: hit.path, directory: hit.is_dir }, true)
           }
@@ -1079,15 +1143,27 @@ function Explorer(props: Props & { scope: Scope }) {
         getKey={rowKey}
         rowHeight={24}
         overscan={8}
+        keepMountedKey={editKey()}
         role="tree"
         tabindex={0}
         onKeyDown={keyDown}
+        onFocus={(event) => {
+          // The keyboard needs a row to start from. A click brings its own.
+          const first = tree().entries[0];
+          if (
+            event.target === viewport &&
+            !viewport.matches(":active") &&
+            !selected().size &&
+            first
+          )
+            select(first.path, true);
+        }}
         aria-label="Files"
         aria-multiselectable="true"
         aria-activedescendant={anchor() ? rowId(anchor() ?? "") : undefined}
         data-explorer-drop=""
         class={[
-          "min-h-0 min-w-0 flex-1 overflow-x-hidden [scrollbar-gutter:stable]",
+          "group/tree min-h-0 min-w-0 flex-1 overflow-x-hidden outline-none [scrollbar-gutter:stable]",
           search() && query().trim() && "hidden",
           drag.destination() === root() &&
             "rounded-sm ring-1 ring-inset ring-primary/50",

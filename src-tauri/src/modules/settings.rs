@@ -1,9 +1,13 @@
 pub mod library;
+#[cfg(any(windows, test))]
+pub(crate) mod window;
 
 use tauri::{AppHandle, Manager, State};
 use terax_state::settings::{EndpointEdit, FieldErrors, LspActivation, SettingsPatch};
 use terax_state::settings_store::SettingsStore;
 use terax_state::themes::Theme;
+
+pub(crate) const MIN_WINDOW_SIZE: tauri::LogicalSize<f64> = tauri::LogicalSize::new(820.0, 620.0);
 
 #[tauri::command]
 #[specta::specta]

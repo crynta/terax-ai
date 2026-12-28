@@ -78,6 +78,7 @@ export type WebGlTerminalSurfaceOptions = {
   readonly onFrame?: () => void;
   readonly onRequestFocus?: () => void;
   readonly onOpenLink?: (link: TerminalLinkHit) => void;
+  readonly linkFolder?: () => string | null;
 };
 
 export type WebGlTerminalSurfaceStats = {
@@ -225,6 +226,7 @@ export class WebGlTerminalSurface
         color: rgbToCss(this.theme.foreground),
       }),
       onActivate: (hit) => options.onOpenLink?.(hit),
+      folder: options.linkFolder,
     });
     this.search = new GhosttySearchController(options.model, () => {
       if (this.applyingFit) return;
@@ -609,16 +611,10 @@ export class WebGlTerminalSurface
 
   private readonly handleScroll = (): void => {
     if (!this.host || !this.visible || this.documentSuspended) return;
-    const scrollTop = this.scrollbar.scrollTop;
-    if (scrollTop === this.scrollbarSync.writtenScrollTop) return;
-    this.scrollbarSync.invalidate();
-    this.scrollbarSync.observe(scrollTop);
-    const { history, offset } = this.options.model.scrollPosition();
-    const line = Math.round(scrollTop / this.metrics.cellHeight);
-    if (history - line !== offset) {
-      this.handleInteraction();
-      this.options.model.scrollTo(history - line);
-    }
+    const offset = this.scrollbarSync.readScrollOffset();
+    if (offset === null) return;
+    this.handleInteraction();
+    this.options.model.scrollTo(offset);
   };
 
   private discardRenderer(): void {

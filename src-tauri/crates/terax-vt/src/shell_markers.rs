@@ -13,7 +13,8 @@ const DIRECT_ST: &[u8] = b"\x1b]133;B;terax_blocks=0\x1b\\";
 const SEQUENCES: [&[u8]; 4] = [CLEAR_SCREEN, CLEAR_HISTORY, DIRECT_BEL, DIRECT_ST];
 
 impl Terminal {
-    pub(super) fn write_block_bytes(&mut self, mut bytes: &[u8]) {
+    pub(super) fn write_block_bytes(&mut self, mut bytes: &[u8]) -> usize {
+        let total = bytes.len();
         while !bytes.is_empty() {
             if self.shell_prefix.is_empty() {
                 let mut candidates = memchr::memchr_iter(27, bytes);
@@ -24,10 +25,12 @@ impl Terminal {
                         .any(|seq| seq.starts_with(tail) || tail.starts_with(seq))
                 });
                 let Some(at) = at else {
-                    self.write_raw(bytes);
-                    return;
+                    return total - bytes.len() + self.write_raw(bytes);
                 };
-                self.write_raw(&bytes[..at]);
+                let n = self.write_raw(&bytes[..at]);
+                if n < at {
+                    return total - bytes.len() + n;
+                }
                 bytes = &bytes[at..];
                 let mut ground = false;
                 unsafe {
@@ -40,8 +43,12 @@ impl Terminal {
                 if ground {
                     self.shell_prefix.push(27);
                 }
+                let was_apc = self.in_apc;
                 self.write_raw(&bytes[..1]);
                 bytes = &bytes[1..];
+                if was_apc && !self.in_apc {
+                    return total - bytes.len();
+                }
             } else {
                 let matches = SEQUENCES.iter().find_map(|seq| {
                     let tail = seq.strip_prefix(self.shell_prefix.as_slice())?;
@@ -83,5 +90,6 @@ impl Terminal {
                 bytes = &bytes[count..];
             }
         }
+        total
     }
 }

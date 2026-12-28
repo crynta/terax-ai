@@ -1,10 +1,7 @@
 import type { WebGpuSharedResources } from "./WebGpuSharedResources";
 import { terminalWindowFocused } from "@/core/renderScheduling";
 import { bindTerminalInteraction } from "@/features/terminal/ghostty/input/terminalInteraction";
-import {
-  isClampedScrollEcho,
-  TerminalScrollbarSync,
-} from "@/features/terminal/ghostty/gpu/terminalScrollbar";
+import { TerminalScrollbarSync } from "@/features/terminal/ghostty/gpu/terminalScrollbar";
 import { terminalWindowPresentation } from "@/core/windowPresentation";
 import type { TerminalSurface } from "@/features/terminal/backend/contracts";
 import { smoothHooks } from "@/core/smoothHooks";
@@ -91,6 +88,7 @@ export type WebGpuTerminalSurfaceOptions = {
   readonly onFrame?: () => void;
   readonly onRequestFocus?: () => void;
   readonly onOpenLink?: (link: TerminalLinkHit) => void;
+  readonly linkFolder?: () => string | null;
 };
 
 export type WebGpuTerminalSurfaceStats = {
@@ -201,6 +199,9 @@ export class WebGpuTerminalSurface
   /** A frame was prepared and its bind group is ready, so the window canvas can draw the pane. */
   #hasFrame = false;
   /** Glyph instances of the last prepared frame. */
+  #pictures?: ReturnType<typeof import("../ImageRenderer").gpuImages>;
+  #imageFrame?: GhosttyTerminalModelApi["images"];
+  #loadingPictures = false;
   #drawCells = 0;
   /** What the uniform last held, kept to repack it when only the pane's rectangle moves. */
   #lastScreenState: ScreenUniformState | null = null;
@@ -286,6 +287,7 @@ export class WebGpuTerminalSurface
         color: rgbToCss(this.#theme.foreground),
       }),
       onActivate: (hit) => options.onOpenLink?.(hit),
+      folder: options.linkFolder,
     });
     this.#search = new GhosttySearchController(options.model, () => {
       if (this.#applyingFit) return;
@@ -554,11 +556,21 @@ export class WebGpuTerminalSurface
   /** Called inside the window pass; viewport and scissor already cover the pane's rectangle. */
   encode(pass: GPURenderPassEncoder, resources: WebGpuSharedResources): void {
     if (!this.#bindGroup) return;
+    const pictures = this.#pictures;
+    if (pictures && this.#lastScreenState) {
+      pictures.update(this.#imageFrame, this.#lastScreenState);
+      pictures.draw(pass, 0);
+    }
     pass.setBindGroup(0, this.#bindGroup);
     pass.setPipeline(resources.backgroundPipeline);
     pass.draw(3);
+    if (pictures) {
+      pictures.draw(pass, 1);
+      pass.setBindGroup(0, this.#bindGroup);
+    }
     pass.setPipeline(resources.glyphPipeline);
     pass.draw(6, this.#drawCells);
+    pictures?.draw(pass, 2);
   }
 
   handleCanvasRevealed(): void {
@@ -646,7 +658,22 @@ export class WebGpuTerminalSurface
     );
     const bindingsChanged = this.#updateBindGroup(resources);
 
+    const imagesChanged = this.#imageFrame !== model.images;
+    this.#imageFrame = model.images;
+    if (model.images && !this.#pictures && !this.#loadingPictures) {
+      this.#loadingPictures = true;
+      void import("../ImageRenderer")
+        .then(({ gpuImages }) => {
+          this.#loadingPictures = false;
+          if (!this.#imageFrame || !this.#uniformBuffer) return;
+          this.#pictures = gpuImages(this.runtime.resources());
+          this.#forcePresent = true;
+          this.runtime.schedule(this);
+        })
+        .catch((error) => this.options.onError(toError(error)));
+    }
     const redraw =
+      imagesChanged ||
       frame.damage.kind !== "none" ||
       cellsUploaded ||
       glyphsChanged ||
@@ -828,33 +855,13 @@ export class WebGpuTerminalSurface
     this.#queueFit();
   };
 
-  // The only place that reads scrollTop: scroll events are rare and the value
-  // is the user's, not ours.
+  // Only an actual change of row should take the viewport off the bottom.
   readonly #handleScroll = (): void => {
     if (!this.#host || !this.#visible || this.#documentSuspended) return;
-    const scrollTop = this.#scrollbar.scrollTop;
-    const written = this.#scrollbarSync.writtenScrollTop;
-    if (scrollTop === written) return;
-    this.#scrollbarSync.invalidate();
-    this.#scrollbarSync.observe(scrollTop);
-    if (
-      isClampedScrollEcho(
-        written,
-        scrollTop,
-        this.#scrollbar.scrollHeight,
-        this.#scrollbar.clientHeight,
-      )
-    ) {
-      // The browser clamped our write to shorter content: not a drag, take the model's position.
-      this.#updateScrollbar();
-      return;
-    }
-    const { history, offset } = this.options.model.scrollPosition();
-    const line = Math.round(scrollTop / this.#metrics.cellHeight);
-    if (history - line !== offset) {
-      this.#handleInteraction();
-      this.options.model.scrollTo(history - line);
-    }
+    const offset = this.#scrollbarSync.readScrollOffset();
+    if (offset === null) return;
+    this.#handleInteraction();
+    this.options.model.scrollTo(offset);
   };
 
   #initializeGpuResources(resources: WebGpuSharedResources): void {
@@ -923,6 +930,9 @@ export class WebGpuTerminalSurface
   }
 
   #releaseGpuResources(): void {
+    this.#pictures?.dispose();
+    this.#pictures = undefined;
+    this.#imageFrame = undefined;
     this.#cellsBuffer?.destroy();
     this.#uniformBuffer?.destroy();
     this.#glyphMapBuffer?.destroy();
@@ -944,6 +954,18 @@ export class WebGpuTerminalSurface
     this.#blinkingCells = 0;
     this.#forceFullRedraw = true;
     this.#needsResync = true;
+  }
+
+  recoverFit(
+    bounds: TerminalFitBounds,
+    scale: number,
+    missedResize: boolean,
+  ): boolean {
+    if (!missedResize && this.#metrics.scale === scale) return false;
+    // Keep an observer's exact device bounds unless its host has changed since.
+    // prepareFrame applies the fit and refreshes the atlas before uploading cells.
+    if (missedResize || !this.#fitQueue.pending) this.#fitQueue.request(bounds);
+    return true;
   }
 
   #queueFit(bounds?: TerminalFitBounds): void {
@@ -1379,6 +1401,9 @@ export class WebGpuTerminalSurface
       shiftY: 0,
       textBlinkVisible: this.#textBlinkVisible,
       searchActive: this.#searchBuffer !== null,
+      belowBackground: this.options.model.images?.placements.some(
+        (q) => q[1] === 0,
+      ),
       cursor: showCursor
         ? cursorRect(cursor, cursor.style, this.#metrics)
         : null,

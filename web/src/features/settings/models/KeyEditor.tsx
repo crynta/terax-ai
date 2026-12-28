@@ -96,14 +96,14 @@ export function KeyEditor(props: {
                   ? props.provider.keyPrefix
                     ? `${props.provider.keyPrefix}…`
                     : "Paste API key"
-                  : "Optional — leave empty for unauthenticated endpoints"
+                  : "Only if the server needs one"
               }
               value={value()}
               disabled={saving() || props.busy}
               class={
                 props.provider
-                  ? "h-8 pr-7 font-mono text-[11.5px]"
-                  : "h-8 font-mono text-[11.5px]"
+                  ? "h-8 pr-7 font-mono text-[12px] md:text-[12px]"
+                  : "h-8 font-mono text-[12px] md:text-[12px]"
               }
               onInput={(event) => {
                 setValue(event.currentTarget.value);

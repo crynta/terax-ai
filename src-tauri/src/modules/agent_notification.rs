@@ -15,7 +15,6 @@ pub(super) fn settings<R: tauri::Runtime>(app: &AppHandle<R>) -> NotificationSet
 
 pub(super) fn deliver(app: &AppHandle, owner: &str, effect: NotificationEffect) {
     match effect.delivery {
-        NotificationDelivery::Bell => return,
         NotificationDelivery::Toast => {}
         NotificationDelivery::Native => {
             // Desktop returns after preparing a request, before the OS displays it.

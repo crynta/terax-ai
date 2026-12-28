@@ -1,5 +1,5 @@
-import { URL as FileURL } from "node:url";
 import { readFile } from "node:fs/promises";
+import { URL as FileURL } from "node:url";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { expect, it, vi } from "vitest";
 import { AdaptedGhosttyTerminalModel } from "../../AdaptedGhosttyTerminalModel";
@@ -28,6 +28,51 @@ function wireFrame(full: boolean, changed: number, color = 0, width = cols) {
   }
   return bytes;
 }
+
+it("allocates space extents once per grid without changing GPU bytes", () => {
+  const model = new NativeTerminalModel(
+    options,
+    () => true,
+    async () => null,
+    () => true,
+    () => {},
+  );
+  const receiver = new NativeFrameReceiver((frame) => model.apply(frame));
+  const full = wireFrame(true, rows);
+  const delta = wireFrame(false, 1);
+  const typed = new Uint8Array(delta.length + 4);
+  typed.set(delta);
+  new DataView(typed.buffer).setUint32(0, typed.length, true);
+  typed[7] = 2;
+  typed[42 + 2] = 8;
+  typed.set([1, 0, 3, 0], delta.length);
+  const allocated: number[] = [];
+  const Original = Uint16Array;
+  vi.stubGlobal(
+    "Uint16Array",
+    new Proxy(Original, {
+      construct(target, args) {
+        const view = Reflect.construct(target, args);
+        allocated.push(view.byteLength);
+        return view;
+      },
+    }),
+  );
+  try {
+    receiver.receive(full);
+    const before = model.consumeGpuFrame().cells.slice();
+    expect(allocated).toEqual([]);
+    for (let i = 0; i < 50; i++) {
+      receiver.receive(typed);
+      receiver.receive(delta);
+    }
+    expect(allocated).toEqual([rows * 4]);
+    expect(model.consumeGpuFrame().cells).toEqual(before);
+  } finally {
+    vi.unstubAllGlobals();
+    model.dispose();
+  }
+});
 
 it("bounds grid, packet and subscription lifetimes through 50 hide and show cycles", async () => {
   const wasm = await readFile(

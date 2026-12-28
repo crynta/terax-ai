@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use specta::Type;
-use terax_control_protocol::hook::{AgentEvent, HookKind, PermissionInfo, ToolInfo};
+use terax_control_protocol::hook::{
+    AgentEvent, HookFacts, HookKind, PermissionInfo, SubagentInfo, ToolInfo, MAX_SUBAGENTS,
+};
 
 const MAX_RUNNING_TOOLS: usize = 64;
 const MAX_PENDING_PERMISSIONS: usize = 8;
-const MAX_SUBAGENTS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "kebab-case")]
@@ -29,11 +30,8 @@ impl AgentState {
         )
     }
 
-    fn is_active(self) -> bool {
-        matches!(
-            self,
-            Self::Starting | Self::Working | Self::NeedsApproval | Self::NeedsInput
-        )
+    pub(super) fn is_active(self) -> bool {
+        matches!(self, Self::Working | Self::NeedsApproval | Self::NeedsInput)
     }
 
     fn urgency(self) -> u8 {
@@ -68,10 +66,14 @@ pub enum Provenance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalKind {
+    Idle,
+    Approval,
     Started,
     Working,
     Attention,
     Finished,
+    CodexDone,
+    Error,
     Exited,
 }
 
@@ -81,9 +83,6 @@ pub enum ModelEvent<'a> {
         id: u32,
         kind: SignalKind,
         agent: Option<&'a str>,
-        at: u64,
-    },
-    Acknowledge {
         at: u64,
     },
     Remove,
@@ -131,7 +130,7 @@ pub struct SubagentSummary {
     pub state: SubagentState,
     pub started_at: u64,
     pub ended_at: Option<u64>,
-    pub message: Option<String>,
+    pub name: Option<String>,
     #[serde(skip)]
     order: u64,
 }
@@ -145,11 +144,15 @@ pub struct Agent {
     pub state: AgentState,
     pub waiting_reason: Option<WaitingReason>,
     pub session_id: Option<String>,
+    #[serde(skip)]
     pub transcript_path: Option<String>,
     pub cwd: Option<String>,
     pub last_message: Option<String>,
+    #[serde(skip)]
     pub last_prompt: Option<String>,
     pub current_tool: Option<CurrentTool>,
+    // The page shows current_tool. Retain the other calls only for matching completions.
+    #[serde(skip)]
     pub running_tools: BTreeMap<String, CurrentTool>,
     pub subagents: BTreeMap<String, SubagentSummary>,
     pub pending_permissions: Vec<PendingPermission>,
@@ -197,7 +200,7 @@ impl Agent {
         }
     }
 
-    fn set_state(&mut self, state: AgentState, reason: Option<WaitingReason>, at: u64) {
+    pub(super) fn set_state(&mut self, state: AgentState, reason: Option<WaitingReason>, at: u64) {
         if self.state != state {
             self.state_since = at;
         }
@@ -210,11 +213,64 @@ impl Agent {
     }
 
     fn quiet(&mut self) {
+        self.clear_activity();
+        self.subagents.clear();
+        self.event_order = 0;
+    }
+
+    fn clear_activity(&mut self) {
         self.current_tool = None;
         self.running_tools.clear();
         self.pending_permissions.clear();
-        self.subagents.clear();
-        self.event_order = 0;
+    }
+
+    fn helper(&mut self, facts: &HookFacts, at: u64) -> bool {
+        if let Some((id, name)) = &facts.subagent_name {
+            let Some(entry) = self.subagents.get_mut(id) else {
+                return false;
+            };
+            if entry.name.as_ref() == Some(name) {
+                return false;
+            }
+            entry.name = Some(name.clone());
+            return true;
+        }
+        let Some(info) = &facts.subagent else {
+            return false;
+        };
+        let stopping = facts.kind == HookKind::SubagentStop;
+        if let Some(entry) = self.subagents.get_mut(&info.id) {
+            if !stopping || entry.state == SubagentState::Done {
+                return false;
+            }
+            entry.state = SubagentState::Done;
+            entry.ended_at = Some(at);
+            return true;
+        }
+        if !self.state.is_active() {
+            return false;
+        }
+        let mut summary = SubagentSummary::running(info, None, at, self.event_order);
+        if stopping {
+            summary.state = SubagentState::Done;
+            summary.ended_at = Some(at);
+        }
+        self.event_order += 1;
+        self.subagents.insert(info.id.clone(), summary);
+        trim_oldest(&mut self.subagents, MAX_SUBAGENTS, |entry| {
+            (entry.started_at, entry.order)
+        });
+        true
+    }
+
+    fn reconcile_helpers(&mut self, running: &[SubagentInfo], at: u64) {
+        let previous = std::mem::take(&mut self.subagents);
+        for info in running.iter().take(MAX_SUBAGENTS) {
+            let summary =
+                SubagentSummary::running(info, previous.get(&info.id), at, self.event_order);
+            self.event_order += 1;
+            self.subagents.insert(info.id.clone(), summary);
+        }
     }
 
     fn start_tool(&mut self, tool: &ToolInfo, at: u64) {
@@ -367,7 +423,7 @@ pub fn notification_effect(kind: Option<&str>) -> Option<NotificationEffect> {
         Some("permission_prompt" | "ToolPermission") => {
             (AgentState::NeedsApproval, Reason::Permission)
         }
-        Some("idle_prompt") => (AgentState::NeedsInput, Reason::Idle),
+        Some("idle_prompt") => (AgentState::Idle, Reason::Idle),
         Some("elicitation_dialog" | "elicitation_url_dialog") => {
             (AgentState::NeedsInput, Reason::Elicitation)
         }
@@ -408,14 +464,6 @@ pub fn reduce_agent(current: &mut Option<Agent>, event: ModelEvent<'_>) -> bool 
             agent,
             at,
         } => apply_signal(current, id, kind, agent, at),
-        ModelEvent::Acknowledge { at } => {
-            let Some(agent) = current else { return false };
-            if !matches!(agent.state, AgentState::Done | AgentState::Error) {
-                return false;
-            }
-            agent.set_state(AgentState::Idle, None, at);
-            true
-        }
         ModelEvent::Remove => current.take().is_some(),
     }
 }
@@ -469,13 +517,24 @@ fn apply_signal(
     }
     agent.provenance = Provenance::Osc;
     match kind {
+        SignalKind::Idle => {
+            agent.quiet();
+            agent.set_state(State::Idle, None, at);
+        }
+        SignalKind::Approval => {
+            agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at)
+        }
         SignalKind::Working => agent.set_state(State::Working, None, at),
         SignalKind::Attention => {
             agent.set_state(State::NeedsInput, Some(WaitingReason::Attention), at)
         }
-        SignalKind::Finished => {
+        SignalKind::Finished | SignalKind::CodexDone => {
             agent.quiet();
             agent.set_state(State::Done, None, at);
+        }
+        SignalKind::Error => {
+            agent.quiet();
+            agent.set_state(State::Error, Some(WaitingReason::Error), at);
         }
         SignalKind::Started | SignalKind::Exited => unreachable!(),
     }
@@ -488,11 +547,40 @@ fn update_text(current: &mut Option<String>, incoming: &Option<String>) {
     }
 }
 
+impl SubagentSummary {
+    fn running(info: &SubagentInfo, previous: Option<&Self>, at: u64, order: u64) -> Self {
+        Self {
+            id: info.id.clone(),
+            agent_type: if info.agent_type == "agent" {
+                previous.map_or_else(|| info.agent_type.clone(), |p| p.agent_type.clone())
+            } else {
+                info.agent_type.clone()
+            },
+            state: SubagentState::Running,
+            started_at: previous.map_or(at, |p| p.started_at),
+            ended_at: None,
+            name: info
+                .name
+                .clone()
+                .or_else(|| previous.and_then(|p| p.name.clone())),
+            order: previous.map_or(order, |p| p.order),
+        }
+    }
+}
+
 fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     use AgentState as State;
     let facts = &event.facts;
     let at = event.at;
     let name = event.agent.as_str();
+    if facts.helper_event() {
+        return current.as_mut().is_some_and(|agent| {
+            agent.state != State::Exited
+                && agent.agent == name
+                && agent.session_id == facts.session_id
+                && agent.helper(facts, at)
+        });
+    }
     let agent = match current {
         Some(agent) if agent.state != State::Exited => agent,
         entry => {
@@ -524,6 +612,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     agent.provenance = Provenance::Hook;
     if let (Some(previous), Some(next)) = (&agent.session_id, &facts.session_id) {
         if previous != next && !next.is_empty() {
+            agent.subagents.clear();
             agent.last_message = None;
             agent.transcript_path = None;
             agent.cwd = None;
@@ -544,13 +633,21 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             }
         }
         HookKind::Prompt => {
-            agent.quiet();
+            agent.clear_activity();
+            agent
+                .subagents
+                .retain(|_, entry| entry.state == SubagentState::Running);
             agent.turn += 1;
             update_text(&mut agent.last_prompt, &facts.message);
             agent.set_state(State::Working, None, at);
         }
         HookKind::ToolStart => {
-            if let Some(tool) = facts.tool.as_ref().filter(|_| agent.state.is_active()) {
+            if let Some(tool) = facts.tool.as_ref().filter(|_| {
+                agent.state.is_active()
+                    || agent.state == State::Starting
+                    || agent.state == State::Idle
+                        && (agent.turn == 0 || agent.waiting_reason == Some(WaitingReason::Idle))
+            }) {
                 agent.start_tool(tool, at);
             }
         }
@@ -576,7 +673,8 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             }
         }
         HookKind::Stop | HookKind::StopFailure => {
-            agent.quiet();
+            agent.clear_activity();
+            agent.reconcile_helpers(&facts.running_subagents, at);
             update_text(&mut agent.last_message, &facts.message);
             let (state, reason) = if facts.kind == HookKind::StopFailure {
                 (State::Error, Some(WaitingReason::Error))
@@ -591,34 +689,7 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             agent.quiet();
             agent.set_state(State::Idle, None, at);
         }
-        HookKind::SubagentStart | HookKind::SubagentStop => {
-            if let Some(subagent) = &facts.subagent {
-                let previous = agent.subagents.get(&subagent.id);
-                let mut summary = SubagentSummary {
-                    id: subagent.id.clone(),
-                    agent_type: subagent.agent_type.clone(),
-                    state: SubagentState::Running,
-                    started_at: at,
-                    ended_at: None,
-                    message: None,
-                    order: previous.map_or(agent.event_order, |entry| entry.order),
-                };
-                if facts.kind == HookKind::SubagentStop {
-                    summary.state = SubagentState::Done;
-                    summary.started_at = previous.map_or(at, |entry| entry.started_at);
-                    summary.ended_at = Some(at);
-                    summary.message = facts
-                        .message
-                        .clone()
-                        .or_else(|| previous.and_then(|entry| entry.message.clone()));
-                }
-                agent.event_order += 1;
-                agent.subagents.insert(subagent.id.clone(), summary);
-                trim_oldest(&mut agent.subagents, MAX_SUBAGENTS, |entry| {
-                    (entry.started_at, entry.order)
-                });
-            }
-        }
+        HookKind::SubagentStart | HookKind::SubagentStop => unreachable!("handled above"),
     }
     true
 }

@@ -28,11 +28,43 @@ export const commands = {
 	workspaceCommand: (command: WorkspaceCommand_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command }, options),
 	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env }, options),
 	workspacePane: (tabId: number, action: PaneAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action }, options),
-	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan>("workspace_close_plan", { target }, options),
-	workspaceClose: (confirmed: ClosePlan, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
+	workspaceClosePlan: (target: CloseTarget, options?: InvokeOptions) => __TAURI_INVOKE<ClosePlan_Serialize>("workspace_close_plan", { target }, options),
+	workspaceClose: (confirmed: ClosePlan_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CloseOutcome>("workspace_close", { confirmed }, options),
 	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),
+	attentionSeen: (id: string, version: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("attention_seen", { id, version }, options),
+	attentionSkip: (scope: AttentionScope, seq: number, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("attention_skip", { scope, seq }, options),
+	attentionUndo: (token: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("attention_undo", { token }, options),
+	attentionDismiss: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("attention_dismiss", { id }, options),
+	attentionMute: (subject: string, muted: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("attention_mute", { subject, muted }, options),
+	backgroundDecide: (request: string, allow: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("background_decide", { request, allow }, options),
+	backgroundRevoke: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("background_revoke", { agent }, options),
+	orchStart: (request: StartRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<OrchAgent_Serialize>("orch_start", { request }, options),
+	orchSend: (agent: string, text: string, interrupt: boolean, options?: InvokeOptions) => __TAURI_INVOKE<OrchSent>("orch_send", { agent, text, interrupt }, options),
+	orchStop: (agent: string, descendants: Descendants, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("orch_stop", { agent, descendants }, options),
+	orchRead: (agent: string, turn: number | null, options?: InvokeOptions) => __TAURI_INVOKE<OrchReadResult_Serialize>("orch_read", { agent, turn }, options),
+	orchRemove: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("orch_remove", { agent }, options),
+	orchAnswerPrompt: (prompt: string, answer: PromptAnswer_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("orch_answer_prompt", { prompt, answer }, options),
+	orchOpenTerminal: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<OrchTerminal>("orch_open_terminal", { agent }, options),
+	workspaceProjectIcon: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<[string, string] | null>("workspace_project_icon", { root }, options),
+	agentSessionsWatch: (open: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_watch", { open }, options),
+	agentSessionsMore: (options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_more", undefined, options),
+	agentSessionsSearch: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<FoundSearch_Serialize>("agent_sessions_search", { query }, options),
+	agentSessionsMoreFor: (projectRoot: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_more_for", { projectRoot }, options),
+	agentSessionOpen: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("agent_session_open", { key }, options),
+	agentReturned: (leaf: number, options?: InvokeOptions) => __TAURI_INVOKE<Returned_Serialize | null>("agent_returned", { leaf }, options),
+	/**
+	 *  For a terminal that is busy with something else. The new tab checks again
+	 *  before it starts anything.
+	 */
+	agentReturnedOpen: (leaf: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("agent_returned_open", { leaf }, options),
+	agentReturnedForget: (leaf: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_returned_forget", { leaf }, options),
+	noticeDismiss: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("notice_dismiss", { id }, options),
+	/**
+	 *  Continue an ended agent that the person started: in its old terminal when
+	 *  that is still there, in a new tab otherwise.
+	 */
+	orchContinue: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("orch_continue", { agent }, options),
 	agentFocus: (focus: AgentFocus_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_focus", { focus }, options),
-	agentAcknowledge: (acknowledgement: AgentAcknowledgement, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_acknowledge", { acknowledgement }, options),
 	/**  Returns this page's stable Explorer ID for a space and workspace root. */
 	explorerOpen: (spaceId: string, root: string, workspace: WorkspaceEnv | null, preferences: Preferences, token: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("explorer_open", { spaceId, root, workspace, preferences, token }, options),
 	explorerSetExpanded: (rootId: string, path: string, expanded: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_set_expanded", { rootId, path, expanded }, options),
@@ -62,6 +94,8 @@ export const commands = {
 	paletteMigrateLegacy: (input: LegacyHistory_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("palette_migrate_legacy", { input }, options),
 	updaterCheckNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_check_now", undefined, options),
 	updaterDownloadAndInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_download_and_install", undefined, options),
+	/**  Install a downloaded update without waiting any longer. */
+	updaterRestartNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_restart_now", undefined, options),
 	updaterDismiss: (options?: InvokeOptions) => __TAURI_INVOKE<null>("updater_dismiss", undefined, options),
 	stateSubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_subscribe", { topic, token }, options),
 	stateUnsubscribe: (topic: string, token: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("state_unsubscribe", { topic, token }, options),
@@ -89,6 +123,11 @@ export const commands = {
 	ptyCloseAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_close_all", undefined, options),
 	ptyHasForegroundProcess: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_process", { id }, options),
 	ptyHasForegroundJob: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_job", { id }, options),
+	/**  Lets Claude listen in this terminal, when Claude is in front there. */
+	voiceKeyStart: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<VoiceStart>("voice_key_start", { id }, options),
+	voiceKeyStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("voice_key_stop", undefined, options),
+	/**  Answers when Claude no longer listens, and why. */
+	voiceKeyEnded: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceEnd>("voice_key_ended", undefined, options),
 	ptyShellName: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_shell_name", undefined, options),
 	ptySessionShell: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_session_shell", { id }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
@@ -139,6 +178,8 @@ export const commands = {
 	fsDeleteBatch: (paths: string[], root: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<FsDeleteBatchResult>("fs_delete_batch", { paths, root, workspace }, options),
 	fsCopy: (sources: string[], destDir: string, root: string, workspace: WorkspaceEnv | null, renameOnConflict: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<CopyResult>("fs_copy", { sources, destDir, root, workspace, renameOnConflict }, options),
 	fsClipboardPaths: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("fs_clipboard_paths", undefined, options),
+	/**  The paths to hand to a terminal, in the same order. */
+	terminalDropPaths: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("terminal_drop_paths", { paths }, options),
 	fsWatchAdd: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_add", { paths, files, workspace }, options),
 	fsWatchRemove: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_remove", { paths, files, workspace }, options),
 	lspDetect: (command: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("lsp_detect", { command }, options),
@@ -206,6 +247,26 @@ export const commands = {
 	gitBranchCreate: (repoRoot: string, name: string, base: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<BranchCreated>("git_branch_create", { repoRoot, name, base, workspace }, options),
 	gitBranchRename: (repoRoot: string, oldName: string, newName: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_branch_rename", { repoRoot, oldName, newName, workspace }, options),
 	gitUpstreamInfo: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<UpstreamInfo_Serialize>("git_upstream_info", { repoRoot, workspace }, options),
+	/**
+	 *  The repository on GitHub this folder belongs to. Asks `gh` once, then
+	 *  answers from memory until the remotes change.
+	 */
+	githubRepository: (folder: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GithubRepo>("github_repository", { folder, workspace }, options),
+	githubItem: (repo: GithubRepo, number: number, options?: InvokeOptions) => __TAURI_INVOKE<GithubItem_Serialize>("github_item", { repo, number }, options),
+	githubFiles: (repo: GithubRepo, number: number, base: string, head: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubFiles_Serialize>("github_files", { repo, number, base, head }, options),
+	githubMine: (repo: GithubRepo, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_mine", { repo }, options),
+	githubSearch: (repo: GithubRepo, words: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_search", { repo, words }, options),
+	/**  Only the person's click in the panel calls this. Agents have no tool for it. */
+	githubMerge: (repo: GithubRepo, number: number, method: MergeMethod, head: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_merge", { repo, number, method, head }, options),
+	/**  Freezes the folder and lists what changed. Also brings its turns up to date. */
+	reviewPage: (root: string, scope: PageScope, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ReviewPage_Serialize>("review_page", { root, scope, workspace }, options),
+	reviewFiles: (root: string, from: string, to: string, files: FileRequest_Deserialize[], spacing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<FilePatch_Serialize[]>("review_files", { root, from, to, files, spacing }, options),
+	reviewLines: (root: string, id: string, first: number, count: number, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("review_lines", { root, id, first, count }, options),
+	reviewPicture: (root: string, id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("review_picture", { root, id, path }, options),
+	reviewMarkReviewed: (root: string, tree: string, leftOut: LeftOut[], options?: InvokeOptions) => __TAURI_INVOKE<null>("review_mark_reviewed", { root, tree, leftOut }, options),
+	reviewUndo: (root: string, request: UndoRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_undo", { root, request }, options),
+	reviewRestorePreview: (root: string, to: RestoreTo, options?: InvokeOptions) => __TAURI_INVOKE<RestorePreview_Serialize>("review_restore_preview", { root, to }, options),
+	reviewRestore: (root: string, to: RestoreTo, expected: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_restore", { root, to, expected }, options),
 	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
 	/**
 	 *  `repo` is the `repo` key `git_watch` returned. Nothing is resolved or run:
@@ -302,6 +363,12 @@ export const commands = {
 };
 
 /* Types */
+export type AccessProfile = {
+	fs: FsAccess,
+	network: boolean,
+	approvals: ApprovalMode,
+};
+
 export type Action = {
 	name: string,
 	run: string,
@@ -313,11 +380,9 @@ export type ActiveTab_Deserialize = { kind: "terminal"; cwd?: string | null } | 
 
 export type ActiveTab_Serialize = { kind: "terminal"; cwd: string | null } | { kind: "editor"; path: string } | { kind: "git-diff"; repoRoot: string } | { kind: "git-commit-file"; repoRoot: string } | { kind: "git-history"; repoRoot: string } | { kind: "other" };
 
-export type Activity = "idle" | "finished" | "working" | "attention";
+export type Activity = "idle" | "working" | "attention";
 
 export type Agent = Agent_Serialize | Agent_Deserialize;
-
-export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" };
 
 export type AgentEntity = AgentEntity_Serialize | AgentEntity_Deserialize;
 
@@ -326,6 +391,7 @@ export type AgentEntity_Deserialize = {
 	leafId?: number | null,
 	tabId?: number | null,
 	activity?: Activity | null,
+	title?: string | null,
 	session?: Agent_Deserialize | null,
 	managed?: ManagedAgent_Deserialize | null,
 };
@@ -335,6 +401,7 @@ export type AgentEntity_Serialize = {
 	leafId: number | null,
 	tabId: number | null,
 	activity: Activity | null,
+	title: string | null,
 	session: Agent_Serialize | null,
 	managed: ManagedAgent_Serialize | null,
 };
@@ -355,6 +422,8 @@ export type AgentFocus_Serialize = {
 	assistantVisible: boolean,
 };
 
+export type AgentKind = "claude" | "codex" | "antigravity";
+
 export type AgentLaunchCommands = {
 	claude: string,
 	codex: string,
@@ -369,7 +438,6 @@ export type AgentNotification = AgentNotification_Serialize | AgentNotification_
 export type AgentNotification_Deserialize = {
 	id: string,
 	at: number,
-	read: boolean,
 	title: string,
 	body?: string | null,
 } & NotificationTarget_Deserialize;
@@ -377,10 +445,11 @@ export type AgentNotification_Deserialize = {
 export type AgentNotification_Serialize = {
 	id: string,
 	at: number,
-	read: boolean,
 	title: string,
 	body: string | null,
 } & NotificationTarget_Serialize;
+
+export type AgentPhase = "starting" | "working" | "needsApproval" | "needsInput" | "idle" | "stopping" | "stopped" | "failed" | "lost";
 
 export type AgentSource = "terminal" | "local";
 
@@ -393,12 +462,9 @@ export type Agent_Deserialize = {
 	state: AgentState,
 	waitingReason?: WaitingReason | null,
 	sessionId?: string | null,
-	transcriptPath?: string | null,
 	cwd?: string | null,
 	lastMessage?: string | null,
-	lastPrompt?: string | null,
 	currentTool?: CurrentTool_Deserialize | null,
-	runningTools: { [key in string]: CurrentTool_Deserialize },
 	subagents: { [key in string]: SubagentSummary_Deserialize },
 	pendingPermissions: PendingPermission_Deserialize[],
 	turn: number,
@@ -416,12 +482,9 @@ export type Agent_Serialize = {
 	state: AgentState,
 	waitingReason: WaitingReason | null,
 	sessionId: string | null,
-	transcriptPath: string | null,
 	cwd: string | null,
 	lastMessage: string | null,
-	lastPrompt: string | null,
 	currentTool: CurrentTool_Serialize | null,
-	runningTools: { [key in string]: CurrentTool_Serialize },
 	subagents: { [key in string]: SubagentSummary_Serialize },
 	pendingPermissions: PendingPermission_Serialize[],
 	turn: number,
@@ -437,23 +500,17 @@ export type AgentsSummary = AgentsSummary_Serialize | AgentsSummary_Deserialize;
 export type AgentsSummary_Deserialize = {
 	activeCount: number,
 	waitingCount: number,
-	unreadCount: number,
-	badge: number,
 	attentionQueue: number[],
 	nextWaiting?: number | null,
 	local?: LocalAgentStatus | null,
-	history: AgentNotification_Deserialize[],
 };
 
 export type AgentsSummary_Serialize = {
 	activeCount: number,
 	waitingCount: number,
-	unreadCount: number,
-	badge: number,
 	attentionQueue: number[],
 	nextWaiting: number | null,
 	local: LocalAgentStatus | null,
-	history: AgentNotification_Serialize[],
 };
 
 export type AiDiffStatus = "pending" | "approved" | "rejected";
@@ -509,7 +566,94 @@ export type ApplySelection_Serialize =
  */
 { kind: "file" } | { kind: "hunks"; items: HunkSelection_Serialize[] };
 
+export type ApprovalMode = "ask" | "autoEdits" | "auto" | "never";
+
 export type Attachment = { kind: "selection"; source: SelectionSource; text: string } | { kind: "text"; name: string; mediaType: string; text: string } | { kind: "image"; name: string; mediaType: string; url: string };
+
+export type Attention = Attention_Serialize | Attention_Deserialize;
+
+export type AttentionClause = {
+	kind: AttentionKind,
+	at: number,
+	text: string,
+	says: AttentionSource,
+};
+
+export type AttentionGroup = "needs" | "new";
+
+export type AttentionKind = "approval" | "question" | "failed" | "lost" | "undelivered" | "orphan" | "needsYou" | "ready" | "finished" | "workersBack";
+
+export type AttentionLine = AttentionLine_Serialize | AttentionLine_Deserialize;
+
+export type AttentionLine_Deserialize = {
+	id: string,
+	projectRoot: string,
+	subject: string,
+	group: AttentionGroup,
+	kind: AttentionKind,
+	version: number,
+	at: number,
+	text: string,
+	says: AttentionSource,
+	clauses: AttentionClause[],
+	target: AttentionTarget,
+	/**  The open tab of this session, null until it is checked. */
+	tabId?: number | null,
+	sinceSeen: number,
+	/**  Its flags are muted. */
+	muted: boolean,
+};
+
+export type AttentionLine_Serialize = {
+	id: string,
+	projectRoot: string,
+	subject: string,
+	group: AttentionGroup,
+	kind: AttentionKind,
+	version: number,
+	at: number,
+	text: string,
+	says: AttentionSource,
+	clauses: AttentionClause[],
+	target: AttentionTarget,
+	/**  The open tab of this session, null until it is checked. */
+	tabId: number | null,
+	sinceSeen: number,
+	/**  Its flags are muted. */
+	muted: boolean,
+};
+
+export type AttentionScope = { kind: "all" } | { kind: "project"; projectRoot: string } | { kind: "line"; id: string };
+
+export type AttentionSource = "provider" | "agent";
+
+export type AttentionTarget = { kind: "pane"; tabId: number; leafId: number; ptyId: number } | { kind: "agent"; agent: string } | { kind: "prompt"; agent: string; prompt: string } | { kind: "session"; key: string } | { kind: "backgroundConsent"; request: string; name: string };
+
+export type AttentionWorking = {
+	key: string,
+	name: string,
+	since: number,
+};
+
+export type Attention_Deserialize = {
+	seq: number,
+	awaySince?: number | null,
+	needsCount: number,
+	lines: AttentionLine_Deserialize[],
+	working: AttentionWorking[],
+	quiet: string[],
+	unchecked: string[],
+};
+
+export type Attention_Serialize = {
+	seq: number,
+	awaySince: number | null,
+	needsCount: number,
+	lines: AttentionLine_Serialize[],
+	working: AttentionWorking[],
+	quiet: string[],
+	unchecked: string[],
+};
 
 export type AutocompleteProvider = "openai" | "anthropic" | "google" | "xai" | "cerebras" | "groq" | "deepseek" | "mistral" | "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama";
 
@@ -581,6 +725,13 @@ export type BufferSelection = {
 	anchor: BufferPoint,
 	focus: BufferPoint,
 	rectangular: boolean,
+};
+
+export type Caller = { kind: "person" } | { kind: "pane"; paneId: number } | { kind: "agent"; id: string };
+
+export type Card = {
+	tabs: number[],
+	activeTabId: number,
 };
 
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;
@@ -684,7 +835,9 @@ export type CloseOutcome = {
 	closeWindow: boolean,
 };
 
-export type ClosePlan = {
+export type ClosePlan = ClosePlan_Serialize | ClosePlan_Deserialize;
+
+export type ClosePlan_Deserialize = {
 	target: CloseTarget,
 	closeTabIds: number[],
 	leafIds: number[],
@@ -692,6 +845,20 @@ export type ClosePlan = {
 	busyLeafIds: number[],
 	affectedSpaceIds: string[],
 	closeWindow: boolean,
+	/**  Only for the window. Everything else goes on or can be continued. */
+	losses: Loss_Deserialize[],
+};
+
+export type ClosePlan_Serialize = {
+	target: CloseTarget,
+	closeTabIds: number[],
+	leafIds: number[],
+	dirtyTabIds: number[],
+	busyLeafIds: number[],
+	affectedSpaceIds: string[],
+	closeWindow: boolean,
+	/**  Only for the window. Everything else goes on or can be continued. */
+	losses: Loss_Serialize[],
 };
 
 export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
@@ -715,6 +882,22 @@ export type CommandOutput_Serialize = {
 };
 
 export type CommitMessage = string | { amend: string };
+
+export type ConnectorStatus = ConnectorStatus_Serialize | ConnectorStatus_Deserialize;
+
+export type ConnectorStatus_Deserialize = {
+	kind: AgentKind,
+	available: boolean,
+	version?: string | null,
+	reason?: OrchError_Deserialize | null,
+};
+
+export type ConnectorStatus_Serialize = {
+	kind: AgentKind,
+	available: boolean,
+	version: string | null,
+	reason: OrchError_Serialize | null,
+};
 
 export type ContentsOmitted = "tooLarge" | "binary" | "submodule" | "disabled";
 
@@ -817,6 +1000,10 @@ export type CustomEndpoint = {
 	modelId: string,
 	contextLimit: number | null,
 };
+
+export type Delivery = "queued" | "sent" | "acknowledged" | "failed";
+
+export type Descendants = "stop" | "detach";
 
 export type DiffFileSummary = DiffFileSummary_Serialize | DiffFileSummary_Deserialize;
 
@@ -1002,6 +1189,32 @@ export type FileContents = {
 	modified: string,
 };
 
+export type FilePatch = FilePatch_Serialize | FilePatch_Deserialize;
+
+export type FilePatch_Deserialize = {
+	path: string,
+	hunks: DiffHunk_Deserialize[],
+	truncated: boolean,
+};
+
+export type FilePatch_Serialize = {
+	path: string,
+	hunks: DiffHunk_Serialize[],
+	truncated: boolean,
+};
+
+export type FileRequest = FileRequest_Serialize | FileRequest_Deserialize;
+
+export type FileRequest_Deserialize = {
+	path: string,
+	oldPath?: string | null,
+};
+
+export type FileRequest_Serialize = {
+	path: string,
+	oldPath: string | null,
+};
+
 export type FileStat = {
 	size: number,
 	mtime: number,
@@ -1024,6 +1237,286 @@ export type FileTarget_Serialize = {
 	column: number | null,
 };
 
+export type FolderTurns = FolderTurns_Serialize | FolderTurns_Deserialize;
+
+export type FolderTurns_Deserialize = {
+	/**  Oldest first. */
+	turns: TurnView_Deserialize[],
+	/**  Agents that work in this folder now. */
+	working: string[],
+	gaveUp?: GaveUp | null,
+};
+
+export type FolderTurns_Serialize = {
+	/**  Oldest first. */
+	turns: TurnView_Serialize[],
+	/**  Agents that work in this folder now. */
+	working: string[],
+	gaveUp: GaveUp | null,
+};
+
+export type FoundAction = "resume" | "attach" | "reveal" | "none";
+
+export type FoundContext = FoundContext_Serialize | FoundContext_Deserialize;
+
+export type FoundContext_Deserialize = {
+	tokens: number,
+	/**  Null when the provider's file does not say it. */
+	window?: number | null,
+};
+
+export type FoundContext_Serialize = {
+	tokens: number,
+	/**  Null when the provider's file does not say it. */
+	window: number | null,
+};
+
+export type FoundLimits = FoundLimits_Serialize | FoundLimits_Deserialize;
+
+export type FoundLimits_Deserialize = {
+	provider: string,
+	/**  The provider's name for this limit. `codex` is the account's main one. */
+	id: string,
+	/**  When the provider wrote it, to the minute. */
+	at: number,
+	windows: FoundWindow_Deserialize[],
+};
+
+export type FoundLimits_Serialize = {
+	provider: string,
+	/**  The provider's name for this limit. `codex` is the account's main one. */
+	id: string,
+	/**  When the provider wrote it, to the minute. */
+	at: number,
+	windows: FoundWindow_Serialize[],
+};
+
+export type FoundPane = FoundPane_Serialize | FoundPane_Deserialize;
+
+export type FoundPane_Deserialize = {
+	ptyId: number,
+	tabId?: number | null,
+	leafId?: number | null,
+	projectRoot?: string | null,
+	worktree?: string | null,
+	/**  Branch of the pane's checkout, also when the workspace is home. */
+	branch?: string | null,
+	/**  Provider-qualified session id, null until proven. */
+	key?: string | null,
+	/**  Display only. Group equal matches across panes. Never a target for actions. */
+	titleMatch?: FoundTitleMatch_Deserialize | null,
+	/**  Of the pane's session, which is usually not listed in `sessions`. */
+	model?: string | null,
+	effort?: string | null,
+	context?: FoundContext_Deserialize | null,
+};
+
+export type FoundPane_Serialize = {
+	ptyId: number,
+	tabId: number | null,
+	leafId: number | null,
+	projectRoot: string | null,
+	worktree: string | null,
+	/**  Branch of the pane's checkout, also when the workspace is home. */
+	branch: string | null,
+	/**  Provider-qualified session id, null until proven. */
+	key: string | null,
+	/**  Display only. Group equal matches across panes. Never a target for actions. */
+	titleMatch: FoundTitleMatch_Serialize | null,
+	/**  Of the pane's session, which is usually not listed in `sessions`. */
+	model: string | null,
+	effort: string | null,
+	context: FoundContext_Serialize | null,
+};
+
+export type FoundPlace = "terminal" | "claudeApp" | "codexApp" | "background" | "unknown";
+
+export type FoundPresence = "working" | "waiting" | "idle" | "open" | "saved";
+
+export type FoundProject = FoundProject_Serialize | FoundProject_Deserialize;
+
+export type FoundProject_Deserialize = {
+	root: string,
+	name: string,
+	icon?: string | null,
+	/**  Has a session in a Terax tab. */
+	open: boolean,
+	lastActiveAt: number,
+	more: number,
+};
+
+export type FoundProject_Serialize = {
+	root: string,
+	name: string,
+	icon: string | null,
+	/**  Has a session in a Terax tab. */
+	open: boolean,
+	lastActiveAt: number,
+	more: number,
+};
+
+export type FoundSearch = FoundSearch_Serialize | FoundSearch_Deserialize;
+
+export type FoundSearch_Deserialize = {
+	sessions: FoundSession_Deserialize[],
+	total: number,
+};
+
+export type FoundSearch_Serialize = {
+	sessions: FoundSession_Serialize[],
+	total: number,
+};
+
+export type FoundSession = FoundSession_Serialize | FoundSession_Deserialize;
+
+export type FoundSession_Deserialize = {
+	projectRoot?: string | null,
+	/**  Number of distinct verified live processes (loaded threads alone do not count). */
+	liveProcessCount: number,
+	/**  An unresolved Terax pane may be this same session. */
+	possibleDuplicate: boolean,
+	key: string,
+	provider: string,
+	sessionId: string,
+	name?: string | null,
+	cwd: string,
+	branch?: string | null,
+	worktree?: string | null,
+	place: FoundPlace,
+	presence: FoundPresence,
+	since?: number | null,
+	startedAt: number,
+	lastActiveAt: number,
+	model?: string | null,
+	effort?: string | null,
+	context?: FoundContext_Deserialize | null,
+	/**  Keys of the same conversation that this row stands for. */
+	joined: string[],
+	parent?: string | null,
+	action: FoundAction,
+	unavailable?: FoundUnavailable | null,
+};
+
+export type FoundSession_Serialize = {
+	projectRoot: string | null,
+	/**  Number of distinct verified live processes (loaded threads alone do not count). */
+	liveProcessCount: number,
+	/**  An unresolved Terax pane may be this same session. */
+	possibleDuplicate: boolean,
+	key: string,
+	provider: string,
+	sessionId: string,
+	name: string | null,
+	cwd: string,
+	branch: string | null,
+	worktree: string | null,
+	place: FoundPlace,
+	presence: FoundPresence,
+	since: number | null,
+	startedAt: number,
+	lastActiveAt: number,
+	model: string | null,
+	effort: string | null,
+	context: FoundContext_Serialize | null,
+	/**  Keys of the same conversation that this row stands for. */
+	joined?: string[],
+	parent: string | null,
+	action: FoundAction,
+	unavailable: FoundUnavailable | null,
+};
+
+/**
+ *  Ordered discovery snapshot. Live updates key the sessions by row id.
+ *  Times are Unix milliseconds.
+ */
+export type FoundSessions = FoundSessions_Serialize | FoundSessions_Deserialize;
+
+/**
+ *  Ordered discovery snapshot. Live updates key the sessions by row id.
+ *  Times are Unix milliseconds.
+ */
+export type FoundSessions_Deserialize = {
+	projectRoot: string,
+	projects: FoundProject_Deserialize[],
+	panes: FoundPane_Deserialize[],
+	/**  Engine agent id to canonical project root. */
+	agentProjects: { [key in string]: string },
+	scanning: boolean,
+	searchRevision: number,
+	/**  Account limits, the newest each provider has written. */
+	limits: FoundLimits_Deserialize[],
+	sessions: FoundSession_Deserialize[],
+	more: number,
+	chatsMore: number,
+};
+
+/**
+ *  Ordered discovery snapshot. Live updates key the sessions by row id.
+ *  Times are Unix milliseconds.
+ */
+export type FoundSessions_Serialize = {
+	projectRoot: string,
+	projects: FoundProject_Serialize[],
+	panes: FoundPane_Serialize[],
+	/**  Engine agent id to canonical project root. */
+	agentProjects: { [key in string]: string },
+	scanning: boolean,
+	searchRevision: number,
+	/**  Account limits, the newest each provider has written. */
+	limits: FoundLimits_Serialize[],
+	sessions: FoundSession_Serialize[],
+	more: number,
+	chatsMore: number,
+};
+
+export type FoundTitleMatch = FoundTitleMatch_Serialize | FoundTitleMatch_Deserialize;
+
+export type FoundTitleMatch_Deserialize = {
+	/**  Group with this already displayed pane if present. Never use as an action target. */
+	alsoIn?: number | null,
+	/**  The only thread with this title. Places its workers under the pane. */
+	key: string,
+	name: string,
+	startedAt: number,
+	lastActiveAt: number,
+};
+
+export type FoundTitleMatch_Serialize = {
+	/**  Group with this already displayed pane if present. Never use as an action target. */
+	alsoIn: number | null,
+	/**  The only thread with this title. Places its workers under the pane. */
+	key: string,
+	name: string,
+	startedAt: number,
+	lastActiveAt: number,
+};
+
+export type FoundUnavailable = "folderGone" | "inUseElsewhere" | "notVerified";
+
+export type FoundWindow = FoundWindow_Serialize | FoundWindow_Deserialize;
+
+export type FoundWindow_Deserialize = {
+	minutes: number,
+	/**  Whole and finite. Declared as an integer so TypeScript reads `number`. */
+	usedPercent: number,
+	/**
+	 *  In the past once the window has started again. The share is then that
+	 *  of the one before.
+	 */
+	resetsAt?: number | null,
+};
+
+export type FoundWindow_Serialize = {
+	minutes: number,
+	/**  Whole and finite. Declared as an integer so TypeScript reads `number`. */
+	usedPercent: number,
+	/**
+	 *  In the past once the window has started again. The share is then that
+	 *  of the one before.
+	 */
+	resetsAt: number | null,
+};
+
 export type FrontendResponse = FrontendResponse_Serialize | FrontendResponse_Deserialize;
 
 export type FrontendResponse_Deserialize = {
@@ -1038,12 +1531,16 @@ export type FrontendResponse_Serialize = {
 	error?: ControlError,
 };
 
+export type FsAccess = "readOnly" | "workspaceWrite" | "full";
+
 export type FsDeleteBatchResult = {
 	deleted: string[],
 	failed: number,
 };
 
 export type FsMoveResult = { status: "moved" } | { status: "conflict"; replaceable: boolean; token: string };
+
+export type GaveUp = "tooManyFiles" | "tooLarge" | "slow";
 
 export type GitBranchEntry = GitBranchEntry_Serialize | GitBranchEntry_Deserialize;
 
@@ -1183,6 +1680,11 @@ export type GitDiffSummary_Deserialize = {
 	from: DiffSide_Deserialize,
 	to: DiffSide_Deserialize,
 	mergeBase?: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitDiffSummary_Serialize = {
@@ -1195,6 +1697,11 @@ export type GitDiffSummary_Serialize = {
 	from: DiffSide_Serialize,
 	to: DiffSide_Serialize,
 	mergeBase: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitFileDiff = GitFileDiff_Serialize | GitFileDiff_Deserialize;
@@ -1374,6 +1881,177 @@ export type GitWatchInfo_Serialize = {
 	reason: string | null,
 };
 
+export type GithubCheck = GithubCheck_Serialize | GithubCheck_Deserialize;
+
+export type GithubCheckState = "failed" | "running" | "passed" | "skipped";
+
+export type GithubCheck_Deserialize = {
+	name: string,
+	workflow?: string | null,
+	state: GithubCheckState,
+	url?: string | null,
+};
+
+export type GithubCheck_Serialize = {
+	name: string,
+	workflow: string | null,
+	state: GithubCheckState,
+	url: string | null,
+};
+
+export type GithubChecks = GithubChecks_Serialize | GithubChecks_Deserialize;
+
+export type GithubChecks_Deserialize = {
+	/**  What GitHub itself makes of all of them. */
+	state: GithubCheckState,
+	list: GithubCheck_Deserialize[],
+	/**  There are more than were read. */
+	cut: boolean,
+};
+
+export type GithubChecks_Serialize = {
+	/**  What GitHub itself makes of all of them. */
+	state: GithubCheckState,
+	list: GithubCheck_Serialize[],
+	/**  There are more than were read. */
+	cut: boolean,
+};
+
+export type GithubComment = {
+	author: string,
+	body: string,
+	at: string,
+};
+
+export type GithubFiles = GithubFiles_Serialize | GithubFiles_Deserialize;
+
+export type GithubFiles_Deserialize = {
+	files: PageFile_Deserialize[],
+	patches: FilePatch_Deserialize[],
+	truncated: boolean,
+};
+
+export type GithubFiles_Serialize = {
+	files: PageFile_Serialize[],
+	patches: FilePatch_Serialize[],
+	truncated: boolean,
+};
+
+/**  One line in a list. */
+export type GithubFound = GithubFound_Serialize | GithubFound_Deserialize;
+
+/**  One line in a list. */
+export type GithubFound_Deserialize = {
+	number: number,
+	title: string,
+	state: GithubState,
+	/**  Only a pull request has a branch. */
+	branch?: string | null,
+	checks?: GithubCheckState | null,
+};
+
+/**  One line in a list. */
+export type GithubFound_Serialize = {
+	number: number,
+	title: string,
+	state: GithubState,
+	/**  Only a pull request has a branch. */
+	branch: string | null,
+	checks: GithubCheckState | null,
+};
+
+export type GithubItem = GithubItem_Serialize | GithubItem_Deserialize;
+
+export type GithubItem_Deserialize = {
+	repo: GithubRepo,
+	number: number,
+	title: string,
+	url: string,
+	state: GithubState,
+	author: string,
+	body: string,
+	createdAt: string,
+	/**  Only a pull request has it. */
+	pull?: GithubPull_Deserialize | null,
+	/**  The newest comments of an issue, oldest first. */
+	comments: GithubComment[],
+	earlier: number,
+};
+
+export type GithubItem_Serialize = {
+	repo: GithubRepo,
+	number: number,
+	title: string,
+	url: string,
+	state: GithubState,
+	author: string,
+	body: string,
+	createdAt: string,
+	/**  Only a pull request has it. */
+	pull: GithubPull_Serialize | null,
+	/**  The newest comments of an issue, oldest first. */
+	comments: GithubComment[],
+	earlier: number,
+};
+
+export type GithubProblem = { kind: "noGh" } | { kind: "signedOut"; host: string } |
+/**  The folder is not in a repository, or its remotes are elsewhere. */
+{ kind: "notGithub" } |
+/**  `gh` of a WSL distribution is not reached yet. */
+{ kind: "wsl" } | { kind: "notFound" } | { kind: "offline" } |
+/**  A newer question took the place of this one. */
+{ kind: "dropped" } |
+/**  The pull request got new commits since it was read. */
+{ kind: "moved" } | { kind: "failed"; message: string };
+
+export type GithubPull = GithubPull_Serialize | GithubPull_Deserialize;
+
+export type GithubPull_Deserialize = {
+	base: string,
+	head: string,
+	/**  The owner of the head branch when it lies in a fork. */
+	from?: string | null,
+	baseSha: string,
+	headSha: string,
+	added: number,
+	removed: number,
+	files: number,
+	checks?: GithubChecks_Deserialize | null,
+	mergeable: Mergeable,
+	/**  Whether this person may merge here. */
+	allowed: boolean,
+	/**  The ways the repository allows, the usual one first. */
+	methods: MergeMethod[],
+};
+
+export type GithubPull_Serialize = {
+	base: string,
+	head: string,
+	/**  The owner of the head branch when it lies in a fork. */
+	from: string | null,
+	baseSha: string,
+	headSha: string,
+	added: number,
+	removed: number,
+	files: number,
+	checks: GithubChecks_Serialize | null,
+	mergeable: Mergeable,
+	/**  Whether this person may merge here. */
+	allowed: boolean,
+	/**  The ways the repository allows, the usual one first. */
+	methods: MergeMethod[],
+};
+
+export type GithubRepo = {
+	host: string,
+	owner: string,
+	name: string,
+};
+
+export type GithubState = "open" | "draft" | "merged" | "closed" |
+/**  An issue closed as not planned or as a duplicate. */
+"notPlanned";
+
 export type GlobHit = {
 	path: string,
 	rel: string,
@@ -1517,6 +2195,15 @@ export type Layout_Serialize = {
 	default: CardLayout_Serialize,
 };
 
+export type LeftOut = {
+	path: string,
+	reason: LeftOutReason,
+};
+
+export type LeftOutReason = "large" |
+/**  Unreadable, or it kept changing or vanishing while it was read. */
+"unreadable";
+
 export type LegacyHistory = LegacyHistory_Serialize | LegacyHistory_Deserialize;
 
 export type LegacyHistory_Deserialize = {
@@ -1561,6 +2248,51 @@ export type LoadedContext_Serialize = {
 };
 
 export type LocalAgentStatus = "working" | "waiting";
+
+/**  One thing that ends for good when Terax quits. */
+export type Loss = Loss_Serialize | Loss_Deserialize;
+
+export type LossKind =
+/**  An agent in the middle of its work. */
+"working" |
+/**  An agent that waits for the person to decide. */
+"waiting" |
+/**  An open agent that Terax could not continue later. */
+"session" | "process" |
+/**  Unsaved changes in an editor. */
+"file" |
+/**  The Terax assistant is answering. */
+"answer" |
+/**  Results that wait for room on the disk. */
+"unsaved";
+
+/**  One thing that ends for good when Terax quits. */
+export type Loss_Deserialize = {
+	kind: LossKind,
+	/**  A title, a program or a file, when Terax knows one. */
+	name?: string | null,
+	/**  The agent, such as "claude". */
+	agent?: string | null,
+	/**  The folder it is in, to tell two apart. */
+	folder?: string | null,
+	/**  The pane or the tab it belongs to. */
+	leafId?: number | null,
+	tabId?: number | null,
+};
+
+/**  One thing that ends for good when Terax quits. */
+export type Loss_Serialize = {
+	kind: LossKind,
+	/**  A title, a program or a file, when Terax knows one. */
+	name: string | null,
+	/**  The agent, such as "claude". */
+	agent: string | null,
+	/**  The folder it is in, to tell two apart. */
+	folder: string | null,
+	/**  The pane or the tab it belongs to. */
+	leafId: number | null,
+	tabId: number | null,
+};
 
 export type LspActivation = "enabled" | "dismissed";
 
@@ -1612,6 +2344,20 @@ export type ManualUpdateInfo = {
 	releaseUrl: string,
 };
 
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+export type Mergeable = "yes" |
+/**  GitHub is still working it out. */
+"checking" | "conflicts" |
+/**  The base branch has commits this one needs first. */
+"behind" |
+/**  A rule of the repository is not met: a review or a required check. */
+"blocked" |
+/**  It waits in the merge queue. */
+"queued" |
+/**  A draft, or already closed. */
+"no";
+
 export type Meta = {
 	root: string,
 	expanded: string[],
@@ -1635,6 +2381,12 @@ export type NativeIntent = NativeIntent_Serialize | NativeIntent_Deserialize;
 export type NativeIntent_Deserialize = { kind: "scrollBy"; lines: number } | { kind: "scrollTo"; offset: number } | { kind: "clear" } | { kind: "cursor"; style: string; blinking: boolean } | { kind: "pixelSize"; widthPx: number; heightPx: number } | { kind: "search"; query: string } | { kind: "searchSelect"; direction: SearchDirection } | { kind: "selection"; selection?: BufferSelection | null; seq: number } | { kind: "text"; anchor: BufferPoint; focus: BufferPoint; rectangular?: boolean | null } | { kind: "markerText"; startMarker: number; endMarker?: number | null } | { kind: "lines"; first: number; last: number } | { kind: "tail"; lines: number } | { kind: "markers"; enabled: boolean } | { kind: "scrollback"; lines: number };
 
 export type NativeIntent_Serialize = { kind: "scrollBy"; lines: number } | { kind: "scrollTo"; offset: number } | { kind: "clear" } | { kind: "cursor"; style: string; blinking: boolean } | { kind: "pixelSize"; widthPx: number; heightPx: number } | { kind: "search"; query: string } | { kind: "searchSelect"; direction: SearchDirection } | { kind: "selection"; selection: BufferSelection | null; seq: number } | { kind: "text"; anchor: BufferPoint; focus: BufferPoint; rectangular: boolean | null } | { kind: "markerText"; startMarker: number; endMarker: number | null } | { kind: "lines"; first: number; last: number } | { kind: "tail"; lines: number } | { kind: "markers"; enabled: boolean } | { kind: "scrollback"; lines: number };
+
+export type NativeRef = NativeRef_Serialize | NativeRef_Deserialize;
+
+export type NativeRef_Deserialize = { kind: "claude"; shortId?: string | null; sessionId: string } | { kind: "codex"; threadId: string };
+
+export type NativeRef_Serialize = { kind: "claude"; shortId: string | null; sessionId: string } | { kind: "codex"; threadId: string };
 
 export type NativeUpdateInfo = NativeUpdateInfo_Serialize | NativeUpdateInfo_Deserialize;
 
@@ -1664,7 +2416,25 @@ export type Node_Serialize = {
 	gitStatus: GitCode | null,
 };
 
-export type NotificationDelivery = "native" | "toast" | "bell";
+export type Notice = Notice_Serialize | Notice_Deserialize;
+
+export type Notice_Deserialize = {
+	id: string,
+	title: string,
+	text: string,
+	/**  The file that was kept, to show it in its folder. */
+	path?: string | null,
+};
+
+export type Notice_Serialize = {
+	id: string,
+	title: string,
+	text: string,
+	/**  The file that was kept, to show it in its folder. */
+	path: string | null,
+};
+
+export type NotificationDelivery = "native" | "toast";
 
 export type NotificationEffect = NotificationEffect_Serialize | NotificationEffect_Deserialize;
 
@@ -1700,6 +2470,8 @@ export type NotificationTarget_Serialize = {
 	leafId: number,
 };
 
+export type Observed = { kind: "live" } | { kind: "stale"; since: number; reason: string };
+
 export type OpenEditorView = OpenEditorView_Serialize | OpenEditorView_Deserialize;
 
 export type OpenEditorView_Deserialize = {
@@ -1718,6 +2490,197 @@ export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; block
 
 export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "aiDiff"; path: string; originalContent: string; proposedContent: string; approvalId: string; isNewFile: boolean } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
+export type OrchAgent = OrchAgent_Serialize | OrchAgent_Deserialize;
+
+export type OrchAgent_Deserialize = {
+	id: string,
+	kind: AgentKind,
+	name: string,
+	model?: string | null,
+	effort?: string | null,
+	parent?: string | null,
+	root: string,
+	depth: number,
+	projectRoot: string,
+	cwd: string,
+	taskId?: string | null,
+	native?: NativeRef_Deserialize | null,
+	surface: Surface,
+	phase: AgentPhase,
+	observed: Observed,
+	access?: AccessProfile | null,
+	startedAt: number,
+	phaseSince: number,
+	lastResult?: TurnResult | null,
+	queuedMessages: number,
+	usage?: Usage_Deserialize | null,
+	error?: OrchError_Deserialize | null,
+	leadEnded: boolean,
+};
+
+export type OrchAgent_Serialize = {
+	id: string,
+	kind: AgentKind,
+	name: string,
+	model: string | null,
+	effort: string | null,
+	parent: string | null,
+	root: string,
+	depth: number,
+	projectRoot: string,
+	cwd: string,
+	taskId: string | null,
+	native: NativeRef_Serialize | null,
+	surface: Surface,
+	phase: AgentPhase,
+	observed: Observed,
+	access: AccessProfile | null,
+	startedAt: number,
+	phaseSince: number,
+	lastResult: TurnResult | null,
+	queuedMessages: number,
+	usage: Usage_Serialize | null,
+	error: OrchError_Serialize | null,
+	leadEnded: boolean,
+};
+
+export type OrchError = OrchError_Serialize | OrchError_Deserialize;
+
+export type OrchErrorCode = "not_found" | "caller_unknown" | "out_of_project" | "cap_reached" | "depth_exceeded" | "budget_exceeded" | "access_exceeds_lead" | "invalid_name" | "invalid_request" | "trust_required" | "agent_unavailable" | "version_unsupported" | "not_installed" | "connector_down" | "target_busy_at_prompt" | "already_ended" | "unsupported_workspace" | "not_permitted_for_agents" | "timeout" | "internal";
+
+export type OrchError_Deserialize = {
+	code: OrchErrorCode,
+	message: string,
+	detail?: Value | null,
+};
+
+export type OrchError_Serialize = {
+	code: OrchErrorCode,
+	message: string,
+	detail: Value | null,
+};
+
+export type OrchEvent = OrchEvent_Serialize | OrchEvent_Deserialize;
+
+export type OrchEvent_Deserialize = { kind: "phaseChanged"; agent: string; phase: AgentPhase; seq: number; at: number } | { kind: "turnFinished"; agent: string; result: TurnResult; seq: number } | { kind: "messageDelivered"; agent: string; message: string; seq: number } | { kind: "messageFailed"; agent: string; message: string; error: OrchError_Deserialize; seq: number } | { kind: "ended"; agent: string; phase: AgentPhase; seq: number };
+
+export type OrchEvent_Serialize = { kind: "phaseChanged"; agent: string; phase: AgentPhase; seq: number; at: number } | { kind: "turnFinished"; agent: string; result: TurnResult; seq: number } | { kind: "messageDelivered"; agent: string; message: string; seq: number } | { kind: "messageFailed"; agent: string; message: string; error: OrchError_Serialize; seq: number } | { kind: "ended"; agent: string; phase: AgentPhase; seq: number };
+
+export type OrchPrompt = OrchPrompt_Serialize | OrchPrompt_Deserialize;
+
+export type OrchPrompt_Deserialize = {
+	id: string,
+	agent: string,
+	prompt: PromptKind_Deserialize,
+	choices: PromptChoice[],
+	at: number,
+};
+
+export type OrchPrompt_Serialize = {
+	id: string,
+	agent: string,
+	prompt: PromptKind_Serialize,
+	choices: PromptChoice[],
+	at: number,
+};
+
+export type OrchReadResult = OrchReadResult_Serialize | OrchReadResult_Deserialize;
+
+export type OrchReadResult_Deserialize = {
+	result?: TurnResult | null,
+	text: string,
+	truncated: boolean,
+};
+
+export type OrchReadResult_Serialize = {
+	result: TurnResult | null,
+	text: string,
+	truncated: boolean,
+};
+
+export type OrchRequest = OrchRequest_Serialize | OrchRequest_Deserialize;
+
+export type OrchRequest_Deserialize = { method: "start"; params: StartRequest_Deserialize } | { method: "send"; params: {
+	agent: string,
+	text: string,
+	interrupt: boolean,
+} } | { method: "wait"; params: {
+	agents: string[],
+	timeoutSecs: number,
+	after?: number | null,
+} } | { method: "read"; params: {
+	agent: string,
+	turn?: number | null,
+	maxBytes?: number | null,
+} } | { method: "list"; params: {
+	includeEnded: boolean,
+} } | { method: "stop"; params: {
+	agent: string,
+	descendants: Descendants,
+} } | { method: "remove"; params: {
+	agent: string,
+} } | { method: "answerPrompt"; params: {
+	prompt: string,
+	answer: PromptAnswer_Deserialize,
+} } | { method: "openTerminal"; params: {
+	agent: string,
+} };
+
+export type OrchRequest_Serialize = { method: "start"; params: StartRequest_Serialize } | { method: "send"; params: {
+	agent: string,
+	text: string,
+	interrupt: boolean,
+} } | { method: "wait"; params: {
+	agents: string[],
+	timeoutSecs: number,
+	after: number | null,
+} } | { method: "read"; params: {
+	agent: string,
+	turn: number | null,
+	maxBytes: number | null,
+} } | { method: "list"; params: {
+	includeEnded: boolean,
+} } | { method: "stop"; params: {
+	agent: string,
+	descendants: Descendants,
+} } | { method: "remove"; params: {
+	agent: string,
+} } | { method: "answerPrompt"; params: {
+	prompt: string,
+	answer: PromptAnswer_Serialize,
+} } | { method: "openTerminal"; params: {
+	agent: string,
+} };
+
+export type OrchResponse = OrchResponse_Serialize | OrchResponse_Deserialize;
+
+export type OrchResponse_Deserialize = { kind: "started"; agent: OrchAgent_Deserialize } | { kind: "sent"; message: string; delivery: Delivery } | { kind: "waited"; events: OrchEvent_Deserialize[]; cursor: number; timedOut: boolean } | { kind: "readResult"; agent: string; result?: TurnResult | null; text: string; truncated: boolean } | { kind: "listed"; agents: OrchAgent_Deserialize[] } | { kind: "stopped"; agents: string[] } | { kind: "opened"; argv: string[]; cwd: string } | { kind: "done" };
+
+export type OrchResponse_Serialize = { kind: "started"; agent: OrchAgent_Serialize } | { kind: "sent"; message: string; delivery: Delivery } | { kind: "waited"; events: OrchEvent_Serialize[]; cursor: number; timedOut: boolean } | { kind: "readResult"; agent: string; result: TurnResult | null; text: string; truncated: boolean } | { kind: "listed"; agents: OrchAgent_Serialize[] } | { kind: "stopped"; agents: string[] } | { kind: "opened"; argv: string[]; cwd: string } | { kind: "done" };
+
+export type OrchSent = {
+	message: string,
+	delivery: Delivery,
+};
+
+export type OrchSummary = OrchSummary_Serialize | OrchSummary_Deserialize;
+
+export type OrchSummary_Deserialize = {
+	running: number,
+	needsYou: string[],
+	connectors: ConnectorStatus_Deserialize[],
+};
+
+export type OrchSummary_Serialize = {
+	running: number,
+	needsYou: string[],
+	connectors: ConnectorStatus_Serialize[],
+};
+
+export type OrchTerminal = {
+	tabId: number,
+};
+
 export type Outcome = {
 	steps: number,
 	hitStepCap: boolean,
@@ -1727,6 +2690,84 @@ export type Outcome = {
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type Page = Page_Serialize | Page_Deserialize;
+
+export type PageFile = PageFile_Serialize | PageFile_Deserialize;
+
+export type PageFile_Deserialize = {
+	/**  The contents of both sides by object id. All zeros when there is none. */
+	before: string,
+	after: string,
+	conflict: boolean,
+} & DiffFileSummary_Deserialize;
+
+export type PageFile_Serialize = {
+	/**  The contents of both sides by object id. All zeros when there is none. */
+	before: string,
+	after: string,
+	conflict: boolean,
+} & DiffFileSummary_Serialize;
+
+export type PageProblem = { kind: "notGit" } |
+/**  WSL folders have no snapshots yet. */
+{ kind: "wsl" } | { kind: "noGit"; message: string } | { kind: "gaveUp"; reason: GaveUp } |
+/**  The turn is no longer kept. */
+{ kind: "gone" } | { kind: "noBase" } | { kind: "failed"; message: string };
+
+export type PageScope =
+/**  The last turn, or what is new where there are no turns. */
+{ kind: "latest" } |
+/**  Since the person last marked everything reviewed. */
+{ kind: "new" } | { kind: "turn"; id: number } | { kind: "uncommitted" } | { kind: "branch" };
+
+export type Page_Deserialize = {
+	root: string,
+	/**  What this shows. Never `Latest`. */
+	scope: PageScope,
+	branch?: string | null,
+	from: string,
+	to: string,
+	/**  The right side is the working tree as it is now. */
+	live: boolean,
+	/**
+	 *  What the branch is compared with, such as "origin/main". An empty
+	 *  page names it too when the branch itself has something to show.
+	 */
+	base?: string | null,
+	/**  Never marked reviewed: when the oldest kept turn began. */
+	since?: number | null,
+	reviewedAt?: number | null,
+	/**  The branch at that time, when it was another one. */
+	reviewedOn?: string | null,
+	files: PageFile_Deserialize[],
+	truncated: boolean,
+	leftOut: LeftOut[],
+};
+
+export type Page_Serialize = {
+	root: string,
+	/**  What this shows. Never `Latest`. */
+	scope: PageScope,
+	branch: string | null,
+	from: string,
+	to: string,
+	/**  The right side is the working tree as it is now. */
+	live: boolean,
+	/**
+	 *  What the branch is compared with, such as "origin/main". An empty
+	 *  page names it too when the branch itself has something to show.
+	 */
+	base: string | null,
+	/**  Never marked reviewed: when the oldest kept turn began. */
+	since: number | null,
+	reviewedAt: number | null,
+	/**  The branch at that time, when it was another one. */
+	reviewedOn: string | null,
+	files: PageFile_Serialize[],
+	truncated: boolean,
+	leftOut: LeftOut[],
+};
 
 export type PaletteBase = "commands" | "files";
 
@@ -1834,6 +2875,14 @@ export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { 
 
 export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
 
+/**  The agent session of a pane, saved so the same one can continue later. */
+export type PaneAgent = {
+	/**  "claude:<session>" or "codex:<thread>", exact and proven. */
+	key: string,
+	/**  The person asked to continue it. The pane does so once its shell is ready. */
+	wanted: boolean,
+};
+
 export type PaneBounds = {
 	id: number,
 	left: number,
@@ -1846,9 +2895,9 @@ export type PaneDirection = "left" | "right" | "up" | "down";
 
 export type PaneNode = PaneNode_Serialize | PaneNode_Deserialize;
 
-export type PaneNode_Deserialize = { kind: "leaf"; id: number; slotId?: number | null; cwd?: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Deserialize[]; ratios: (number | null)[] };
+export type PaneNode_Deserialize = { kind: "leaf"; id: number; slotId?: number | null; cwd?: string | null; agent?: PaneAgent | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Deserialize[]; ratios: (number | null)[] };
 
-export type PaneNode_Serialize = { kind: "leaf"; id: number; slotId: number | null; cwd: string | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Serialize[]; ratios: (number | null)[] };
+export type PaneNode_Serialize = { kind: "leaf"; id: number; slotId: number | null; cwd: string | null; agent?: PaneAgent | null } | { kind: "split"; id: number; dir: SplitDir; children: PaneNode_Serialize[]; ratios: (number | null)[] };
 
 export type PendingPermission = PendingPermission_Serialize | PendingPermission_Deserialize;
 
@@ -1944,6 +2993,20 @@ export type ProjectConfig_Serialize = {
 	layout: Layout_Serialize,
 	actions: Action[],
 };
+
+export type PromptAnswer = PromptAnswer_Serialize | PromptAnswer_Deserialize;
+
+export type PromptAnswer_Deserialize = { kind: "allow" } | { kind: "allowForSession" } | { kind: "deny"; message?: string | null } | { kind: "answer"; text: string };
+
+export type PromptAnswer_Serialize = { kind: "allow" } | { kind: "allowForSession" } | { kind: "deny"; message: string | null } | { kind: "answer"; text: string };
+
+export type PromptChoice = "allow" | "allowForSession" | "deny" | "answer" | "openTerminal";
+
+export type PromptKind = PromptKind_Serialize | PromptKind_Deserialize;
+
+export type PromptKind_Deserialize = { kind: "command"; command: string; cwd: string; reason?: string | null } | { kind: "fileChange"; paths: string[]; reason?: string | null } | { kind: "permissions"; summary: string } | { kind: "tool"; tool: string; inputPreview: string } | { kind: "question"; text: string; options: string[] } | { kind: "trust"; path: string };
+
+export type PromptKind_Serialize = { kind: "command"; command: string; cwd: string; reason: string | null } | { kind: "fileChange"; paths: string[]; reason: string | null } | { kind: "permissions"; summary: string } | { kind: "tool"; tool: string; inputPreview: string } | { kind: "question"; text: string; options: string[] } | { kind: "trust"; path: string };
 
 export type Provenance = "process" | "osc" | "hook";
 
@@ -2048,6 +3111,32 @@ export type RemoveBlocker = "locked" | "dirty" | "unmerged" |
  */
 "inconclusive";
 
+export type RestorePreview = RestorePreview_Serialize | RestorePreview_Deserialize;
+
+export type RestorePreview_Deserialize = {
+	/**  The files as they are now. Hand it back to restore exactly what was shown. */
+	tree: string,
+	/**  `added` comes back, `deleted` goes away. */
+	changes: ChangedPath[],
+	total: number,
+	skipped: Skipped[],
+	/**  The agent committed or changed branches since. Commits stay. */
+	headMoved: boolean,
+	refusal?: UndoRefusal | null,
+};
+
+export type RestorePreview_Serialize = {
+	/**  The files as they are now. Hand it back to restore exactly what was shown. */
+	tree: string,
+	/**  `added` comes back, `deleted` goes away. */
+	changes: ChangedPath[],
+	total: number,
+	skipped: Skipped[],
+	/**  The agent committed or changed branches since. Commits stay. */
+	headMoved: boolean,
+	refusal: UndoRefusal | null,
+};
+
 export type RestoreRefusal =
 /**
  *  Files changed since the latest checkpoint, or since the last restore
@@ -2137,6 +3226,52 @@ export type RestoreReport_Serialize = {
 	atomic: boolean,
 };
 
+export type RestoreTo =
+/**  The files as they were when this turn began. */
+{ kind: "beforeTurn"; id: number } |
+/**  The files as they were before an undo. */
+{ kind: "undo"; id: number };
+
+export type Returned = Returned_Serialize | Returned_Deserialize;
+
+export type ReturnedState =
+/**  It ended and can go on. */
+"ended" |
+/**  It runs without a terminal and can be shown here. */
+"running" |
+/**  Another terminal, window or service has it. */
+"elsewhere" | "folderGone" | "missing" | "notVerified";
+
+export type Returned_Deserialize = {
+	provider: string,
+	name?: string | null,
+	state: ReturnedState,
+	/**  Empty when it cannot open now. */
+	argv: string[],
+	cwd: string,
+};
+
+export type Returned_Serialize = {
+	provider: string,
+	name: string | null,
+	state: ReturnedState,
+	/**  Empty when it cannot open now. */
+	argv: string[],
+	cwd: string,
+};
+
+export type ReviewPage = ReviewPage_Serialize | ReviewPage_Deserialize;
+
+export type ReviewPage_Deserialize = {
+	/**  The turns of this folder, so the card need not wait for the topic. */
+	turns: FolderTurns_Deserialize,
+} & Page_Deserialize;
+
+export type ReviewPage_Serialize = {
+	/**  The turns of this folder, so the card need not wait for the topic. */
+	turns: FolderTurns_Serialize,
+} & Page_Serialize;
+
 export type RunMode = "concurrent" | "exclusive";
 
 export type SafetySnapshot = {
@@ -2157,6 +3292,9 @@ export type ScmSummary_Deserialize = {
 	isLoading: boolean,
 	truncated: boolean,
 	changedCount: number,
+	/**  Lines since the last commit, new files included. */
+	added: number,
+	removed: number,
 	stagedCount: number,
 	unstagedCount: number,
 	localError?: string | null,
@@ -2173,6 +3311,9 @@ export type ScmSummary_Serialize = {
 	isLoading: boolean,
 	truncated: boolean,
 	changedCount: number,
+	/**  Lines since the last commit, new files included. */
+	added: number,
+	removed: number,
 	stagedCount: number,
 	unstagedCount: number,
 	localError: string | null,
@@ -2314,6 +3455,8 @@ export type SettingsPatchFields_Deserialize = {
 	defaultModelId?: string,
 	editorTheme?: EditorTheme,
 	editorFontSize?: number,
+	showExternalSessions?: boolean,
+	hiddenSessions?: { [key in string]: number },
 	customInstructions?: string,
 	autostart?: boolean,
 	restoreWindowState?: boolean,
@@ -2359,6 +3502,8 @@ export type SettingsPatchFields_Deserialize = {
 	zoomLevel?: number,
 	agentNotifications?: boolean,
 	agentNotificationSound?: boolean,
+	claudeUsageLimits?: boolean,
+	welcome?: Welcome,
 	agentLaunchCommands?: AgentLaunchCommands,
 	defaultWorkspaceEnv?: string,
 	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
@@ -2383,6 +3528,8 @@ export type SettingsPatchFields_Serialize = {
 	defaultModelId?: string,
 	editorTheme?: EditorTheme,
 	editorFontSize?: number,
+	showExternalSessions?: boolean,
+	hiddenSessions?: { [key in string]: number },
 	customInstructions?: string,
 	autostart?: boolean,
 	restoreWindowState?: boolean,
@@ -2428,6 +3575,8 @@ export type SettingsPatchFields_Serialize = {
 	zoomLevel?: number,
 	agentNotifications?: boolean,
 	agentNotificationSound?: boolean,
+	claudeUsageLimits?: boolean,
+	welcome?: Welcome,
 	agentLaunchCommands?: AgentLaunchCommands,
 	defaultWorkspaceEnv?: string,
 	shortcuts?: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
@@ -2475,6 +3624,8 @@ export type Settings_Deserialize = {
 	defaultModelId: string,
 	editorTheme: EditorTheme,
 	editorFontSize: number,
+	showExternalSessions: boolean,
+	hiddenSessions: { [key in string]: number | null },
 	customInstructions: string,
 	autostart: boolean,
 	restoreWindowState: boolean,
@@ -2520,6 +3671,8 @@ export type Settings_Deserialize = {
 	zoomLevel: number | null,
 	agentNotifications: boolean,
 	agentNotificationSound: boolean,
+	claudeUsageLimits: boolean,
+	welcome: Welcome,
 	agentLaunchCommands: AgentLaunchCommands,
 	defaultWorkspaceEnv: string,
 	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Deserialize[] }>,
@@ -2545,6 +3698,8 @@ export type Settings_Serialize = {
 	defaultModelId: string,
 	editorTheme: EditorTheme,
 	editorFontSize: number,
+	showExternalSessions: boolean,
+	hiddenSessions: { [key in string]: number | null },
 	customInstructions: string,
 	autostart: boolean,
 	restoreWindowState: boolean,
@@ -2590,6 +3745,8 @@ export type Settings_Serialize = {
 	zoomLevel: number | null,
 	agentNotifications: boolean,
 	agentNotificationSound: boolean,
+	claudeUsageLimits: boolean,
+	welcome: Welcome,
 	agentLaunchCommands: AgentLaunchCommands,
 	defaultWorkspaceEnv: string,
 	shortcuts: Partial<{ [key in ShortcutId]: KeyBinding_Serialize[] }>,
@@ -2613,7 +3770,7 @@ export type ShellInfo = {
 	integrated: boolean,
 };
 
-export type ShortcutId = "terminal.clear" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
+export type ShortcutId = "terminal.clear" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "voice.toggle" | "agents.focus" | "review.toggle" | "terminal.toggleInput" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "ai.toggle" | "ai.toggleMini" | "ai.askSelection" | "agent.focusAttention" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.aiComplete" | "editor.codeComplete";
 
 export type SidebarView = "source-control" | "explorer" | "other";
 
@@ -2656,17 +3813,43 @@ export type SpaceView = SpaceView_Serialize | SpaceView_Deserialize;
 
 export type SpaceView_Deserialize = {
 	tabs: Tab_Deserialize[],
+	tabGroups: TabGroup_Deserialize[],
 	activeTabId?: number | null,
 	tabMru: number[],
 };
 
 export type SpaceView_Serialize = {
 	tabs: Tab_Serialize[],
+	tabGroups?: TabGroup_Serialize[],
 	activeTabId: number | null,
 	tabMru: number[],
 };
 
 export type SplitDir = "row" | "col";
+
+export type StartRequest = StartRequest_Serialize | StartRequest_Deserialize;
+
+export type StartRequest_Deserialize = {
+	kind: AgentKind,
+	name: string,
+	prompt: string,
+	model?: string | null,
+	effort?: string | null,
+	workspace: Workspace,
+	access?: AccessProfile | null,
+	parent?: string | null,
+};
+
+export type StartRequest_Serialize = {
+	kind: AgentKind,
+	name: string,
+	prompt: string,
+	model: string | null,
+	effort: string | null,
+	workspace: Workspace,
+	access: AccessProfile | null,
+	parent: string | null,
+};
 
 export type StartTurn = StartTurn_Serialize | StartTurn_Deserialize;
 
@@ -2704,7 +3887,7 @@ export type StatusConsumers = {
 
 export type Step = "previous" | "next";
 
-export type SttProvider = "openai" | "groq" | "whispercpp";
+export type SttProvider = "openai" | "groq" | "whispercpp" | "apple";
 
 export type SubagentState = "running" | "done";
 
@@ -2716,7 +3899,7 @@ export type SubagentSummary_Deserialize = {
 	state: SubagentState,
 	startedAt: number,
 	endedAt?: number | null,
-	message?: string | null,
+	name?: string | null,
 };
 
 export type SubagentSummary_Serialize = {
@@ -2725,12 +3908,28 @@ export type SubagentSummary_Serialize = {
 	state: SubagentState,
 	startedAt: number,
 	endedAt: number | null,
-	message: string | null,
+	name: string | null,
 };
+
+export type Surface = { kind: "headless" } | { kind: "pane"; window: string; tabId: number; leafId: number; ptyId: number };
 
 export type Tab = Tab_Serialize | Tab_Deserialize;
 
 export type TabEdge = "before" | "after";
+
+export type TabGroup = TabGroup_Serialize | TabGroup_Deserialize;
+
+export type TabGroup_Deserialize = {
+	tabs: number[],
+	activeTabId: number,
+	layout?: WorkspaceLayout | null,
+};
+
+export type TabGroup_Serialize = {
+	tabs: number[],
+	activeTabId: number,
+	layout?: WorkspaceLayout,
+};
 
 export type TabKind = TabKind_Serialize | TabKind_Deserialize;
 
@@ -3024,6 +4223,110 @@ export type Theme_Serialize = {
 	editorTheme?: ThemeEditorVariants_Serialize,
 };
 
+export type TurnResult = {
+	turn: number,
+	status: TurnStatus,
+	preview: string,
+	truncated: boolean,
+	at: number,
+};
+
+export type TurnStatus = "completed" | "interrupted" | "failed";
+
+export type TurnView = TurnView_Serialize | TurnView_Deserialize;
+
+export type TurnView_Deserialize = {
+	id: number,
+	agent: string,
+	name?: string | null,
+	startedAt: number,
+	endedAt?: number | null,
+	running: boolean,
+	/**  Its end was not kept, so its changes run on until now. */
+	openEnded: boolean,
+	files: number,
+	/**  Other agents with a turn in this folder at the same time. */
+	others: string[],
+};
+
+export type TurnView_Serialize = {
+	id: number,
+	agent: string,
+	name: string | null,
+	startedAt: number,
+	endedAt: number | null,
+	running: boolean,
+	/**  Its end was not kept, so its changes run on until now. */
+	openEnded: boolean,
+	files: number,
+	/**  Other agents with a turn in this folder at the same time. */
+	others: string[],
+};
+
+export type TurnsTopic = TurnsTopic_Serialize | TurnsTopic_Deserialize;
+
+export type TurnsTopic_Deserialize = {
+	folders: { [key in string]: FolderTurns_Deserialize },
+};
+
+export type TurnsTopic_Serialize = {
+	folders: { [key in string]: FolderTurns_Serialize },
+};
+
+export type UndoOutcome = UndoOutcome_Serialize | UndoOutcome_Deserialize;
+
+export type UndoOutcome_Deserialize = {
+	done: boolean,
+	refusal?: UndoRefusal | null,
+	paths: string[],
+	skipped: Skipped[],
+	/**  Undoes this undo. */
+	undo?: number | null,
+	/**  A staged version of the file was left alone. */
+	stagedKept: boolean,
+};
+
+export type UndoOutcome_Serialize = {
+	done: boolean,
+	refusal: UndoRefusal | null,
+	paths: string[],
+	skipped: Skipped[],
+	/**  Undoes this undo. */
+	undo: number | null,
+	/**  A staged version of the file was left alone. */
+	stagedKept: boolean,
+};
+
+export type UndoRefusal =
+/**  The files are no longer what the person was shown. */
+{ kind: "changed"; paths: string[] } |
+/**  Staged content that exists nowhere else would be lost. */
+{ kind: "staged"; paths: string[] } | { kind: "conflict"; paths: string[] } | { kind: "agentsWorking"; names: string[] } |
+/**  The mark is no longer kept. */
+{ kind: "gone" } | { kind: "wholeFileOnly" } | { kind: "unsupported" } | { kind: "gaveUp"; reason: GaveUp };
+
+export type UndoRequest = UndoRequest_Serialize | UndoRequest_Deserialize;
+
+export type UndoRequest_Deserialize = {
+	/**  The two sides the page showed, as it returned them. */
+	from: string,
+	to: string,
+	path: string,
+	oldPath?: string | null,
+	/**  One hunk by its id. Without it, the whole file. */
+	hunk?: string | null,
+};
+
+export type UndoRequest_Serialize = {
+	/**  The two sides the page showed, as it returned them. */
+	from: string,
+	to: string,
+	path: string,
+	oldPath: string | null,
+	/**  One hunk by its id. Without it, the whole file. */
+	hunk: string | null,
+};
+
 export type UpdaterSnapshot = UpdaterSnapshot_Serialize | UpdaterSnapshot_Deserialize;
 
 export type UpdaterSnapshot_Deserialize = {
@@ -3038,9 +4341,13 @@ export type UpdaterSnapshot_Serialize = {
 
 export type UpdaterStatus = UpdaterStatus_Serialize | UpdaterStatus_Deserialize;
 
-export type UpdaterStatus_Deserialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Deserialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength?: number | null } | { kind: "ready" } | { kind: "error"; message: string };
+export type UpdaterStatus_Deserialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Deserialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength?: number | null } |
+/**  Downloaded. It installs once nothing would be lost by a restart. */
+{ kind: "waiting"; losses: Loss_Deserialize[] } | { kind: "ready" } | { kind: "error"; message: string };
 
-export type UpdaterStatus_Serialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Serialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength: number | null } | { kind: "ready" } | { kind: "error"; message: string };
+export type UpdaterStatus_Serialize = { kind: "idle" } | { kind: "checking" } | { kind: "uptodate" } | { kind: "available"; update: NativeUpdateInfo_Serialize } | { kind: "manual-available"; info: ManualUpdateInfo } | { kind: "downloading"; downloaded: number | null; contentLength: number | null } |
+/**  Downloaded. It installs once nothing would be lost by a restart. */
+{ kind: "waiting"; losses: Loss_Serialize[] } | { kind: "ready" } | { kind: "error"; message: string };
 
 export type UpstreamInfo = UpstreamInfo_Serialize | UpstreamInfo_Deserialize;
 
@@ -3076,17 +4383,61 @@ export type UpstreamInfo_Serialize = {
 	suggestedRemote: string | null,
 };
 
+export type Usage = Usage_Serialize | Usage_Deserialize;
+
+export type Usage_Deserialize = {
+	contextTokens?: number | null,
+	contextWindow?: number | null,
+	totalTokens?: number | null,
+};
+
+export type Usage_Serialize = {
+	contextTokens: number | null,
+	contextWindow: number | null,
+	totalTokens: number | null,
+};
+
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
+
+export type VoiceEnd = "stopped" |
+/**  The person typed into this terminal. */
+"typed" |
+/**  Claude opened a permission or a question. */
+"asked" |
+/**  The terminal or Claude is gone. */
+"closed" |
+/**  The presses arrive as text, so Claude does not listen. */
+"unheard" | "limit" | "slept";
+
+export type VoiceStart = { kind: "listening" } |
+/**  No Claude here. Terax listens itself. */
+{ kind: "notClaude" } | { kind: "note"; text: string };
 
 export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "attention" | "error";
 
+export type Welcome = "new" | "updated" | "agents" | "seen";
+
+export type Workspace = { kind: "project" } | { kind: "cwd"; path: string } | { kind: "newTask"; name: string } | { kind: "task"; id: string };
+
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openWorkspace"; spaceId: string; cwd?: string | null } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "openInCard"; tabId: number; tab: OpenTab_Deserialize } | { kind: "splitCard"; tabId: number; direction: SplitDir; cwd?: string | null } | { kind: "resizeCards"; tabId: number; splitId: number; ratios: number[] } | { kind: "cycleCard"; tabId: number; forward: boolean } | { kind: "swapCard"; tabId: number; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "moveToCard"; tabId: number; targetTabId: number;
+/**  The tabs of the target card the person saw. A changed card refuses the move. */
+targetTabs: number[];
+/**  Split the target card at this edge instead of joining its tabs. */
+edge?: PaneDirection | null } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openWorkspace"; spaceId: string; cwd: string | null } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "openInCard"; tabId: number; tab: OpenTab_Serialize } | { kind: "splitCard"; tabId: number; direction: SplitDir; cwd: string | null } | { kind: "resizeCards"; tabId: number; splitId: number; ratios: number[] } | { kind: "cycleCard"; tabId: number; forward: boolean } | { kind: "swapCard"; tabId: number; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "moveToCard"; tabId: number; targetTabId: number;
+/**  The tabs of the target card the person saw. A changed card refuses the move. */
+targetTabs: number[];
+/**  Split the target card at this edge instead of joining its tabs. */
+edge: PaneDirection | null } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "setAiDiffStatus"; approvalId: string; status: AiDiffStatus } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
+
+export type WorkspaceLayout = {
+	kind: "card",
+} & Card | { kind: "split"; id: number; dir: SplitDir; children: WorkspaceLayout[]; ratios: number[] };
 
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 

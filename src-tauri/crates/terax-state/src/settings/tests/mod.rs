@@ -21,7 +21,7 @@ fn defaults_match_current_webview_preferences() {
     let mut actual = object(to_value(&defaults).unwrap());
     assert_eq!(actual.remove("schemaVersion"), Some(json!(SCHEMA_VERSION)));
     assert_eq!(actual, expected);
-    assert_eq!(Settings::KEYS.len(), 66);
+    assert_eq!(Settings::KEYS.len(), 70);
     assert_eq!(actual.len(), Settings::KEYS.len());
     assert_eq!(Settings::from_store(Map::new()), defaults);
 }
@@ -81,6 +81,9 @@ fn current_store_round_trips_flat_with_unknown_keys() {
     assert_eq!(settings.shortcuts.len(), 1);
     assert!(settings.window_vibrancy);
     assert!(!settings.show_hidden);
+    assert!(!settings.show_external_sessions);
+    assert!(!settings.claude_usage_limits);
+    assert_eq!(settings.welcome, Welcome::Seen);
     raw.insert("schemaVersion".into(), json!(SCHEMA_VERSION));
     assert_eq!(to_value(&settings).unwrap(), Value::Object(raw));
 }
@@ -404,5 +407,20 @@ fn chat_model_selection_follows_custom_endpoint_lifetime() {
     assert_eq!(
         restored.default_model_id,
         Settings::default().default_model_id
+    );
+}
+
+#[test]
+fn the_deepseek_model_keeps_its_place_under_its_new_name() {
+    let settings = Settings::from_store(object(json!({
+        "defaultModelId": "deepseek-v4-flash",
+        "favoriteModelIds": ["deepseek-v4-flash"],
+        "recentModelIds": ["deepseek-v4-flash", "gpt-5.4-mini"]
+    })));
+    assert_eq!(settings.default_model_id, "deepseek-flash");
+    assert_eq!(settings.favorite_model_ids, ["deepseek-flash"]);
+    assert_eq!(
+        settings.recent_model_ids,
+        ["deepseek-flash", "gpt-5.4-mini"]
     );
 }

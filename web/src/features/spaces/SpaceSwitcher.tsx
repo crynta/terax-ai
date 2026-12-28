@@ -56,7 +56,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           aria-controls={props.open ? id : undefined}
           title={props.shortcut ? `Spaces · ${props.shortcut}` : "Spaces"}
           data-state={props.open ? "open" : "closed"}
-          class="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground/90 outline-none transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          class="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
           onClick={() => props.onOpenChange(!props.open)}
         >
           <span class="max-w-36 truncate text-xs font-medium">

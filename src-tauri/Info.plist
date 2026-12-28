@@ -5,6 +5,8 @@
 	<key>NSCameraUsageDescription</key>
 	<string>A program running within Terax would like to use the camera.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>A program running within Terax would like to use your microphone.</string>
+	<string>Terax writes what you say, and programs running within it may ask to listen.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Terax writes what you say. This Mac does it, nothing is sent.</string>
 </dict>
 </plist>

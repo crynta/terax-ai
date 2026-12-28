@@ -15,6 +15,10 @@ import {
 } from "@/features/terminal/ghostty/gpu/shaders";
 import { TERMINAL_RIGHT_GUTTER_CSS_PX } from "@/features/terminal/ghostty/gpu/TerminalFit";
 import { WebGpuTerminalSurface } from "@/features/terminal/ghostty/gpu/WebGpuTerminalSurface";
+import {
+  WebGpuWindowCanvas,
+  type WindowCanvasPane,
+} from "@/features/terminal/ghostty/gpu/WebGpuWindowCanvas";
 import { deriveFontMetrics } from "@/features/terminal/ghostty/gpu/terminalVisuals";
 import { resetTerminalResizeGestureForTest } from "@/core/terminalResizeGesture";
 
@@ -546,6 +550,63 @@ describe("pixel-exact geometry", () => {
     expect(h.onResize).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { scale: 1.5, width: 960 + TERMINAL_RIGHT_GUTTER_CSS_PX, height: 640 },
+    { scale: 2, width: (960 + TERMINAL_RIGHT_GUTTER_CSS_PX) / 2, height: 320 },
+    { scale: 1, width: 640 + TERMINAL_RIGHT_GUTTER_CSS_PX, height: 480 },
+  ])(
+    "fits the glyphs and grid after a missed resize to $width x $height at $scale",
+    async ({ scale, width, height }) => {
+      const h = await harness({ windowCanvas: true });
+      const canvas = h.canvas;
+      if (!canvas) throw new Error("Missing window canvas");
+      try {
+        canvas.beginFrame();
+        h.render();
+        h.acquireGlyphAtlas.mockClear();
+        h.writeBuffer.mockClear();
+
+        // No resize or display event. At 2x even the device rectangle stays identical.
+        h.host.getBoundingClientRect = () => ({
+          left: 0,
+          top: 0,
+          width,
+          height,
+        });
+        h.setScale(scale);
+        canvas.verifyGeometry(0);
+        expect(canvas.beginFrame().moved).toEqual([h.surface]);
+        expect(h.render()).toBe(true);
+        const metrics = h.surface.diagnostics();
+        expect(metrics.scale).toBe(scale);
+        expect(metrics.deviceCellWidth).toBe(8 * scale);
+        if (scale === 1) {
+          expect(metrics.cols).toBe(80);
+          expect(h.acquireGlyphAtlas).not.toHaveBeenCalled();
+        } else {
+          expect(h.acquireGlyphAtlas).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ scale }),
+            h.surface,
+          );
+        }
+        const uniform = h.writeBuffer.mock.calls.find(
+          ([buffer]) => buffer === h.lastUniformBuffer(),
+        );
+        if (!uniform) throw new Error("uniform was not uploaded");
+        const floats = uniform[2] as Float32Array;
+        const words = new Uint32Array(floats.buffer);
+        expect(words[SCREEN_OFFSET.cellSize / 4]).toBe(8 * scale);
+        expect(floats[SCREEN_OFFSET.viewportSize / 4 + 1]).toBe(height * scale);
+
+        canvas.verifyGeometry(1000);
+        expect(canvas.beginFrame().moved).toEqual([]);
+        expect(h.surface.diagnostics().fit.pending).toBe(false);
+      } finally {
+        canvas.dispose();
+      }
+    },
+  );
+
   it("re-measures the font and rebuilds resources when the display ratio changes", async () => {
     const h = await harness({ scale: 1 });
     h.render();
@@ -573,6 +634,34 @@ describe("resizing the host", () => {
     width: width + TERMINAL_RIGHT_GUTTER_CSS_PX,
     height,
     ...ORIGIN,
+  });
+
+  it("defers a recovered host size until the drag ends", async () => {
+    const h = await harness({ windowCanvas: true });
+    const canvas = h.canvas;
+    if (!canvas) throw new Error("Missing window canvas");
+    const token = {};
+    try {
+      canvas.beginFrame();
+      h.render();
+      h.onResize.mockClear();
+      beginTerminalResizeInteraction(token);
+      h.host.getBoundingClientRect = () => hostSize(640);
+      canvas.verifyGeometry(0);
+      canvas.beginFrame();
+      h.render();
+      expect(h.onResize).not.toHaveBeenCalled();
+      expect(h.surface.diagnostics().cols).toBe(120);
+
+      endTerminalResizeInteraction(token);
+      canvas.beginFrame();
+      h.render();
+      expect(h.onResize).toHaveBeenCalledOnce();
+      expect(h.surface.diagnostics().cols).toBe(80);
+    } finally {
+      endTerminalResizeInteraction(token);
+      canvas.dispose();
+    }
   });
 
   it("leaves the model and the PTY alone during a gesture and applies the final size once at its end", async () => {
@@ -870,6 +959,28 @@ describe("WebGPU surface resource lifecycle", () => {
     for (let index = 0; index < 1000; index++) h.damage();
     expect(h.domWork).not.toHaveBeenCalled();
     expect(h.schedule).not.toHaveBeenCalled();
+  });
+
+  it("ignores a rounded thumb position while more output arrives", async () => {
+    const h = await harness();
+    h.position.history = 500;
+    h.position.offset = 0;
+    h.render();
+    const scrollbar = h.elements.find(
+      (element) => element.getAttribute("role") === "scrollbar",
+    );
+    if (!scrollbar) throw new Error("Missing terminal scrollbar");
+    const line = h.surface.cellSize().height;
+    expect(scrollbar.scrollTop).toBe(500 * line);
+    // Fractional scaling can round a programmatic write by part of a CSS pixel.
+    h.position.history += 1;
+    scrollbar.scrollTop -= 0.25;
+    scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).not.toHaveBeenCalled();
+
+    scrollbar.scrollTop = 499 * line + 0.25;
+    scrollbar.dispatchEvent(new Event("scroll"));
+    expect(h.model.scrollTo).toHaveBeenCalledExactlyOnceWith(2);
   });
 
   it("does not take the browser clamping its own scroll write for the user scrolling up", async () => {
@@ -1263,7 +1374,9 @@ type FakeFrameState = {
   setCell(index: number, glyph: number): void;
 };
 
-async function harness(options: { scale?: number } = {}) {
+async function harness(
+  options: { scale?: number; windowCanvas?: boolean } = {},
+) {
   let scale = options.scale ?? 1;
   bridge.visible = true;
   const destroy = vi.fn();
@@ -1310,6 +1423,7 @@ async function harness(options: { scale?: number } = {}) {
       getAttribute: (name: string) => attributes.get(name),
       append: vi.fn(),
       appendChild: vi.fn(),
+      insertBefore: vi.fn(),
       remove: vi.fn(),
       contains: () => false,
       getContext: () => null,
@@ -1349,7 +1463,12 @@ async function harness(options: { scale?: number } = {}) {
       if (tag === "canvas") {
         Object.assign(made, {
           tagName: "CANVAS",
-          getContext: (kind: string) => (kind === "2d" ? measuring : null),
+          getContext: (kind: string) => {
+            if (kind === "2d") return measuring;
+            if (kind === "webgpu")
+              return { configure: vi.fn(), unconfigure: vi.fn() };
+            return null;
+          },
         });
       }
       return made;
@@ -1445,11 +1564,24 @@ async function harness(options: { scale?: number } = {}) {
   };
   const setBounds = vi.fn();
   const invalidate = vi.fn();
-  const register = vi.fn((_surface: unknown, _host: unknown) => ({
-    setBounds,
-    rect: () => paneRect.value,
-    invalidate,
-  }));
+  const canvas = options.windowCanvas
+    ? new WebGpuWindowCanvas(
+        {
+          device: resources.device as unknown as GPUDevice,
+          format: resources.format,
+          generation: 1,
+        },
+        { requestFrame: schedule },
+      )
+    : null;
+  const register = vi.fn(
+    (pane: WindowCanvasPane, host: HTMLElement) =>
+      canvas?.addPane(pane, host) ?? {
+        setBounds,
+        rect: () => paneRect.value,
+        invalidate,
+      },
+  );
   const unregister = vi.fn();
   bridge.runtime = {
     register,
@@ -1564,11 +1696,13 @@ async function harness(options: { scale?: number } = {}) {
   );
   let maskRevision = 0;
   const hostElement = element();
+  canvas?.mount(hostElement as unknown as HTMLElement);
   surface.attach(hostElement as unknown as HTMLElement);
   const lastBuffer = (label: string) =>
     [...buffers].reverse().find((buffer) => buffer.label?.includes(label));
   return {
     surface,
+    canvas,
     cursor,
     writeBuffer,
     createBuffer,

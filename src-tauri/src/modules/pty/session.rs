@@ -1,4 +1,6 @@
-use std::io::{Read, Write};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use std::io::Read;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,6 +22,7 @@ use super::presentation::PresentationClass;
 use super::queue::{OutputQueue, QueueDiagnostics};
 use super::shell_init;
 use super::terminal_colors::{ColorState, TerminalColors};
+use super::voice_key::VoiceEnd;
 use crate::modules::agent_state;
 use crate::modules::workspace::WorkspaceEnv;
 
@@ -104,6 +107,14 @@ pub(super) struct OutputDiagnostics {
 
 pub struct Session {
     #[cfg(unix)]
+    pub(super) tab: std::sync::OnceLock<u32>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) cwd: std::sync::OnceLock<super::cwd::Pane>,
+    /// A key Terax holds down here for Claude's voice.
+    pub(super) held: Mutex<Option<Arc<super::voice_key::Held>>>,
+    #[cfg(unix)]
+    gate: Mutex<PromptGate>,
+    #[cfg(unix)]
     reader_control: Arc<super::unix_reader::ReaderControl>,
     // Drop the Windows job before pipe handles. The waiter retains the master
     // and closes ConPTY while the reader drains the final output through EOF.
@@ -116,7 +127,7 @@ pub struct Session {
     pub pane_id: Option<u32>,
     /// Agent state shared with the control server's structured hooks.
     pub link: Arc<AgentLink>,
-    close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
+    close_agent: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Label of the webview that opened this PTY and receives its output.
     pub owner: Arc<str>,
     pub killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
@@ -136,7 +147,7 @@ pub struct Session {
 #[cfg(feature = "native-vt")]
 struct NativePane {
     id: u32,
-    model: Mutex<Option<NativeModel>>,
+    model: parking_lot::FairMutex<Option<NativeModel>>,
     output: Arc<OutputQueue>,
     killer: Arc<Mutex<Box<dyn ChildKiller + Send + Sync>>>,
     #[cfg(unix)]
@@ -152,7 +163,7 @@ impl NativePane {
     ) -> Result<T, String> {
         // Catch while holding the guard so an unwind cannot poison it. Removing
         // the model under that same guard prevents any subsequent Ghostty call.
-        let mut slot = self.model.lock().unwrap();
+        let mut slot = self.model.lock();
         let model = slot.as_mut().ok_or("Native terminal failed")?;
         let result = catch_native(|| run(model));
         let error = if model.terminal.callback_panicked() {
@@ -215,12 +226,13 @@ impl Session {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(any(target_os = "macos", target_os = "linux", all(test, unix)))]
     pub(super) fn queue_closed(&self) -> bool {
         self.output.is_closed()
     }
 
     pub(super) fn close_output(&self) {
+        self.let_go(VoiceEnd::Closed);
         self.output.close();
         #[cfg(unix)]
         self.reader_control.cancel();
@@ -228,7 +240,17 @@ impl Session {
 
     pub(super) fn close_agent(&self) {
         if let Some(close) = &self.close_agent {
-            close();
+            #[cfg(unix)]
+            let attach = self
+                .master
+                .lock()
+                .ok()
+                .and_then(|m| m.as_ref()?.process_group_leader())
+                .and_then(|pid| u32::try_from(pid).ok())
+                .is_some_and(crate::modules::attention::attach_process);
+            #[cfg(not(unix))]
+            let attach = false;
+            close(attach);
         }
     }
 
@@ -278,6 +300,60 @@ impl Session {
             })?;
         }
         master.resize(size).map_err(|e| e.to_string())
+    }
+
+    /// Ends a held key. After this returns, no press of it is queued any more.
+    pub(super) fn let_go(&self, end: VoiceEnd) {
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            held.end(end);
+        }
+    }
+
+    /// One press of a key that Terax holds. A program that does not read gets
+    /// no pile of them. False when the terminal is gone.
+    pub(super) fn press(&self, bytes: &[u8]) -> bool {
+        if self.input.capacity() < self.input.max_capacity() {
+            return true;
+        }
+        let sent = self.input.try_send(InputMessage {
+            payload: InputPayload::Bytes(bytes.into()),
+            cancel: None,
+            done: None,
+        });
+        !matches!(sent, Err(mpsc::error::TrySendError::Closed(_)))
+    }
+
+    pub(super) fn alive(&self) -> bool {
+        !self.output.is_closed() && !self.finished.load(Ordering::Acquire)
+    }
+
+    /// The program in front, where the system knows one.
+    pub(super) fn front(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            let master = self.master.lock().ok()?;
+            u32::try_from(master.as_ref()?.process_group_leader()?).ok()
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
+    /// What Claude shows. Nothing when the webview draws this terminal.
+    pub(super) fn claude_screen(&self) -> Option<super::voice_key::Screen> {
+        #[cfg(feature = "native-vt")]
+        {
+            let native = self.native.as_ref()?;
+            native.run("read", |model| model.claude_screen()).ok()
+        }
+        #[cfg(not(feature = "native-vt"))]
+        None
+    }
+
+    /// The prompt holds words now, so nothing else may write into it.
+    pub(super) fn prompt_used(&self) {
+        #[cfg(unix)]
+        self.gate.lock().unwrap().input(false);
     }
 
     /// Queues `bytes` for the writer thread and resolves with the result of
@@ -338,6 +414,14 @@ impl Session {
         payload: InputPayload,
         mut cancel: Option<watch::Receiver<bool>>,
     ) -> Result<(), String> {
+        if let Some(enter) = typed(&payload) {
+            // Before the queue takes it, so nothing of the held key follows.
+            self.let_go(VoiceEnd::Typed);
+            #[cfg(unix)]
+            self.gate.lock().unwrap().input(enter);
+            #[cfg(not(unix))]
+            let _ = enter;
+        }
         let reserve = self.input.reserve();
         let permit = if let Some(token) = &mut cancel {
             tokio::select! {
@@ -438,6 +522,26 @@ impl ChildKillGuard {
     }
 }
 
+impl Session {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn foreground_pid(&self) -> Option<i32> {
+        if self.output.is_closed() || self.finished.load(Ordering::Acquire) {
+            return None;
+        }
+        self.master.lock().ok()?.as_ref()?.process_group_leader()
+    }
+
+    pub(super) fn foreground_codex(&self) -> Option<u32> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let pid = self.foreground_pid()?.try_into().ok()?;
+            crate::modules::found::codex_executable(pid).then_some(pid)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        None
+    }
+}
+
 impl Drop for ChildKillGuard {
     fn drop(&mut self) {
         self.kill();
@@ -454,11 +558,12 @@ pub(super) struct Host {
     pub class: PresentationClass,
     /// Agent detector transitions.
     pub signal: Arc<dyn Fn(Transition) + Send + Sync>,
+    pub title: Box<dyn Fn(String) + Send>,
     /// Bell and OSC notifications from programs that are not known agents.
     pub notify: Arc<dyn Fn(TerminalNotificationEvent) + Send + Sync>,
     pub pane_id: Option<u32>,
     pub link: Arc<AgentLink>,
-    pub close_agent: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub close_agent: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Install the live session and agent projection before reading any output.
     pub commit_open: Option<CommitOpen>,
     /// Runs on the waiter thread once the exit frame was delivered.
@@ -472,9 +577,13 @@ pub(super) struct Host {
 fn model_signal(transition: &Transition) -> (SignalKind, Option<&str>) {
     match transition {
         Transition::Started { agent } => (SignalKind::Started, Some(agent)),
+        Transition::Idle => (SignalKind::Idle, None),
+        Transition::Approval => (SignalKind::Approval, None),
         Transition::Working => (SignalKind::Working, None),
         Transition::Attention => (SignalKind::Attention, None),
         Transition::Finished => (SignalKind::Finished, None),
+        Transition::CodexDone => (SignalKind::CodexDone, None),
+        Transition::Error => (SignalKind::Error, None),
         Transition::Exited => (SignalKind::Exited, None),
     }
 }
@@ -516,16 +625,43 @@ pub fn spawn(
     if native_vt {
         return Err(native_init_error("support is unavailable in this build"));
     }
+    let binding = if let Some((tab, leaf)) = tab_id.zip(pane_id) {
+        crate::modules::workspace_state::terminal_agent(&app, tab, leaf)?
+            .map(|agent| (agent, tab, leaf))
+    } else {
+        None
+    };
+    let resume = binding
+        .as_ref()
+        .map(|(agent, _, _)| crate::modules::orchestration::resume(&app, agent.clone()))
+        .transpose()?;
+    let detach = binding.clone();
     let emitter = app.clone();
     let registrar = app.clone();
-    let link = AgentLink::new();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let local = workspace == WorkspaceEnv::Local;
+    let link = AgentLink::with_discovery(
+        &app.state::<crate::modules::state_stream::StateStream>()
+            .found,
+    );
+    if let Some((key, _, _)) = &binding {
+        if let Some((_, key)) = key.strip_prefix("found:").and_then(|s| s.split_once(':')) {
+            link.display.lock().unwrap().key = Some(key.into());
+        }
+    }
     let signal_link = link.clone();
+    let titles = app.clone();
     let notifier = app.clone();
     let closer = app.clone();
     let closed = AtomicBool::new(false);
-    let close_agent = Arc::new(move || {
+    let close_agent = Arc::new(move |attach| {
         if !closed.swap(true, Ordering::AcqRel) {
-            agent_state::pty_closed(&closer, id);
+            #[cfg(unix)]
+            crate::modules::orchestration::door::close(&closer, id);
+            agent_state::pty_closed(&closer, id, attach);
+            if let Some((agent, _, _)) = &detach {
+                crate::modules::orchestration::surface(&closer, agent, id, None);
+            }
         }
     });
     spawn_with(
@@ -534,10 +670,27 @@ pub fn spawn(
             owner,
             hub,
             class,
+            title: Box::new(move |title| {
+                if title.is_empty() {
+                    if let Some((tab, leaf)) = tab_id.zip(pane_id) {
+                        crate::modules::workspace_state::forget_found_launch(&titles, tab, leaf);
+                    }
+                }
+                agent_state::title(&titles, id, title)
+            }),
             signal: Arc::new(move |transition| {
+                #[cfg(unix)]
+                if transition == Transition::Exited {
+                    crate::modules::orchestration::door::close(&emitter, id);
+                }
                 let (kind, agent) = model_signal(&transition);
                 agent_state::signal(&emitter, id, kind, agent, &signal_link);
-                let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
+                if !matches!(
+                    transition,
+                    Transition::Idle | Transition::CodexDone | Transition::Error
+                ) {
+                    let _ = emitter.emit(AGENT_EVENT, transition.into_signal(id));
+                }
             }),
             notify: Arc::new(move |notification| {
                 let _ = notifier.emit(NOTIFICATION_EVENT, notification);
@@ -549,7 +702,24 @@ pub fn spawn(
                 registrar
                     .state::<super::PtyState>()
                     .finish_open(id, session, || {
+                        #[cfg(unix)]
+                        if let Some(tab) = tab_id {
+                            let _ = session.tab.set(tab);
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            if let Some(leaf) = pane_id.filter(|_| local) {
+                                let _ =
+                                    session.cwd.set(super::cwd::Pane::new(&registrar, id, leaf));
+                            }
+                        }
                         agent_state::pty_opened(&registrar, id, &session.owner, pane_id, tab_id);
+                        if let Some((agent, tab, leaf)) = &binding {
+                            crate::modules::orchestration::surface(
+                                &registrar,
+                                agent,
+                                id,
+                                Some((*tab, *leaf)),
+                            );
+                        }
                     })
             })),
             reap: Box::new(move || {
@@ -569,7 +739,14 @@ pub fn spawn(
             pixel_width: 0,
             pixel_height: 0,
         },
-        move || shell_init::build_command(cwd, workspace, blocks, shell, control),
+        move || match resume {
+            Some((argv, dir)) => shell_init::agent_command(argv, dir, control, native_vt),
+            None => {
+                let mut cmd = shell_init::build_command(cwd, workspace, blocks, shell, control)?;
+                shell_init::direct_images(&mut cmd, native_vt);
+                Ok(cmd)
+            }
+        },
     )
 }
 
@@ -598,6 +775,7 @@ pub(super) fn spawn_with(
         hub,
         class,
         signal,
+        title,
         notify,
         pane_id,
         link,
@@ -613,6 +791,10 @@ pub(super) fn spawn_with(
 
     let mut cmd = build_command()?;
     let shell_program = super::shell_init::launched_shell(&mut cmd);
+    let mut agent_detect = AgentDetector::with_link(link.clone());
+    if let Some(cwd) = cmd.get_cwd().and_then(|cwd| cwd.to_str()) {
+        agent_detect.set_cwd(cwd);
+    }
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
 
@@ -648,7 +830,7 @@ pub(super) fn spawn_with(
         output.enable_native();
         Arc::new(NativePane {
             id,
-            model: Mutex::new(Some(native)),
+            model: parking_lot::FairMutex::new(Some(native)),
             output: output.clone(),
             killer: killer.clone(),
             #[cfg(unix)]
@@ -674,13 +856,20 @@ pub(super) fn spawn_with(
 
     let session = Arc::new(Session {
         #[cfg(unix)]
+        tab: Default::default(),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        cwd: Default::default(),
+        held: Mutex::default(),
+        #[cfg(unix)]
+        gate: Default::default(),
+        #[cfg(unix)]
         reader_control: reader_control.clone(),
         #[cfg(windows)]
         _job: job,
         shell_pid,
         shell_program,
         pane_id,
-        link: link.clone(),
+        link,
         close_agent: close_agent.clone(),
         owner,
         killer,
@@ -718,6 +907,9 @@ pub(super) fn spawn_with(
 
     let spawn_at = Instant::now();
     let output_r = output.clone();
+    let weak = Arc::downgrade(&session);
+    let codex = weak.clone();
+    agent_detect.foreground_codex = Box::new(move || codex.upgrade()?.foreground_codex());
     let (start_reader, reader_start) = std::sync::mpsc::channel();
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
@@ -727,14 +919,27 @@ pub(super) fn spawn_with(
                 output_r.finish_reading();
                 return;
             }
+            agent_detect.start_bound(&|t| signal(t));
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let follow = weak.upgrade().is_some_and(|s| s.cwd.get().is_some());
             let mut buf = [0u8; READ_BUF];
             // Reused for every filtered read: no per-chunk allocation.
             let mut filtered: Vec<u8> = Vec::with_capacity(READ_BUF);
             let mut da_filter = DaFilter::with_colors(color_state);
-            let mut agent_detect = AgentDetector::with_link(link);
             let mut first_byte = false;
             loop {
-                match reader.read(&mut buf) {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let result = match reader.read_until(&mut buf, agent_detect.cwd.deadline) {
+                    Ok(None) => {
+                        agent_detect.follow_cwd(&weak, false);
+                        continue;
+                    }
+                    Ok(Some(n)) => Ok(n),
+                    Err(error) => Err(error),
+                };
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let result = reader.read(&mut buf);
+                match result {
                     Ok(0) => break,
                     Ok(n) => {
                         if output_r.is_closed() {
@@ -752,15 +957,29 @@ pub(super) fn spawn_with(
                         }
                         let read = &buf[..n];
                         agent_detect.process(read, |event| match event {
+                            Signal::Title(text) => title(text),
                             Signal::Transition(t) => signal(t),
                             Signal::Notification(n) => notify(n.into_event(id)),
                         });
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if follow {
+                            agent_detect.follow_cwd(&weak, true);
+                        }
                         #[cfg(feature = "native-vt")]
                         if let Some(native) = &native {
-                            let _ = native.run("parse output", |model| {
-                                queue_reply(&input, model.feed(read, &output_r));
-                                Ok(())
-                            });
+                            // At most one APC completion per lock acquisition. The
+                            // fair lock admits queued keys before the next decode.
+                            let mut remaining = read;
+                            while !remaining.is_empty() {
+                                let Ok(consumed) = native.run("parse output", |model| {
+                                    let (n, replies) = model.feed_step(remaining, &output_r);
+                                    queue_reply(&input, replies);
+                                    Ok(n)
+                                }) else {
+                                    break;
+                                };
+                                remaining = &remaining[consumed..];
+                            }
                             continue;
                         }
                         let chunk: &[u8] = if da_filter.passes_through(read) {
@@ -839,7 +1058,7 @@ pub(super) fn spawn_with(
                 output_e.finish_reading();
             }
             if let Some(close) = close_agent {
-                close();
+                close(false);
             }
             // The hub sends the exit frame once the reader drained and every
             // data frame was acknowledged (or the drain deadline passed).
@@ -894,3 +1113,239 @@ mod cancellable_input_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/session.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn keystrokes_invalidate_a_submitted_prompt() {
+    let mut g = PromptGate::default();
+    assert!(!g.ready());
+    g.input(true);
+    g.submitted();
+    assert!(g.ready());
+    g.input(false);
+    assert!(!g.ready());
+    g.submitted();
+    assert!(!g.ready());
+    g.input(true);
+    g.input(false);
+    g.submitted();
+    assert!(!g.ready());
+}
+
+/// A key that is let go, or a modifier alone, as programs may ask to hear it.
+fn quiet_key(bytes: &[u8]) -> bool {
+    let Some(body) = bytes.strip_prefix(b"\x1b[") else {
+        return false;
+    };
+    let Some((end, fields)) = body.split_last() else {
+        return false;
+    };
+    if !matches!(end, b'u' | b'~' | b'A'..=b'S') || fields.contains(&0x1b) {
+        return false;
+    }
+    let key = fields.split(|b| *b == b';').next().unwrap_or_default();
+    let modifier = std::str::from_utf8(key)
+        .ok()
+        .and_then(|key| key.parse::<u32>().ok())
+        .is_some_and(|key| *end == b'u' && matches!(key, 57358..=57360 | 57441..=57454));
+    modifier || fields.ends_with(b":3")
+}
+
+fn mouse_report(bytes: &[u8]) -> bool {
+    let Some(body) = bytes.strip_prefix(b"\x1b[<") else {
+        return false;
+    };
+    let Some((b'M' | b'm', coords)) = body.split_last() else {
+        return false;
+    };
+    let mut fields = coords.split(|b| *b == b';');
+    (0..3).all(|_| {
+        fields
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.iter().all(u8::is_ascii_digit))
+    }) && fields.next().is_none()
+}
+
+#[cfg(all(test, unix, feature = "native-vt"))]
+#[test]
+fn scrolling_and_focus_preserve_submission_but_pastes_and_history_do_not() {
+    use super::native_input::NativeInput::*;
+    let mut g = PromptGate::default();
+    g.input(true);
+    g.observe(&InputPayload::Native(Mouse {
+        button: 64,
+        col: 1,
+        row: 1,
+        release: false,
+        modifiers: 0,
+        times: 1,
+    }));
+    g.submitted();
+    for e in [
+        Arrows { up: true, times: 3 },
+        Focus { focused: false },
+        Key {
+            key: 74,
+            action: 1,
+            mods: 0,
+            utf8: None,
+            unshifted_codepoint: None,
+            fallback: None,
+        },
+    ] {
+        g.observe(&InputPayload::Native(e));
+    }
+    for bytes in [
+        b"\x1b[I".as_slice(),
+        b"\x1b[O",
+        b"\x1b[<64;1;2M",
+        b"\x1b[<0;2;3m",
+        b"\x1b[6~",
+    ] {
+        g.observe(&InputPayload::Bytes(bytes.to_vec()));
+    }
+    assert!(g.ready());
+    for key in [51, 52, 56, 57, 59, 60, 61, 62] {
+        let press = |text| {
+            InputPayload::Native(Key {
+                key,
+                action: 1,
+                mods: 1,
+                utf8: text,
+                unshifted_codepoint: None,
+                fallback: None,
+            })
+        };
+        g.observe(&press(None));
+        assert!(g.ready());
+        g.observe(&press(Some("x".into())));
+        assert!(!g.ready());
+        g.input(true);
+        g.submitted();
+    }
+    for bytes in [b"\x1b[<64;1;2Mtyped".as_slice(), b"\x1b[A", b" "] {
+        g.observe(&InputPayload::Bytes(bytes.to_vec()));
+        assert!(!g.ready());
+        g.input(true);
+        g.submitted();
+    }
+    g.observe(&InputPayload::Native(Paste {
+        text: "draft".into(),
+    }));
+    assert!(!g.ready());
+}
+
+/// Whether the person typed this, and if so whether it was Enter. Focus, the
+/// mouse, scrolling and lone modifier keys are not typing.
+fn typed(payload: &InputPayload) -> Option<bool> {
+    match payload {
+        // Terminal replies bypass user input via queue_reply.
+        InputPayload::Bytes(bytes) => {
+            if !matches!(
+                bytes.as_slice(),
+                b"\x1b[I" | b"\x1b[O" | b"\x1b[5~" | b"\x1b[6~"
+            ) && !mouse_report(bytes)
+                && !quiet_key(bytes)
+            {
+                return Some(bytes == b"\r");
+            }
+        }
+        #[cfg(feature = "native-vt")]
+        InputPayload::Native(input) => {
+            use super::native_input::NativeInput::*;
+            match input {
+                // Arrows is wheel emulation. Actual history keys arrive as Key.
+                Focus { .. }
+                | Mouse { .. }
+                | Arrows { .. }
+                | Key { action: 0, .. }
+                | Key {
+                    key: 73 | 74 | 118 | 119,
+                    ..
+                } => {}
+                Key {
+                    key: 51 | 52 | 56 | 57 | 59..=62,
+                    utf8,
+                    fallback,
+                    ..
+                } if utf8.as_deref().unwrap_or_default().is_empty()
+                    && fallback.as_deref().unwrap_or_default().is_empty() => {}
+                Submit { .. }
+                | Key {
+                    key: 58 | 97,
+                    mods: 0,
+                    ..
+                } => return Some(true),
+                Key { fallback, utf8, .. } => {
+                    return Some(fallback.as_deref() == Some("\r") || utf8.as_deref() == Some("\r"))
+                }
+                Paste { .. } => return Some(false),
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct PromptGate {
+    enter: bool,
+    clean: bool,
+}
+#[cfg(unix)]
+impl PromptGate {
+    #[cfg(test)]
+    fn observe(&mut self, payload: &InputPayload) {
+        if let Some(enter) = typed(payload) {
+            self.input(enter);
+        }
+    }
+
+    fn input(&mut self, enter: bool) {
+        self.enter = enter;
+        self.clean = false;
+    }
+    fn submitted(&mut self) {
+        self.clean = std::mem::take(&mut self.enter);
+    }
+    fn ready(&self) -> bool {
+        self.clean
+    }
+}
+#[cfg(unix)]
+impl Session {
+    pub(super) fn prompt_clean(&self) -> bool {
+        self.gate.lock().unwrap().ready()
+    }
+    pub(super) fn submitted(&self) {
+        self.gate.lock().unwrap().submitted();
+    }
+    pub(super) fn paste(&self, pid: u32, text: &str) -> bool {
+        let mut gate = self.gate.lock().unwrap();
+        if !gate.ready()
+            || self.finished.load(Ordering::Acquire)
+            || self
+                .master
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|m| m.process_group_leader())
+                != Some(pid as i32)
+        {
+            return false;
+        }
+        if self
+            .input
+            .try_send(InputMessage {
+                payload: InputPayload::Bytes(format!("\x1b[200~{text}\x1b[201~\r").into_bytes()),
+                cancel: None,
+                done: None,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        gate.input(true);
+        true
+    }
+}

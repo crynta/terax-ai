@@ -1,0 +1,170 @@
+.usage-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.75rem;
+  height: 1.5rem;
+  padding-inline: 0.5rem;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    background-color 120ms,
+    color 120ms;
+
+  &:is(:hover, [aria-expanded="true"]) {
+    background: color-mix(in oklab, var(--foreground) 6%, transparent);
+    color: var(--foreground);
+  }
+
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+}
+
+/* A narrow window keeps the limit that ends the work first. */
+@media (max-width: 860px) {
+  .usage-part[data-more] {
+    display: none;
+  }
+}
+
+.usage-part {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+
+  & b {
+    font-weight: 500;
+    color: color-mix(in oklab, var(--foreground) 85%, transparent);
+  }
+
+  &[data-tight],
+  &[data-tight] b {
+    color: var(--color-amber-700);
+  }
+
+  .dark &[data-tight],
+  .dark &[data-tight] b {
+    color: var(--color-amber-400);
+  }
+}
+
+:is(.usage-chip, .usage-card) .agent-mark svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.usage-model {
+  color: color-mix(in oklab, var(--foreground) 85%, transparent);
+}
+
+.usage-ring {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: color-mix(in oklab, var(--foreground) 75%, transparent);
+  transform: rotate(-90deg);
+
+  [data-tight] > & {
+    color: inherit;
+  }
+
+  & circle {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.25;
+    stroke-linecap: round;
+  }
+
+  & circle:first-child {
+    opacity: 0.2;
+  }
+}
+
+.usage-card {
+  gap: 0;
+  width: 17rem;
+  padding: 0.25rem 0.875rem;
+  font-size: 0.75rem;
+
+  & section {
+    display: grid;
+    gap: 0.75rem;
+    padding-block: 0.875rem;
+  }
+
+  & section + section {
+    border-top: 1px solid var(--border);
+  }
+
+  & h3 {
+    display: flex;
+    align-items: center;
+    gap: 0.4375rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+
+    & > :last-child:not(.agent-mark) {
+      margin-left: auto;
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--muted-foreground);
+    }
+  }
+
+  & p {
+    color: var(--muted-foreground);
+  }
+}
+
+.usage-bar {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: baseline;
+  gap: 0.375rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+
+  & b {
+    font-weight: 500;
+  }
+
+  & > div {
+    grid-column: 1 / -1;
+    height: 0.25rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  }
+
+  & i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: color-mix(in oklab, var(--foreground) 70%, transparent);
+  }
+
+  & small {
+    font-size: 0.6875rem;
+    color: var(--muted-foreground);
+  }
+
+  &[data-tight] i {
+    background: var(--color-amber-500);
+  }
+
+  &[data-tight] b {
+    color: var(--color-amber-700);
+
+    .dark & {
+      color: var(--color-amber-400);
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  .usage-model {
+    display: none;
+  }
+}
