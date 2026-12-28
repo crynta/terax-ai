@@ -156,6 +156,67 @@ fn record(limits: &mut Limits, rate: RateLimits, at: i64) {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer {
+    rate_limits: Option<AnswerLimit>,
+    rate_limits_by_limit_id: Option<BTreeMap<String, Option<AnswerLimit>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerLimit {
+    limit_id: Option<String>,
+    primary: Option<AnswerWindow>,
+    secondary: Option<AnswerWindow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerWindow {
+    used_percent: Option<f64>,
+    window_duration_mins: Option<u64>,
+    resets_at: Option<i64>,
+}
+
+/// The same limits as Codex's service answers them, where only the names differ.
+pub(in crate::modules::found) fn answered(
+    result: &serde_json::Value,
+    now: i64,
+) -> Option<Vec<FoundLimits>> {
+    let answer = Answer::deserialize(result).ok()?;
+    let window = |window: AnswerWindow| Window {
+        used_percent: window.used_percent,
+        window_minutes: window.window_duration_mins,
+        resets_at: window.resets_at,
+    };
+    let mut limits = Limits::new();
+    let named = answer.rate_limits_by_limit_id.unwrap_or_default();
+    for limit in answer
+        .rate_limits
+        .into_iter()
+        .chain(named.into_values().flatten())
+    {
+        let rate = RateLimits {
+            limit_id: limit.limit_id,
+            primary: limit.primary.map(window),
+            secondary: limit.secondary.map(window),
+        };
+        record(&mut limits, rate, now);
+    }
+    let mut result: Vec<_> = limits
+        .into_iter()
+        .map(|(id, snapshot)| FoundLimits {
+            provider: "codex".into(),
+            id,
+            at: snapshot.at,
+            windows: snapshot.windows,
+        })
+        .collect();
+    result.sort_by_key(|limit| limit.id != MAIN_LIMIT);
+    Some(result)
+}
+
 /// The path comes from Codex's database or daemon. Only this session's own
 /// rollout inside the Codex home is ever opened.
 pub(super) fn owned(homes: &[PathBuf], id: &str, path: &Path) -> bool {

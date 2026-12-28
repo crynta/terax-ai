@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use portable_pty::CommandBuilder;
 
@@ -267,10 +269,33 @@ pub(super) fn agent_command(
     let program = crate::modules::lsp::env::resolve_binary(binary).ok_or("Agent CLI not found")?;
     let mut command = CommandBuilder::new(program);
     command.args(&argv[1..]);
-    apply_common(&mut command, None, false, control.as_ref());
+    apply_terminal_env(
+        &mut command,
+        &crate::modules::lsp::env::terminal_env(),
+        control.as_ref(),
+    );
     command.cwd(cwd);
     resume_images(&mut command, binary, native);
     Ok(command)
+}
+
+/// No shell runs before the program, so it gets what the shell would have set.
+fn apply_terminal_env(
+    cmd: &mut CommandBuilder,
+    env: &std::collections::HashMap<String, String>,
+    control: Option<&ShellControlEnv>,
+) {
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    apply_common(cmd, None, false, control);
+    if let Some(path) = env.get("PATH") {
+        let ours = control.and_then(|control| control.cli_bin_dir.clone());
+        let folders = ours.into_iter().chain(std::env::split_paths(path));
+        if let Ok(path) = std::env::join_paths(folders) {
+            cmd.env("PATH", path);
+        }
+    }
 }
 
 // List resumes and foreground attaches bypass shell integration. Only a
@@ -363,13 +388,55 @@ fn apply_common(
     }
 }
 
+/// Replaces the file in one step, because a shell may be starting from it. The
+/// terminals of the last run all open at once and find the same old file after
+/// an update, so they take turns. Another Terax has its own temporary name.
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".__terax_tmp__{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, content)
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("write {}: {e}", path.display())
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn terminals_that_open_together_all_get_the_new_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".zshrc");
+    for round in 0..50 {
+        let content = format!("# {round}\n").repeat(400);
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    write_if_changed(&path, &content).unwrap();
+                    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+                });
+            }
+        });
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 mod unix {
-    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
 
     use portable_pty::CommandBuilder;
+
+    use super::write_if_changed;
 
     const ZSHENV: &str = include_str!("scripts/zshenv.zsh");
     const ZPROFILE: &str = include_str!("scripts/zprofile.zsh");
@@ -593,29 +660,21 @@ mod unix {
         Ok(rc)
     }
 
+    fn fish_config_base(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+        xdg.filter(|path| path.is_absolute())
+            .or_else(|| home.map(|home| home.join(".config")))
+    }
+
     fn prepare_fish_conf_d() -> Result<(), String> {
-        let home = dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())?;
-        let dir = home.join(".config").join("fish").join("conf.d");
+        let base = fish_config_base(
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            dirs::home_dir(),
+        )
+        .ok_or_else(|| "could not resolve fish config dir".to_string())?;
+        let dir = base.join("fish").join("conf.d");
         fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         write_if_changed(&dir.join("terax.fish"), FISH_INIT)?;
         Ok(())
-    }
-
-    fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing == content {
-                return Ok(());
-            }
-        }
-        // Atomic replace: a parallel shell startup must never source a half-written file.
-        let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
-        let tmp = PathBuf::from(tmp);
-        fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("rename {} -> {}: {e}", tmp.display(), path.display())
-        })
     }
 
     #[cfg(test)]
@@ -696,6 +755,26 @@ mod unix {
         }
 
         #[test]
+        fn fish_config_home_follows_xdg_config_home() {
+            let root = std::env::current_dir().expect("cwd");
+            let xdg = root.join("xdg");
+            let home = root.join("home");
+            assert_eq!(
+                fish_config_base(Some(xdg.clone()), Some(home.clone())),
+                Some(xdg)
+            );
+            assert_eq!(
+                fish_config_base(Some(PathBuf::from("relative")), Some(home.clone())),
+                Some(home.join(".config"))
+            );
+            assert_eq!(
+                fish_config_base(None, Some(home.clone())),
+                Some(home.join(".config"))
+            );
+            assert_eq!(fish_config_base(None, None), None);
+        }
+
+        #[test]
         fn builds_unix_fish_launch_with_post_config_rewrap() {
             let mut cmd = CommandBuilder::new("/usr/bin/fish");
             apply_shell_init(&mut cmd, &Shell::Fish, "/usr/bin/fish");
@@ -719,12 +798,13 @@ mod unix {
 
 #[cfg(windows)]
 mod windows {
-    use std::ffi::OsString;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use crate::modules::workspace::WorkspaceEnv;
     use portable_pty::CommandBuilder;
+
+    use super::write_if_changed;
 
     const PROFILE_PS1: &str = include_str!("scripts/profile.ps1");
 
@@ -1122,22 +1202,6 @@ mod windows {
         None
     }
 
-    fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing == content {
-                return Ok(());
-            }
-        }
-        let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
-        let tmp = PathBuf::from(tmp);
-        fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("rename {} -> {}: {e}", tmp.display(), path.display())
-        })
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1464,6 +1528,34 @@ mod tests {
                 .and_then(|path| std::env::split_paths(path).next()),
             Some(std::path::PathBuf::from("/app/bin"))
         );
+    }
+    #[test]
+    fn a_resumed_session_finds_the_programs_of_the_persons_shell() {
+        let control = ShellControlEnv {
+            address: "127.0.0.1:1234".into(),
+            token: "secret".into(),
+            pane_id: 42,
+            cli_path: None,
+            cli_bin_dir: Some("/app/bin".into()),
+        };
+        let path = std::env::join_paths(["/opt/homebrew/bin", "/usr/bin"]).unwrap();
+        let env = [
+            ("PATH".to_string(), path.into_string().unwrap()),
+            ("JAVA_HOME".to_string(), "/java".to_string()),
+        ]
+        .into();
+        for control in [Some(&control), None] {
+            let mut command = CommandBuilder::new("claude");
+            super::apply_terminal_env(&mut command, &env, control);
+            let folders: Vec<_> = std::env::split_paths(command.get_env("PATH").unwrap()).collect();
+            let mut expected = vec!["/opt/homebrew/bin".into(), "/usr/bin".into()];
+            if control.is_some() {
+                expected.insert(0, std::path::PathBuf::from("/app/bin"));
+            }
+            assert_eq!(folders, expected);
+            assert_eq!(command.get_env("JAVA_HOME"), Some(OsStr::new("/java")));
+            assert_eq!(command.get_env("TERAX_TERMINAL"), Some(OsStr::new("1")));
+        }
     }
     #[test]
     fn foreground_resume_preserves_pane_and_user_switch() {
