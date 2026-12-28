@@ -209,6 +209,17 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "echo first\necho second",
         "echo first\r",
         "rm -rf /",
+        "rm -rf /*",
+        "rm -rf /*/",
+        "rm -rf //",
+        "rm -rf /.",
+        "rm -rf /..",
+        "rm -rf /./*",
+        "rm -rf \"/.\"/*",
+        "rm -rf \"/\"/*",
+        "rm -rf '/..//./'*",
+        "rm -rf '/*'",
+        "rm -rf \"/\" extra",
         "rm -rf ${HOME}",
         "rm -rf ~/example",
         "rm -rf $HOME|tee file",
@@ -218,15 +229,33 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "diskutil eraseDisk placeholder",
     ] {
         assert!(security::check_shell_command(cmd).is_err(), "{cmd:?}");
+        if cmd.ends_with("/*") {
+            for suffix in [">output", ">>output", "<input"] {
+                let redirected = format!("{cmd}{suffix}");
+                assert!(security::check_shell_command(&redirected).is_err());
+            }
+        }
     }
     for cmd in [
         "printf hello",
+        "printf hello>output",
+        "echo \"rm -rf /* is dangerous\"",
+        "rm -rf \"/ tmp\"",
         "cargo test --locked",
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
+        "rm -rf /tmp/*",
+        "rm -rf /tmp/*/",
+        "rm -rf /./tmp/*",
+        "rm -rf ./build",
     ] {
         assert!(security::check_shell_command(cmd).is_ok(), "{cmd}");
     }
+    let non_ascii_space = "rm -rf /\u{00a0}foo";
+    assert_eq!(
+        security::check_shell_command(non_ascii_space).is_err(),
+        cfg!(windows)
+    );
 }
 
 #[tokio::test]
