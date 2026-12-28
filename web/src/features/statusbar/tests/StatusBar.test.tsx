@@ -149,6 +149,9 @@ it("offers no folders of a place that is gone, and none after Escape", async () 
   setCwd("/work/third");
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(
+    view.getByRole("button", { name: "third" }),
+  );
 });
 
 it("puts the chat away from the same place without changing its size", () => {

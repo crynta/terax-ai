@@ -285,7 +285,7 @@ function CurrentDirectory(props: {
       )}
     >
       {(close) => {
-        dismiss = () => close(false);
+        dismiss = close;
         return (
           <For
             each={names()}
