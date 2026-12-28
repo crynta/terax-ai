@@ -314,6 +314,18 @@ fn save_editor_file(
     expected: Option<&EditorFileVersion>,
 ) -> io::Result<(EditorSaveResult, bool)> {
     let version = content_version(content);
+    // The file behind a link is meant. Without this the link would be replaced.
+    let behind;
+    let target = if fs::symlink_metadata(target).is_ok_and(|meta| meta.is_symlink()) {
+        behind = match fs::canonicalize(target) {
+            Ok(path) => path,
+            Err(_) if expected.is_some() => return Ok((EditorSaveResult::Unavailable, false)),
+            Err(error) => return Err(error),
+        };
+        &behind
+    } else {
+        target
+    };
     let tmp = stage_write(target, content)?;
     let _commit = super::FILE_MUTATIONS
         .lock()
