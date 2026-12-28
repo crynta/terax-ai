@@ -110,6 +110,7 @@ async fn retained_pane_target_outlives_the_child_but_does_not_pin_the_session() 
         hub: state.hub.clone(),
         class: PresentationClass::Hidden,
         signal: Arc::new(|_| {}),
+        title: Box::new(|_| {}),
         notify: Arc::new(|_| {}),
         pane_id: Some(7),
         link: AgentLink::new(),
