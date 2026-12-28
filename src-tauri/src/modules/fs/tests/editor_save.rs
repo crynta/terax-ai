@@ -76,3 +76,38 @@ fn save_as_stays_in_the_workspace_and_never_replaces_existing_files() {
     assert!(write_new_file(&copy, &root, b"replacement").is_err());
     assert_eq!(fs::read(&copy).unwrap(), b"draft\r\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_through_a_link_changes_the_file_behind_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let kept = root.path().join("dotfiles");
+    std::fs::create_dir(&kept).unwrap();
+    let file = kept.join("zshrc");
+    std::fs::write(&file, "old").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = root.path().join(".zshrc");
+    std::os::unix::fs::symlink("dotfiles/zshrc", &link).unwrap();
+
+    let version = content_version(b"old");
+    let (result, created) = save_editor_file(&link, b"new", Some(&version)).unwrap();
+    assert!(matches!(result, EditorSaveResult::Saved { .. }));
+    assert!(!created);
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        std::path::Path::new("dotfiles/zshrc")
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+
+    std::fs::remove_file(&file).unwrap();
+    let (result, _) = save_editor_file(&link, b"newer", Some(&version)).unwrap();
+    assert!(matches!(result, EditorSaveResult::Unavailable));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    // "Save my version" still has to keep the text somewhere.
+    let (result, _) = save_editor_file(&link, b"newer", None).unwrap();
+    assert!(matches!(result, EditorSaveResult::Saved { .. }));
+    assert_eq!(std::fs::read(&link).unwrap(), b"newer");
+}

@@ -26,7 +26,7 @@ pub enum Profile {
     Stream,
     /// Native provider requests carry API credentials and conversation data.
     Provider,
-    /// Audio upload with direct connections and redirects disabled.
+    /// Audio upload with redirects disabled.
     Voice,
     /// Local-model reachability probe: short timeout, no redirects.
     Ping,
@@ -202,12 +202,21 @@ fn redirect_policy(profile: Profile, allow_private: bool) -> reqwest::redirect::
     })
 }
 
+/// Without addresses the host is one of the built-in providers, reached the way
+/// the system says. A proxy could not reach a model on this computer or network,
+/// and it must not see what is sent to an address someone entered.
+fn reached_directly(key: &ClientKey) -> bool {
+    let entered = matches!(key.profile, Profile::Provider | Profile::Voice) && !key.ips.is_empty();
+    entered || key.ips.iter().any(|ip| ip_kind(*ip) != IpKind::Public)
+}
+
 fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if key.profile == Profile::Provider {
-        builder = builder.no_proxy().read_timeout(PROVIDER_READ_TIMEOUT);
-    } else if key.profile == Profile::Voice {
+        builder = builder.read_timeout(PROVIDER_READ_TIMEOUT);
+    }
+    if reached_directly(key) {
         builder = builder.no_proxy();
     }
     // Pin the resolver to the addresses that passed classification. Without

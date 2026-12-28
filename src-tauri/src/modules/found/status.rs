@@ -82,6 +82,20 @@ impl Reports {
         self.measured(&report, at, now)
     }
 
+    /// What Claude answered just now, which needs no comparing.
+    pub(super) fn answered(&mut self, report: &StatusReport, now: i64) -> Vec<FoundLimits> {
+        for (minutes, limit) in WINDOWS
+            .into_iter()
+            .zip([report.five_hour, report.seven_day])
+        {
+            if limit.is_some() {
+                self.limits.remove(&minutes);
+            }
+        }
+        self.measured(report, now, now);
+        self.known(now, |at| at).into_iter().collect()
+    }
+
     fn measured(&mut self, report: &StatusReport, at: i64, now: i64) -> bool {
         let mut changed = false;
         for (minutes, limit) in WINDOWS
@@ -183,19 +197,24 @@ impl Reports {
                 pane.context = Some(FoundContext::new(tokens, window));
             }
         }
+        found
+            .limits
+            .extend(self.known(now, |at| at - at.rem_euclid(60_000)));
+    }
+
+    fn known(&self, now: i64, round: impl Fn(i64) -> i64) -> Option<FoundLimits> {
         let known: Vec<_> = self
             .limits
             .values()
             .filter_map(|(window, at)| Some((window.known(*at, now)?, *at)))
             .collect();
-        if let Some(at) = known.iter().map(|(_, at)| *at).max() {
-            found.limits.push(FoundLimits {
-                provider: "claude".into(),
-                id: "claude".into(),
-                at: at - at.rem_euclid(60_000),
-                windows: known.into_iter().map(|(window, _)| window).collect(),
-            });
-        }
+        let at = known.iter().map(|(_, at)| *at).max()?;
+        Some(FoundLimits {
+            provider: "claude".into(),
+            id: "claude".into(),
+            at: round(at),
+            windows: known.into_iter().map(|(window, _)| window).collect(),
+        })
     }
 
     pub(super) fn next_reset(&self, now: i64) -> Option<Duration> {
@@ -215,6 +234,26 @@ mod tests {
     const NOW: i64 = 1_800_000_000_000;
     const A: &str = "11111111-2222-4333-a444-555555555555";
     const B: &str = "aaaaaaaa-2222-4333-a444-555555555555";
+
+    #[test]
+    fn an_answer_replaces_what_an_idle_session_said() {
+        let limit = |used: f64| StatusReport {
+            five_hour: Some(StatusLimit {
+                used_percentage: used,
+                resets_at: Some(NOW / 1000 + 3600),
+            }),
+            ..StatusReport::default()
+        };
+        let mut reports = Reports::default();
+        reports.record(1, &limit(40.0), NOW - 9_000);
+        let answer = reports.answered(&limit(30.0), NOW);
+        assert_eq!(
+            (answer[0].at, answer[0].windows[0].used_percent),
+            (NOW, 30.0)
+        );
+        // The same figure still counts as fresh.
+        assert_eq!(reports.answered(&limit(30.0), NOW + 5)[0].at, NOW + 5);
+    }
 
     #[test]
     fn the_limits_survive_a_restart_until_they_reset() {

@@ -649,9 +649,9 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -761,9 +761,9 @@ dependencies = [
 
 [[package]]
 name = "crossbeam-epoch"
-version = "0.9.18"
+version = "0.9.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b82ac4a3c2ca9c3460964f020e1402edd5753411d7737aa39c3714ad1b5420e"
+checksum = "2d6914041f254d6e9176c01941b21115dcfb7089e55135a35411081bd106ef3f"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -5100,7 +5100,7 @@ dependencies = [
 
 [[package]]
 name = "terax"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -5178,7 +5178,7 @@ dependencies = [
 
 [[package]]
 name = "terax-ai"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5195,7 +5195,7 @@ dependencies = [
 
 [[package]]
 name = "terax-cli"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "dirs 7.0.0",
  "libc",
@@ -5207,7 +5207,7 @@ dependencies = [
 
 [[package]]
 name = "terax-control-protocol"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "libc",
  "serde",
@@ -5217,7 +5217,7 @@ dependencies = [
 
 [[package]]
 name = "terax-orchestrator"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "log",
  "serde",
@@ -5228,7 +5228,7 @@ dependencies = [
 
 [[package]]
 name = "terax-state"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "indexmap 2.14.0",
  "log",
@@ -6104,9 +6104,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-root-certs"
-version = "1.0.7"
+version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31141ce3fc3e300ae89b78c0dd67f9708061d1d2eda54b8209346fd6be9a92c"
+checksum = "58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb"
 dependencies = [
  "rustls-pki-types",
 ]

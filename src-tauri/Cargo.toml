@@ -1,6 +1,6 @@
 [package]
 name = "terax"
-version = "1.0.1"
+version = "1.0.2"
 description = "Terax — an open-source AI-native terminal emulator"
 authors = ["crynta"]
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-con
 resolver = "2"
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -134,6 +134,9 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSErro
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-avf-audio", "SFSpeechRecognitionMetadata", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 fsevent-sys = "4.1"
+# The proxy from System Settings: an app opened from the Dock has no proxy
+# variables in its environment.
+reqwest = { version = "0.13", default-features = false, features = ["system-proxy"] }
 window-vibrancy = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
