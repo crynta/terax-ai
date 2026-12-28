@@ -201,8 +201,20 @@ impl Discovery {
         }
     }
 
-    pub(super) fn answered(&self, report: &StatusReport) -> Vec<FoundLimits> {
-        let limits = self.reports().answered(report, millis(SystemTime::now()));
+    /// Turning the limits off forgets them under the same lock, so an answer
+    /// that comes later cannot bring them back.
+    pub(super) fn answered(
+        &self,
+        report: &StatusReport,
+        wanted: impl Fn() -> bool,
+    ) -> Vec<FoundLimits> {
+        let limits = {
+            let mut reports = self.reports();
+            if !wanted() {
+                return vec![];
+            }
+            reports.answered(report, millis(SystemTime::now()))
+        };
         self.wake();
         limits
     }

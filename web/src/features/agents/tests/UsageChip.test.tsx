@@ -106,6 +106,7 @@ it("follows the session in front and reads files only while there is one", async
   expect(line).not.toHaveBeenCalled();
   fireEvent.click(chip() as HTMLElement);
 
+  ask.mockRejectedValue(new Error("no answer"));
   setActive(4);
   flush();
   // Claude's limits are not known here, so nothing is said about them.
@@ -169,6 +170,7 @@ it.each([
   "offers Claude's limits only where they are missing by accident (%s, wanted %s)",
   async (state, wanted, offered) => {
     line.mockResolvedValue(state);
+    ask.mockRejectedValue(new Error("no answer"));
     const topics: Record<string, unknown> = {
       agents: { 4: terminal(4, "claude") },
       "agents:found": { panes: [{ ptyId: 4, model: "claude-opus-5-6" }] },
@@ -183,6 +185,7 @@ it.each([
     await new Promise((resolve) => setTimeout(resolve));
     flush();
     expect(!!screen.queryByRole("button", { name: "Turn on" })).toBe(offered);
+    expect(ask).toHaveBeenCalledTimes(wanted ? 1 : 0);
   },
 );
 
@@ -261,4 +264,51 @@ it("asks again on a click, once at a time, and says when that failed", async () 
       .getByRole("progressbar", { name: "5 hours" })
       .getAttribute("aria-valuenow"),
   ).toBe("40");
+});
+
+it("keeps the button after an empty answer, and shows no limits once they are off", async () => {
+  const [wanted, setWanted] = createSignal(true);
+  const topics: Record<string, unknown> = {
+    agents: { 4: terminal(4, "claude") },
+  };
+  vi.mocked(useTopic).mockImplementation(((name: string) => ({
+    get value() {
+      return name === "settings"
+        ? { claudeUsageLimits: wanted() }
+        : topics[name];
+    },
+  })) as never);
+  render(() => <UsageChip tabs={tabs} activeTabId={4} />);
+  const chip = screen.getByRole("button", { name: /usage/ });
+  fireEvent.click(chip);
+  const again = await screen.findByRole("button", {
+    name: "Refresh Claude limits",
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(again.getAttribute("aria-disabled")).toBeNull();
+  });
+  ask.mockResolvedValue([
+    {
+      provider: "claude",
+      id: "claude",
+      at: Date.now() - 6 * 36e5,
+      windows: [
+        { minutes: 300, usedPercent: 40, resetsAt: null },
+        { minutes: 10080, usedPercent: 21, resetsAt: null },
+      ],
+    },
+  ]);
+  fireEvent.click(again);
+  // The five hours are over, although nobody said when they would be.
+  await vi.waitFor(() => {
+    flush();
+    expect(chip.textContent).toBe("Claude5h–Week21%");
+  });
+  setWanted(false);
+  flush();
+  expect(chip.textContent).toBe("Claude");
+  expect(
+    screen.queryByRole("button", { name: "Refresh Claude limits" }),
+  ).toBeNull();
 });

@@ -26,11 +26,12 @@ pub async fn agent_usage_ask(
     let app = main_window(&webview)?.clone();
     crate::modules::fs::blocking(move || {
         let binary = || crate::modules::lsp::env::resolve_binary(&provider).ok_or(FAILED);
+        let wanted = || crate::modules::agent::status_line::chosen(&app);
         let limits = match provider.as_str() {
-            "claude" if !crate::modules::agent::status_line::chosen(&app) => return Ok(vec![]),
+            "claude" if !wanted() => return Ok(vec![]),
             "claude" => claude(&binary()?).map(|report| {
                 let discovery = &app.state::<StateStream>().found;
-                report.map_or_else(Vec::new, |report| discovery.answered(&report))
+                report.map_or_else(Vec::new, |report| discovery.answered(&report, wanted))
             }),
             "codex" => codex(&binary()?),
             _ => None,
@@ -149,12 +150,21 @@ fn ask<T: Send + 'static>(
     })();
     if answer.is_some() {
         let end = Instant::now() + GRACE;
-        while Instant::now() < end && matches!(group.child.try_wait(), Ok(None)) {
+        while Instant::now() < end && running(&group) {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
     let _ = group.finish();
     answer
+}
+
+/// Without collecting the exit on Unix, so that `finish` cannot meet a stranger
+/// who got the same process id.
+fn running(group: &ProcessGroup) -> bool {
+    #[cfg(unix)]
+    return matches!(group.has_exited(false), Ok(false));
+    #[cfg(windows)]
+    return matches!(group.child.try_wait(), Ok(None));
 }
 
 #[cfg(all(test, unix))]

@@ -40,15 +40,27 @@ export function askOldUsage(provider: string, known: readonly Limits[]) {
   if (Date.now() - last > FRESH) void askUsage(provider);
 }
 
+/** Without a time for its reset a window is over after its own length. */
+const aged = (limits: Limits, now: number): Limits => ({
+  ...limits,
+  windows: limits.windows.map((window) => {
+    const end = limits.at + window.minutes * 6e4;
+    return window.resetsAt == null && end <= now
+      ? { ...window, resetsAt: end }
+      : window;
+  }),
+});
+
 /** Two sources tell the same limits. The later one is right. */
 export function latest(
   found: readonly Limits[] | undefined,
   provider: string,
+  now: number,
 ): Limits[] {
   const all = new Map<string, Limits>();
   for (const limits of [
     ...(found ?? []),
-    ...(askedUsage(provider).limits ?? []),
+    ...(askedUsage(provider).limits ?? []).map((limits) => aged(limits, now)),
   ]) {
     if (limits.provider !== provider) continue;
     const other = all.get(limits.id);

@@ -162,19 +162,28 @@ function Meter(props: {
   };
   const model = () => modelName(pane()?.model ?? props.managed?.model);
   const effort = () => effortName(pane()?.effort ?? props.managed?.effort);
+  const settings = useTopic("settings") as {
+    value?: SettingsSnapshot_Serialize;
+  };
+  const wanted = (provider: string) =>
+    provider !== "claude" || settings.value?.claudeUsageLimits !== false;
   const of = (provider: string) =>
-    limitsOf(latest(found.value?.limits, provider), provider);
+    wanted(provider)
+      ? limitsOf(latest(found.value?.limits, provider, now()), provider)
+      : [];
   const mine = () => of(props.agent);
   const others = () => PROVIDERS.filter((agent) => agent !== props.agent);
   createEffect(
     () => props.agent,
     (agent) => {
-      const timer = setTimeout(() => askOldUsage(agent, of(agent)), SETTLED);
+      const timer = setTimeout(() => {
+        if (wanted(agent)) askOldUsage(agent, of(agent));
+      }, SETTLED);
       return () => clearTimeout(timer);
     },
   );
   const look = () => {
-    askOldUsage(props.agent, mine());
+    if (wanted(props.agent)) askOldUsage(props.agent, mine());
     for (const agent of others())
       if (of(agent).length) askOldUsage(agent, of(agent));
   };
@@ -279,21 +288,19 @@ function Meter(props: {
               </Show>
             </section>
           </Show>
-          <LimitsOf agent={props.agent} limits={mine()} now={now()} />
+          <Show when={wanted(props.agent)}>
+            <LimitsOf
+              agent={props.agent}
+              limits={mine()}
+              now={now()}
+              close={close}
+            />
+          </Show>
           <For each={others().filter((agent) => of(agent).length)}>
             {(agent) => (
               <LimitsOf agent={agent} limits={of(agent)} now={now()} />
             )}
           </For>
-          <Show
-            when={
-              props.agent === "claude" &&
-              !mine().length &&
-              !askedUsage("claude").asking
-            }
-          >
-            <LimitsOffer close={close} />
-          </Show>
         </>
       )}
     </Popover>
@@ -305,6 +312,7 @@ function LimitsOf(props: {
   agent: string;
   limits: readonly Limits[];
   now: number;
+  close?(): void;
 }) {
   const asked = () => askedUsage(props.agent);
   const said = (limits?: Limits) => {
@@ -318,7 +326,17 @@ function LimitsOf(props: {
       <Mark agent={props.agent} />
       {head.title}
       <span class="usage-asked">
-        <span role="status">{said(head.limits)}</span>
+        <Show
+          when={
+            !head.limits &&
+            asked().failed &&
+            props.agent === "claude" &&
+            props.close
+          }
+          fallback={<span role="status">{said(head.limits)}</span>}
+        >
+          {(close) => <LimitsOffer close={close()} />}
+        </Show>
         <Show when={head.main}>
           <Button
             type="button"
@@ -344,7 +362,7 @@ function LimitsOf(props: {
       each={props.limits}
       keyed={(limits) => limits.id}
       fallback={
-        <Show when={asked().asking || asked().failed}>
+        <Show when={asked().at}>
           <section>
             <Head title={`${shortAgent(props.agent)} limits`} main />
           </section>
@@ -383,13 +401,10 @@ function LimitsOf(props: {
 }
 
 /**
- * Claude tells its limits only to a status line. This leads to the review of
- * that one change, unless the person turned the limits off or has a line.
+ * A Claude that does not answer still tells its limits to a status line. This
+ * leads to the review of that one change, unless the person has a line.
  */
 function LimitsOffer(props: { close(): void }) {
-  const settings = useTopic("settings") as {
-    value?: SettingsSnapshot_Serialize;
-  };
   const [missing, setMissing] = createSignal(false);
   onSettled(() => {
     setup.settingsClaudeStatusLine(null).then(
@@ -398,24 +413,18 @@ function LimitsOffer(props: { close(): void }) {
     );
   });
   return (
-    <Show when={missing() && settings.value?.claudeUsageLimits !== false}>
-      <section>
-        <h3>
-          <Mark agent="claude" />
-          Claude limits
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            onClick={() => {
-              props.close();
-              void commands.openSettingsWindow("agents/limits").catch(() => {});
-            }}
-          >
-            Turn on
-          </Button>
-        </h3>
-      </section>
+    <Show when={missing()} fallback={<span role="status">Not refreshed</span>}>
+      <Button
+        type="button"
+        size="xs"
+        variant="secondary"
+        onClick={() => {
+          props.close();
+          void commands.openSettingsWindow("agents/limits").catch(() => {});
+        }}
+      >
+        Turn on
+      </Button>
     </Show>
   );
 }
