@@ -17,7 +17,7 @@ use terax_state::settings_store::SettingsStore;
 #[derive(Default)]
 struct LaunchInbox {
     pending: LaunchTarget,
-    forwarded: Vec<LaunchTarget>,
+    forwarded: std::collections::VecDeque<LaunchTarget>,
     owner: LaunchOwner,
 }
 
