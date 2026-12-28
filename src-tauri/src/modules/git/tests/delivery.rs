@@ -419,18 +419,21 @@ fn an_empty_first_fetch_destination_stops_publication_before_the_remote_changes(
         "remote.origin.fetch",
         "+refs/heads/*:refs/remotes/origin/*",
     ]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let config = repo.git(&["config", "--local", "--list"]);
     assert!(matches!(
         operations::push(&repo.registry, &repo.path(), true, &repo.ws),
-        Err(GitError::Unsupported(_))
+        Err(GitError::Unsupported(
+            "Cannot verify this remote's branch mapping. Push from the terminal."
+        ))
     ));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["config", "--local", "--list"]), config);
     assert_eq!(git_in(&remote, &["for-each-ref", "refs/heads/main"]), "");
 
     // Git can still send the commit, but it does not store origin/main.
     repo.git(&["push", "-q", "origin", "main"]);
-    assert_eq!(
-        git_in(&remote, &["rev-parse", "main"]),
-        repo.git(&["rev-parse", "HEAD"])
-    );
+    assert_eq!(git_in(&remote, &["rev-parse", "main"]), head);
     assert_eq!(repo.git(&["for-each-ref", "refs/remotes/origin/main"]), "");
 }
 
