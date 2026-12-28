@@ -55,6 +55,7 @@ export type GhosttyInputControllerOptions = {
   readonly model: GhosttyTerminalModelApi;
   readonly input: HTMLTextAreaElement;
   readonly pointerTarget: HTMLElement;
+  readonly imeFont?: () => string;
   readonly cellSize: () => { width: number; height: number };
   /** CSS pixels the drawn grid is moved up inside the pointer target; zero when absent. */
   readonly gridShiftY?: () => number;
@@ -93,6 +94,8 @@ export class GhosttyInputController {
   private readonly wheel = new WheelAccumulator();
   private readonly pasteQueue = new Set<QueuedPaste>();
   private composing = false;
+  /** Kept for an anchor that loads after the first keys. */
+  private composition = "";
   private optionKeys = 0;
   private lastData = "";
   private lastSource: InputSource | null = null;
@@ -140,9 +143,14 @@ export class GhosttyInputController {
       "IME anchor",
       () => import("./ImeAnchor"),
       ({ ImeAnchor }) => {
-        this.imeAnchor = new ImeAnchor(options.input.style, () =>
-          this.cursorCell(),
+        this.imeAnchor = new ImeAnchor(
+          options.input,
+          () => this.cursorCell(),
+          options.imeFont,
         );
+        if (!this.composing) return;
+        this.imeAnchor.begin();
+        this.imeAnchor.update(this.composition);
       },
     );
     this.loadCold(
@@ -249,6 +257,11 @@ export class GhosttyInputController {
       [input, "beforeinput", this.handleTextInput as EventListener],
       [input, "input", this.handleTextInput as EventListener],
       [input, "compositionstart", this.handleCompositionStart],
+      [
+        input,
+        "compositionupdate",
+        this.handleCompositionUpdate as EventListener,
+      ],
       [input, "compositionend", this.handleCompositionEnd as EventListener],
       [input, "paste", this.handlePaste as EventListener],
       [input, "focus", this.handleFocus],
@@ -609,7 +622,15 @@ export class GhosttyInputController {
   private readonly handleCompositionStart = (): void => {
     this.lastData = "";
     this.composing = true;
+    this.composition = "";
     this.imeAnchor?.begin();
+  };
+
+  private readonly handleCompositionUpdate = (
+    event: CompositionEvent,
+  ): void => {
+    this.composition = event.data;
+    this.imeAnchor?.update(event.data);
   };
 
   private readonly handleCompositionEnd = (event: CompositionEvent): void => {
@@ -663,6 +684,11 @@ export class GhosttyInputController {
       this.emitText("\x1b[O", "keydown", false, false);
     }
   };
+
+  /** The grid or its font changed under a composition. */
+  layoutChanged(): void {
+    this.imeAnchor?.refresh();
+  }
 
   private cursorCell(): {
     left: number;
