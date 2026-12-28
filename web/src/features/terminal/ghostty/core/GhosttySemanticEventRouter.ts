@@ -4,7 +4,7 @@ import { parseOsc7, parseOsc52Clipboard } from "../../lib/osc-handlers";
 export type GhosttySemanticEventCallbacks = {
   readonly onBell?: () => void;
   readonly onClipboard?: (text: string) => void;
-  readonly onCommandState?: (running: boolean) => void;
+  readonly onCommandState?: (running: boolean, command?: string) => void;
   /** A prompt ended; false when its shell cannot report that a command started. */
   readonly onPromptEnd?: (reportsCommandStart: boolean) => void;
   readonly onCwd?: (cwd: string) => void;
@@ -58,7 +58,7 @@ export class GhosttySemanticEventRouter {
         break;
       case "end-of-input":
         this.inCommand = true;
-        this.callbacks.onCommandState?.(true);
+        this.callbacks.onCommandState?.(true, event.command);
         break;
       case "end-of-command":
         this.inCommand = false;

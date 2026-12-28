@@ -12,7 +12,7 @@ export interface LanguageResult {
   id: string;
 }
 
-const cache = new Map<string, LanguageResult | null>();
+const cache = new Map<string, LanguageResult>();
 
 function basenameOf(filename: string): string {
   const lower = filename.toLowerCase();
@@ -32,7 +32,7 @@ function prefixOf(base: string): string | null {
 
 // Order: exact filename, real extension, then filename prefix scoped to
 // name-based languages (so `Dockerfile.web` resolves while Go never captures
-// `go.sum`). Always returns a key so misses are negative-cached too.
+// `go.sum`). Only defined languages can become cache keys.
 function match(base: string): {
   key: string;
   def: LanguageDefinition | undefined;
@@ -52,7 +52,7 @@ function match(base: string): {
     if (byPrefix) return { key: `name:${prefix}`, def: byPrefix };
   }
 
-  return { key: ext ? `ext:${ext}` : `name:${base}`, def: undefined };
+  return { key: "", def: undefined };
 }
 
 export function resolveDisplayName(filename: string | null): string {
@@ -71,12 +71,9 @@ export async function resolveLanguage(
   filename: string,
 ): Promise<LanguageResult | null> {
   const { key, def } = match(basenameOf(filename));
+  if (!def) return null;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  if (!def) {
-    cache.set(key, null);
-    return null;
-  }
   const result: LanguageResult = {
     ext: await def.loader(),
     name: def.name,

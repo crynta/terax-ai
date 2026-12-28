@@ -97,11 +97,7 @@ it("reports rejected window actions without leaking an unhandled promise", async
     await waitFor(() => {
       expect(
         report.mock.calls.map(([, options]) => options?.description),
-      ).toEqual([
-        "Error: Minimize denied",
-        "Error: Maximize denied",
-        "Error: Close denied",
-      ]);
+      ).toEqual(["Minimize denied", "Maximize denied", "Close denied"]);
     });
   } finally {
     report.mockRestore();

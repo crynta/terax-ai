@@ -6,7 +6,9 @@ const LazyTerminalLinks = vi.fn(function () {
   return instance;
 });
 
-vi.mock("../../../ghostty/core/LazyTerminalLinks", () => ({ LazyTerminalLinks }));
+vi.mock("../../../ghostty/core/LazyTerminalLinks", () => ({
+  LazyTerminalLinks,
+}));
 
 import type { LazyTerminalLinksOptions } from "../../../ghostty/core/terminalLinkReplay";
 import { deferTerminalLinks } from "../../../ghostty/core/terminalLinksLoader";
@@ -18,7 +20,12 @@ const options = {
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 384 }),
   }),
   keyTarget: new EventTarget(),
-  model: { revision: () => revision, viewportOriginLine: () => 0 },
+  isModifier: (event: PointerEvent) => event.metaKey,
+  model: {
+    modes: () => ({ mouseTracking: true }),
+    revision: () => revision,
+    viewportOriginLine: () => 0,
+  },
   geometry: () => ({ cellWidth: 8, cellHeight: 16, shiftY: 0 }),
 } as unknown as LazyTerminalLinksOptions;
 let revision = 1;

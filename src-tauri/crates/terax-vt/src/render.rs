@@ -1,3 +1,4 @@
+mod images;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::mem::{size_of, zeroed};
@@ -10,6 +11,8 @@ use terax_vt_sys::*;
 use crate::{Terminal, frame::RenderFrame};
 
 const MAX_GLYPHS: usize = 16 * 1024;
+const MAX_LINK_BYTES: usize = 64 * 1024;
+const MAX_LINKS: usize = 4 * 1024;
 const MAX_GLYPH_WORDS: usize = 256 * 1024;
 const MAX_CLUSTER: usize = 1024;
 const KITTY_PLACEHOLDER: u32 = 0x10eeee;
@@ -170,7 +173,17 @@ impl GlyphTable {
     }
 }
 
+fn links_need_compaction(
+    bytes: usize,
+    count: usize,
+    (retained_bytes, retained_count): (usize, usize),
+) -> bool {
+    bytes.saturating_sub(retained_bytes) > MAX_LINK_BYTES
+        || count.saturating_sub(retained_count) > MAX_LINKS
+}
+
 pub struct RenderBridge {
+    images: images::Images,
     native: NativeRender,
     cell_layout: &'static CellLayout,
     terminal_identity: Option<u64>,
@@ -182,6 +195,7 @@ pub struct RenderBridge {
     links: Vec<Arc<[u8]>>,
     link_map: HashMap<Arc<[u8]>, u32>,
     link_bytes: usize,
+    link_compacted: (usize, usize),
     link_scratch: Vec<u8>,
     records: Vec<[u32; 4]>,
     link_ids: Vec<u32>,
@@ -195,6 +209,7 @@ impl RenderBridge {
     /// Create a bridge for a single terminal. Its successive captures form one delta stream.
     pub fn new() -> Result<Self, RenderError> {
         Ok(Self {
+            images: images::Images::default(),
             native: NativeRender::new()?,
             cell_layout: CellLayout::linked()?,
             terminal_identity: None,
@@ -207,6 +222,7 @@ impl RenderBridge {
             links: Vec::new(),
             link_map: HashMap::new(),
             link_bytes: 0,
+            link_compacted: (0, 0),
             link_scratch: Vec::new(),
             records: Vec::new(),
             link_ids: Vec::new(),
@@ -225,6 +241,7 @@ impl RenderBridge {
         }
         match self.update(terminal.raw()) {
             Ok((cursor, glyph_start, link_start, links_reset, full_damage)) => Ok(RenderFrame {
+                images: self.images.capture(terminal, self.native.state)?,
                 rows: self.rows,
                 cols: self.cols,
                 epoch: self.epoch,
@@ -250,6 +267,7 @@ impl RenderBridge {
 
     /// After losing a frame, request a complete viewport and new tables on the next capture.
     pub fn request_full_refresh(&mut self) {
+        self.images.invalidate();
         self.valid = false;
         // A new bridge already starts with a full viewport and empty tables.
         if self.terminal_identity.is_some() {
@@ -273,7 +291,7 @@ impl RenderBridge {
         terminal: GhosttyTerminal,
     ) -> Result<(Cursor, usize, usize, bool, bool), RenderError> {
         let state = self.native.state;
-        let (mut rows, mut cols, mut dirty) = (0u16, 0u16, 0 as GhosttyRenderStateDirty);
+        let (mut rows, mut cols) = (0u16, 0u16);
         // All-zero values of the C structs are valid, including flags and color tags.
         let mut colors: GhosttyRenderStateColors = unsafe { zeroed() };
         colors.size = size_of::<GhosttyRenderStateColors>();
@@ -286,7 +304,6 @@ impl RenderBridge {
             for (key, value) in [
                 (GHOSTTY_RENDER_STATE_DATA_ROWS, out(&mut rows)),
                 (GHOSTTY_RENDER_STATE_DATA_COLS, out(&mut cols)),
-                (GHOSTTY_RENDER_STATE_DATA_DIRTY, out(&mut dirty)),
                 (GHOSTTY_RENDER_STATE_DATA_COLORS, out(&mut colors)),
                 (GHOSTTY_RENDER_STATE_DATA_CURSOR, out(&mut cursor)),
             ] {
@@ -296,6 +313,7 @@ impl RenderBridge {
 
         let mut full_damage = !self.valid || (rows, cols) != (self.rows, self.cols);
         if full_damage {
+            self.images.clear_rows();
             self.rows = rows;
             self.cols = cols;
             let count = usize::from(rows) * usize::from(cols);
@@ -309,24 +327,24 @@ impl RenderBridge {
         }
         let mut glyph_start = self.glyphs.entries.len();
         let mut links_reset = full_damage
-            || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL
-            || self.link_bytes > 64 * 1024
-            || self.links.len() > 4 * 1024;
+            || links_need_compaction(self.link_bytes, self.links.len(), self.link_compacted);
         let mut link_start = self.links.len();
         if links_reset {
             self.reset_links();
             link_start = 0;
         }
 
-        let rewrite_all = full_damage || (links_reset && dirty != GHOSTTY_RENDER_STATE_DIRTY_FULL);
-        if !self.write_rows(terminal, &colors, rewrite_all, full_damage, false)? {
+        if !self.write_rows(terminal, &colors, links_reset, false)? {
             self.reset_glyphs();
             self.reset_links();
             glyph_start = 0;
             link_start = 0;
             full_damage = true;
             links_reset = true;
-            self.write_rows(terminal, &colors, true, true, true)?;
+            self.write_rows(terminal, &colors, true, true)?;
+        }
+        if links_reset {
+            self.link_compacted = (self.link_bytes, self.links.len());
         }
         // The snapshot is complete, so the next capture can consume only the new damage.
         check(unsafe { ghostty_render_state_clean(state) })?;
@@ -366,7 +384,6 @@ impl RenderBridge {
         terminal: GhosttyTerminal,
         colors: &GhosttyRenderStateColors,
         rewrite_all: bool,
-        invalidate_all: bool,
         allow_overflow: bool,
     ) -> Result<bool, RenderError> {
         self.damaged_rows.clear();
@@ -413,6 +430,7 @@ impl RenderBridge {
                     return Err(RenderError(GHOSTTY_INVALID_VALUE));
                 }
                 let raw_cells = std::slice::from_raw_parts(raw_cells.ptr, raw_cells.len);
+                self.images.clear_row(y);
                 let row = y as usize;
                 let mut wrapped = false;
                 check(ghostty_row_get(
@@ -444,7 +462,7 @@ impl RenderBridge {
                     spaces: None,
                     selection,
                 };
-                let mut damaged = invalidate_all;
+                let mut damaged = rewrite_all;
 
                 let mut cells = cells;
                 check(ghostty_render_state_row_get(
@@ -478,6 +496,9 @@ impl RenderBridge {
                             style_cache.1
                         };
                         words = style.words;
+                        if info.codepoint == KITTY_PLACEHOLDER {
+                            self.images.placeholder(y, col as u16, words[1], words[3]);
+                        }
                         if info.wide == GHOSTTY_CELL_WIDE_SPACER_TAIL {
                             words = lead.unwrap_or(words);
                             words[0] &= DECORATIONS << ATTR_SHIFT;

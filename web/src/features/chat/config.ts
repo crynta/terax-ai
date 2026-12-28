@@ -472,11 +472,11 @@ export const MODELS = [
     provider: "google",
     label: "Gemma 4 26B",
     hint: "Balanced",
-    description: "A lighter Gemma model with fast responses mixed with raw intelligence.",
+    description:
+      "A lighter Gemma model with fast responses mixed with raw intelligence.",
     capabilities: { intelligence: 3, speed: 4, cost: 5 },
     tags: ["vision", "tools", "coding", "reasoning"],
   },
-  
 
   // ── xAI ───────────────────────────────────────────────────────────────────
   {
@@ -983,13 +983,13 @@ export const MODEL_PRICING: Record<string, ModelPricing> = {
   "gemini-3.1-pro-preview": { input: 2, output: 12, cacheRead: 0.2 },
   "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
-  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.20 },
-  "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.20 },
+  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2 },
+  "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.2 },
   "gemini-3-flash-preview": { input: 0.5, output: 3, cacheRead: 0.05 },
   "gemini-2.5-pro": { input: 0.75, output: 3.75, cacheRead: 0.075 },
   "gemini-2.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.03 },
-  "gemma-4-26b-a4b-it":{ input: 0, output: 0, cacheRead: 0 },
-  "gemma-4-31b-it":{ input: 0, output: 0, cacheRead: 0 },
+  "gemma-4-26b-a4b-it": { input: 0, output: 0, cacheRead: 0 },
+  "gemma-4-31b-it": { input: 0, output: 0, cacheRead: 0 },
   "grok-4.7": { input: 2, output: 6, cacheRead: 0.5 },
   "grok-4.5": { input: 2, output: 6, cacheRead: 0.3 },
   "grok-4.20-reasoning": { input: 1.25, output: 2.5, cacheRead: 0.2 },
@@ -1038,11 +1038,12 @@ export function getAutocompleteEligibleModels(): readonly ModelInfo[] {
   );
 }
 
-export type SttProvider = "openai" | "groq" | "whispercpp";
+export type SttProvider = "openai" | "groq" | "whispercpp" | "apple";
 
 export const STT_PROVIDER_LABELS: Record<SttProvider, string> = {
   openai: "OpenAI Whisper",
   groq: "Groq Whisper",
   whispercpp: "Whisper.cpp (local)",
+  apple: "This Mac",
 };
 export const WHISPERCPP_DEFAULT_BASE_URL = "http://127.0.0.1:8080";
