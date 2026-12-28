@@ -318,6 +318,15 @@ impl Settings {
     }
 
     fn repair_model_lists(&mut self) {
+        // The name this model had before 1.0.
+        for id in std::iter::once(&mut self.default_model_id)
+            .chain(&mut self.favorite_model_ids)
+            .chain(&mut self.recent_model_ids)
+        {
+            if id == "deepseek-v4-flash" {
+                *id = "deepseek-flash".into();
+            }
+        }
         self.repair_default_model();
         self.favorite_model_ids
             .retain(|id| is_available_model(id, &self.custom_endpoints));

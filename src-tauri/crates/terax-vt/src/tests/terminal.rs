@@ -55,6 +55,23 @@ fn encoding_uses_live_terminal_modes() {
 }
 
 #[test]
+fn alt_with_a_letter_sends_escape_first() {
+    let term = Terminal::new(10, 3, 0).unwrap();
+    let press = |key, text: &str, base: char| {
+        term.encode_key_event(
+            key,
+            sys::GHOSTTY_KEY_ACTION_PRESS,
+            sys::GHOSTTY_MODS_ALT as _,
+            text,
+            base as u32,
+        )
+        .unwrap()
+    };
+    assert_eq!(press(sys::GHOSTTY_KEY_B, "b", 'b'), b"\x1bb");
+    assert_eq!(press(sys::GHOSTTY_KEY_PERIOD, ".", '.'), b"\x1b.");
+}
+
+#[test]
 fn selection_ends_when_both_pins_leave_scrollback() {
     for rectangular in [false, true] {
         let mut term = Terminal::new(36, 9, 2_000).unwrap();
