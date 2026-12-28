@@ -82,3 +82,17 @@ async fn a_built_in_provider_needs_no_lookup_of_its_own() {
             .is_ok());
     }
 }
+
+#[test]
+fn only_opencode_gets_a_session_name() {
+    let first = opencode_session("https://opencode.ai/zen/go/v1/chat/completions").unwrap();
+    assert_eq!(first.0, "x-opencode-session");
+    assert_eq!(opencode_session("https://opencode.ai/zen/v1"), Some(first));
+    for url in [
+        "http://opencode.ai/",
+        "https://opencode.ai.example.test/",
+        "nope",
+    ] {
+        assert_eq!(opencode_session(url), None);
+    }
+}

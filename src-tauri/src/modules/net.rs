@@ -343,6 +343,20 @@ async fn error_body(mut response: reqwest::Response) -> serde_json::Value {
         .unwrap_or_default()
 }
 
+/// OpenCode's own models refuse a request that names no session. Any value will
+/// do, so it is random and lasts until Terax is closed.
+fn opencode_session(url: &str) -> Option<(&'static str, &'static str)> {
+    static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("opencode.ai") {
+        return None;
+    }
+    SESSION
+        .get_or_init(|| super::control::generate_token().ok())
+        .as_deref()
+        .map(|id| ("x-opencode-session", id))
+}
+
 pub(crate) struct ProviderTransport;
 
 impl terax_ai::runtime::Transport for ProviderTransport {
@@ -365,12 +379,16 @@ impl terax_ai::runtime::Transport for ProviderTransport {
                 .filter_map(|name| request.headers.get(*name))
                 .map(|value| value.trim_start_matches("Bearer ").to_owned())
                 .collect();
+            let mut headers: HashMap<String, String> = request.headers.into_iter().collect();
+            if let Some((name, value)) = opencode_session(&request.url) {
+                headers.insert(name.into(), value.into());
+            }
             let req = guarded_request(
                 Profile::Provider,
                 &request.url,
                 "POST",
                 request.allow_private,
-                Some(request.headers.into_iter().collect()),
+                Some(headers),
                 Some(body.into()),
             )
             .await?;
