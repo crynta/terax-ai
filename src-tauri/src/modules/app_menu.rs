@@ -18,46 +18,8 @@ fn is_guarded_quit(id: &MenuId) -> bool {
     id == GUARDED_QUIT_MENU_ID
 }
 
-fn install_close_items<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
-    let close_title = PredefinedMenuItem::close_window(app, None)?
-        .text()?
-        .replace('&', "");
-    let mut shortcuts = 0;
-    let mut windows = 0;
-    for entry in menu.items()? {
-        let Some(submenu) = entry.as_submenu() else {
-            continue;
-        };
-        for (index, item) in submenu.items()?.iter().enumerate() {
-            let Some(native) = item.as_predefined_menuitem() else {
-                continue;
-            };
-            if close_title.is_empty() || native.text()?.replace('&', "") != close_title {
-                continue;
-            }
-            let (id, label, accelerator) = if entry.id() == WINDOW_SUBMENU_ID {
-                windows += 1;
-                (CLOSE_WINDOW, close_title.as_str(), None)
-            } else {
-                shortcuts += 1;
-                (CLOSE_SHORTCUT, "Close Tab or Pane", Some("CmdOrCtrl+W"))
-            };
-            let replacement = MenuItem::with_id(app, id, label, true, accelerator)?;
-            submenu.remove_at(index)?;
-            submenu.insert(&replacement, index)?;
-        }
-    }
-    if (shortcuts, windows) != (1, 1) {
-        log::warn!(
-            "unexpected macOS close actions: {shortcuts} tab shortcuts, {windows} window items"
-        );
-    }
-    Ok(())
-}
-
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
-    install_close_items(app, &menu)?;
     let app_menu = menu
         .items()?
         .into_iter()
@@ -88,35 +50,75 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )?;
     app_menu.remove_at(quit_index)?;
     app_menu.insert(&guarded_quit, quit_index)?;
+    replace_close(app, &menu)?;
 
     Ok(menu)
+}
+
+// A focused preview can keep Command+W from the window. Keep one accelerator
+// for the shortcut and leave the Window menu's close action independent.
+fn replace_close<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
+    let close_title = PredefinedMenuItem::close_window(app, None)?
+        .text()?
+        .replace('&', "");
+    let mut shortcuts = 0;
+    let mut windows = 0;
+    for item in menu.items()? {
+        let Some(submenu) = item.as_submenu() else {
+            continue;
+        };
+        for (index, item) in submenu.items()?.iter().enumerate() {
+            let Some(native) = item.as_predefined_menuitem() else {
+                continue;
+            };
+            if close_title.is_empty() || native.text()?.replace('&', "") != close_title {
+                continue;
+            }
+            let (id, label, accelerator) = if submenu.id() == WINDOW_SUBMENU_ID {
+                windows += 1;
+                (CLOSE_WINDOW, close_title.as_str(), None)
+            } else {
+                shortcuts += 1;
+                (CLOSE_SHORTCUT, "Close Tab or Pane", Some("Command+W"))
+            };
+            let replacement = MenuItem::with_id(app, id, label, true, accelerator)?;
+            submenu.remove_at(index)?;
+            submenu.insert(&replacement, index)?;
+        }
+    }
+    if (shortcuts, windows) != (1, 1) {
+        log::warn!(
+            "unexpected macOS close actions: {shortcuts} tab shortcuts, {windows} window items"
+        );
+    }
+    Ok(())
 }
 
 fn routes_to_shortcuts(id: &MenuId, label: &str) -> bool {
     id == CLOSE_SHORTCUT && label == "main"
 }
 
+fn close_focused<R: Runtime>(app: &AppHandle<R>, id: &MenuId) {
+    let windows = app.webview_windows();
+    let Some(window) = windows.values().find(|w| w.is_focused().unwrap_or(false)) else {
+        return;
+    };
+    let result = if routes_to_shortcuts(id, window.label()) {
+        window.emit_to("main", "terax:close-tab", ())
+    } else {
+        window.close()
+    };
+    if let Err(error) = result {
+        log::error!("could not close from the menu: {error}");
+    }
+}
+
 pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
-    let id = event.id();
-    if id == CLOSE_SHORTCUT || id == CLOSE_WINDOW {
-        let Some(window) = app
-            .webview_windows()
-            .into_values()
-            .find(|w| w.is_focused().unwrap_or(false))
-        else {
-            return;
-        };
-        let result = if routes_to_shortcuts(id, window.label()) {
-            app.emit_to("main", "terax:close-shortcut", ())
-        } else {
-            window.close()
-        };
-        if let Err(error) = result {
-            log::error!("could not request menu close: {error}");
-        }
+    if event.id() == CLOSE_SHORTCUT || event.id() == CLOSE_WINDOW {
+        close_focused(app, event.id());
         return;
     }
-    if !is_guarded_quit(id) {
+    if !is_guarded_quit(event.id()) {
         return;
     }
 

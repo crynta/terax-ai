@@ -8,10 +8,7 @@ const listen = vi.hoisted(() =>
 );
 
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ listen }),
-}));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 
 afterEach(() => {
   cleanup();
@@ -25,6 +22,7 @@ it("routes native Cmd+W through the tab shortcut while a preview has focus", asy
   listen.mockResolvedValue(stop);
   const view = render(() => {
     installShortcuts({
+      nativeClose: true,
       handlers: () => ({ "tab.close": close }),
       isDisabled: () => pending,
     });
@@ -34,7 +32,7 @@ it("routes native Cmd+W through the tab shortcut while a preview has focus", asy
   preview.focus();
   expect(document.activeElement).toBe(preview);
   expect(listen).toHaveBeenCalledExactlyOnceWith(
-    "terax:close-shortcut",
+    "terax:close-tab",
     expect.any(Function),
   );
   const invoke = listen.mock.calls[0][1];
@@ -58,6 +56,7 @@ it("uses the current Cmd+W assignment without registering a second menu listener
   listen.mockResolvedValue(vi.fn());
   render(() => {
     installShortcuts({
+      nativeClose: true,
       handlers: () => ({ "tab.close": close, "tab.new": open }),
       user: () =>
         custom()
@@ -90,6 +89,7 @@ it("honors a disabled binding and tears down a late subscription", async () => {
   listen.mockResolvedValue(stop);
   const view = render(() => {
     installShortcuts({
+      nativeClose: true,
       handlers: () => ({ "tab.close": close }),
       user: () => ({ "tab.close": [] }),
     });

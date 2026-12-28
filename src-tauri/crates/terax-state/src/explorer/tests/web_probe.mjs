@@ -3,7 +3,7 @@ import { createServer } from "vite";
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const server = await createServer({
-  configFile: false,
+  root: "web",
   logLevel: "silent",
   optimizeDeps: { noDiscovery: true },
   server: { middlewareMode: true, watch: null, ws: false },
@@ -11,19 +11,13 @@ const server = await createServer({
 
 try {
   const { iconEngine } = await server.ssrLoadModule(
-    "/web/src/core/file-icons/iconEngine.ts",
+    "/src/core/file-icons/iconEngine.ts",
   );
-  const iconIds = new Map();
-  function identifyIcon(url) {
-    if (!iconIds.has(url)) iconIds.set(url, iconIds.size);
-    return { id: iconIds.get(url), svg: url.includes("data:image/svg") };
-  }
-
   process.stdout.write(
     JSON.stringify({
-      files: input.files.map((name) => identifyIcon(iconEngine.fileIconUrl(name))),
+      files: input.files.map(iconEngine.fileIconUrl),
       folders: input.folders.map(([name, expanded]) =>
-        identifyIcon(iconEngine.folderIconUrl(name, expanded)),
+        iconEngine.folderIconUrl(name, expanded),
       ),
     }),
   );

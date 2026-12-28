@@ -52,9 +52,10 @@ export function ensureMonoFontsLoaded(): Promise<void> {
     monoReady = Promise.resolve();
     return monoReady;
   }
+  // Warm both subsets before the terminal caches cell metrics and glyphs.
   monoReady = Promise.allSettled([
-    document.fonts.load('400 14px "JetBrains Mono"'),
-    document.fonts.load('700 14px "JetBrains Mono"'),
+    document.fonts.load('400 14px "JetBrains Mono"', "MЖ"),
+    document.fonts.load('700 14px "JetBrains Mono"', "MЖ"),
     document.fonts.load(`400 14px "${SYMBOLS_FAMILY}"`, "\ue0a0\ue718"),
   ]).then(() => undefined);
   return monoReady;
@@ -108,14 +109,14 @@ export function extendedSymbolsPending(): boolean {
 export function resolveFontFamily(userInput: string): string {
   const name = userInput.trim();
   if (!name) return detectMonoFontFamily();
-  // A comma means the user gave a full stack; otherwise quote the single family.
-  // Strip any quotes first so a stray quote can't produce a malformed token.
   const head = name.includes(",") ? name : quoteFamily(name);
   return `${head}, ${FALLBACK_CHAIN}`;
 }
 
 function quoteFamily(name: string): string {
-  return `"${name.replace(/['"]/g, "")}"`;
+  const family =
+    name.startsWith("'") && name.endsWith("'") ? name.slice(1, -1) : name;
+  return `"${family.replaceAll('"', "")}"`;
 }
 
 /**

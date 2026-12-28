@@ -1,0 +1,1164 @@
+/* State is styled from data-mark, so rows carry no class logic. */
+.agents {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  padding: 0.375rem 0.375rem 0.75rem;
+  container-type: inline-size;
+
+  --branch: 1px solid color-mix(in oklab, var(--foreground) 24%, transparent);
+
+  & :is(li, .agent-card) {
+    outline: none;
+  }
+}
+
+.agent-label {
+  display: flex;
+  align-items: flex-end;
+  height: 2rem;
+  padding: 0 0.5rem 0.375rem;
+  font-size: 12px;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+
+  .agents > &:first-child,
+  li:first-child > & {
+    height: 1.625rem;
+  }
+}
+
+.agent-group + .agent-group {
+  margin-top: 0.625rem;
+}
+
+.agent-group .agent-group + .agent-group,
+.agent-group:has(> .agent-head [aria-expanded="false"]) + .agent-group {
+  margin-top: 0;
+}
+
+/* Stays in sight, so a long project always says which one it is. */
+.agent-head.agent-project {
+  position: sticky;
+  top: -0.375rem;
+  z-index: 1;
+  background: var(--background);
+
+  &:hover {
+    background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+  }
+
+  &[data-active] {
+    background: color-mix(in oklab, var(--foreground) 7%, var(--background));
+  }
+
+  & .agent-row {
+    padding-block: 0.4375rem;
+
+    &:disabled {
+      cursor: default;
+    }
+  }
+
+  & .agent-name {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+
+[data-current] > .agent-project {
+  margin-bottom: 0.25rem;
+}
+
+.agents:has(> ul > [data-current]) {
+  display:flex;
+  flex-direction:column;
+
+  & > * {flex-shrink:0;}
+  & > ul {display:flex;flex-direction:column;flex:1 0 auto;}
+  & > ul > [data-current] {padding-bottom:1rem;}
+}
+
+.agents > ul > [data-current] + .agent-group {
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
+}
+
+.agent-group:not([data-current]) > .agent-project .agent-name {
+  font-weight: 500;
+  color: color-mix(in oklab, var(--foreground) 85%, transparent);
+}
+
+/* Quiet sessions outside projects read like the line "Other projects". */
+.agent-group > .agent-project[data-quiet] {
+  & .agent-name {
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+
+  & .agent-mark {
+    color: var(--muted-foreground);
+  }
+}
+
+.agent-top [data-slot="button"] {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.agent-actions [data-slot="button"] svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.agent-top {
+  container-type: inline-size;
+}
+
+/* The top line: what is in view, or what is looked for. */
+.agent-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: 1.75rem;
+  padding-inline: 0.375rem;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+
+  & .agent-name {
+    font-size: 13px;
+    color: color-mix(in oklab, var(--foreground) 85%, transparent);
+  }
+
+  & > svg {
+    flex: none;
+  }
+
+  & input {
+    flex: 1;
+  }
+}
+
+:is(.agent-title, .agent-picker) input {
+  min-width: 0;
+  background: none;
+  outline: none;
+  font-size: 12px;
+  color: var(--foreground);
+
+  &::placeholder {
+    color: var(--muted-foreground);
+  }
+
+  &::-webkit-search-cancel-button {
+    display: none;
+  }
+}
+
+.agent-choose {
+  flex: 0 1 auto;
+  gap: 0.375rem;
+  cursor: pointer;
+
+  &:is(:hover, [aria-expanded="true"], [data-chosen]) {
+    background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  }
+
+  &[data-chosen] .agent-name {
+    color: var(--foreground);
+  }
+}
+
+.agent-all,
+.agent-title > button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.625rem;
+  height: 1.625rem;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--foreground);
+  }
+}
+
+:is(.agent-choose, .agent-all, .agent-title > button):focus-visible {
+  outline-offset: -2px;
+}
+
+.agent-picker {
+  & input {
+    padding: 0.25rem 0.5rem 0.5rem;
+  }
+
+  & ul {
+    max-height: 20rem;
+    overflow: hidden auto;
+  }
+
+  & .agent-row {
+    padding-block: 0.3125rem;
+  }
+}
+
+.agent-head {
+  position: relative;
+  border-radius: var(--radius-md);
+  transition: background-color 120ms;
+
+  &:hover {
+    background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  }
+
+  /* The selected tab. */
+  &[data-active] {
+    background: color-mix(in oklab, var(--foreground) 7%, transparent);
+    box-shadow:
+      var(--shadow-sm),
+      inset 0 0 0 1px color-mix(in oklab, var(--foreground) 5%, transparent);
+  }
+}
+
+.agent-row {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  width: 100%;
+  padding: 0.4375rem 0.5rem;
+  scroll-margin-top: 2.25rem;
+  border-radius: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:is(.agent-row, .agent-more) {
+  outline: none;
+}
+
+/* On the head, because the row fades out under its buttons. */
+:is(.agent-head:has(.agent-row:focus-visible), .agent-more:focus-visible) {
+  background: var(--accent);
+}
+
+/* The open session steps back while the keyboard is on another one. */
+.agents:has(.agent-row:focus-visible)
+  .agent-head[data-active]:not(:has(.agent-row:focus-visible)) {
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+}
+
+.agent-text {
+  display: contents;
+}
+
+.agent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.125rem;
+  font-weight: 500;
+
+  &[data-untitled] {
+    color: var(--muted-foreground);
+  }
+}
+
+/* Only the branch gives way when there is little room. */
+.agent-branch {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+
+  & svg {
+    flex: none;
+    opacity: 0.85;
+  }
+}
+
+.agent-app {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1875rem;
+}
+
+.agent-news {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Worth knowing, not worth an alarm. */
+.agent-twice {
+  flex: none;
+  font-weight: 500;
+  color: color-mix(in oklab, var(--foreground) 80%, transparent);
+}
+
+/* A live session of another app: bright is what is open here. */
+[data-place]:not([data-saved]) .agent-name {
+  font-weight: 400;
+  color: color-mix(in oklab, var(--foreground) 76%, transparent);
+}
+
+.agent-away {
+  flex: none;
+  opacity: 0.8;
+}
+
+/* Beside the first line of a title, however long it is. */
+.agents .agent > .agent-head > .agent-row {
+  align-items: start;
+
+  & .agent-mark {
+    margin-top: 0.0625rem;
+  }
+
+  & .agent-end {
+    height: 1.125rem;
+  }
+}
+
+.agent-group > ul > .agent > .agent-head:not([data-saved]) {
+  & .agent-row {
+    padding-block: 0.5rem;
+    row-gap: 0.125rem;
+  }
+
+  &[data-active] .agent-name {
+    font-weight: 600;
+  }
+}
+
+/* A title is what people look for, so an open session may use two lines. */
+:is(
+  .agents .agent-group > ul > .agent > .agent-head:not([data-saved]),
+  .agent-card .agent-line
+) .agent-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* History is there to look up, not to compete with what is open. */
+[data-saved] {
+  & .agent-row {
+    padding-block: 0.3125rem;
+  }
+
+  & .agent-name:not([data-untitled]) {
+    font-weight: 400;
+    color: color-mix(in oklab, var(--foreground) 82%, transparent);
+  }
+
+  & [data-untitled] {
+    font-weight: 400;
+  }
+
+  & .agent-mark {
+    opacity: 0.85;
+  }
+}
+
+[data-saved][data-locked] {
+  & .agent-name {
+    color: var(--muted-foreground);
+  }
+
+  & .agent-mark {
+    opacity: 0.6;
+  }
+}
+
+.agent-where {
+  &:empty {
+    display: none;
+  }
+
+  grid-area: 2 / 2 / auto / -1;
+  display: flex;
+  align-items: center;
+  column-gap: 0.625rem;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+}
+
+.agent-end {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+
+  & i {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    margin-inline: 0.125rem;
+    border-radius: 50%;
+  }
+}
+
+/* Its early context goes soon. */
+.agent-tight {
+  color: #a14808;
+
+  .dark & {
+    color: var(--color-amber-500);
+  }
+}
+
+[data-mark=""] .agent-end i {
+  display: none;
+}
+
+/* The word is the mark. */
+[data-mark="needs"] .agent-end {
+  --state: #a14808;
+
+  .dark & {
+    --state: var(--color-amber-500);
+  }
+}
+
+[data-mark="failed"] .agent-end {
+  --state: color-mix(in oklab, var(--destructive) 85%, var(--foreground));
+}
+
+:is([data-mark="needs"], [data-mark="failed"]) .agent-end {
+  color: var(--state);
+
+  & i {
+    display: none;
+  }
+}
+
+[data-mark="unread"] .agent-end i {
+  background: var(--primary);
+}
+
+[data-mark="stale"] .agent-end i {
+  border: 1px solid color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+
+[data-mark="working"] .agent-end i {
+  width: 0.6875rem;
+  height: 0.6875rem;
+  margin-inline: 0;
+  border: 1.5px solid
+    color-mix(in oklab, var(--muted-foreground) 30%, transparent);
+  border-top-color: var(--foreground);
+  animation: var(--animate-spin);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-mark="working"] .agent-end i {
+    animation: none;
+  }
+}
+
+/* Each branch starts under its parent’s icon and ends beside a worker. */
+.agent-kids {
+  --indent: 1.375rem;
+  margin: 0 0 0.25rem var(--indent);
+
+  & > li {
+    position: relative;
+    display: flow-root;
+  }
+
+  & > li::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: calc(1rem - var(--indent));
+    width: calc(var(--indent) - 0.75rem);
+    height: 1rem;
+    border-left: var(--branch);
+    border-bottom: var(--branch);
+    pointer-events: none;
+  }
+
+  & > li:last-child::before {
+    border-bottom-left-radius: var(--radius-sm);
+  }
+
+  & > li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset: 1rem auto 0 calc(1rem - var(--indent));
+    border-left: var(--branch);
+    pointer-events: none;
+  }
+}
+
+.agent-head:has(+ .agent-kids, + .agent-note:empty + .agent-kids)::before {
+  content: "";
+  position: absolute;
+  inset: 1.75rem auto 0 1rem;
+  border-left: var(--branch);
+  pointer-events: none;
+}
+
+.agent-kid > .agent-head > .agent-row {
+  padding-block: 0.4375rem;
+
+  & .agent-name {
+    font-weight: 400;
+  }
+}
+
+/* A worker keeps to one line, unless it says why it stopped. */
+.agent-kid
+  > .agent-head:not([data-mark="needs"], [data-mark="failed"])
+  .agent-text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.5rem;
+  height: 1.125rem;
+  overflow: hidden;
+
+  /* Wraps out of sight when only a few letters would fit. */
+  & .agent-where {
+    flex: 1 1 4.5rem;
+    line-height: 1.125rem;
+  }
+}
+
+.agent-kid > [data-mark="failed"] .agent-news {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Open, it only names what follows, so the line passes it by. */
+.agent-kids > .agent-toggle:not(:last-child)::before {
+  border-bottom: 0;
+}
+
+.agent-kid.agent-toggle > .agent-head > .agent-row {
+  padding-block: 0.3125rem;
+}
+
+.agent-kids > .agent-toggle::before {
+  height: 0.875rem;
+}
+
+.agent-kids > .agent-toggle:not(:last-child)::after {
+  top: 0.875rem;
+}
+
+.agent-past {
+  & > .agent-head:not([data-active]) .agent-name {
+    color: var(--muted-foreground);
+  }
+
+  & .agent-mark {
+    opacity: 0.85;
+  }
+}
+
+@container (max-width: 15rem) {
+  .agent-kids {
+    --indent: 1.125rem;
+  }
+
+  .agent-kid [data-mark="working"] .agent-end > span {
+    display: none;
+  }
+
+  .agent-kid [data-mark="stale"] .agent-end {
+    grid-row: 2;
+    grid-column: 2;
+    white-space: nowrap;
+  }
+
+  .agent-kid > .agent-head[data-mark="stale"] > .agent-row {
+    row-gap: 0.25rem;
+  }
+
+  .agent-kid [data-mark="stale"] .agent-end i {
+    display: none;
+  }
+
+  .agent-kid > .agent-head[data-mark="stale"] > .agent-actions {
+    top: auto;
+    bottom: 0.125rem;
+  }
+
+  .agent-kid > .agent-head[data-mark="stale"] > .agent-row.agent-row {
+    mask: none;
+  }
+}
+
+.agent-chevron {
+  width: 0.875rem;
+  color: var(--muted-foreground);
+  transition: rotate 150ms;
+}
+
+.agent-fold {
+  & .agent-name {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+}
+
+.agent-more {
+  display: block;
+  min-height: 1.75rem;
+  padding-inline: 2rem 0.5rem;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 120ms;
+
+  &:hover {
+    color: var(--foreground);
+  }
+}
+
+.agent-group > .agent-more {
+  margin-left: 1.5rem;
+  padding-inline: 0.5rem;
+  font-weight: 500;
+
+  &:hover {
+    background: var(--muted);
+  }
+}
+
+/* Lie over the end of the first line while the row is in use. The row fades
+   out under them, so its title keeps its lines and nothing moves. */
+.agent-actions {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  display: flex;
+  opacity: 0;
+
+  :is([data-saved], .agent-toggle > *) > & {
+    top: 0.125rem;
+  }
+}
+
+.agent-head:has(.agent-actions):is(:hover, :has(:focus-visible), :has(.agent-actions :focus)) {
+  & .agent-actions {
+    opacity: 1;
+  }
+
+  & > .agent-row {
+    --from: calc(var(--actions, 1) * 1.5rem + 0.25rem);
+
+    mask:
+      linear-gradient(
+          to left,
+          transparent var(--from),
+          #000 calc(var(--from) + 1rem)
+        )
+        0 0 / 100% 1.625rem no-repeat,
+      linear-gradient(#000 0 0) 0 1.625rem / 100% 100% no-repeat;
+  }
+}
+
+.agent-head:has(.agent-actions > :nth-child(2)) {
+  --actions: 2;
+}
+
+.agent-head:has(.agent-actions > :nth-child(3)) {
+  --actions: 3;
+}
+
+.agent-head:has(.agent-actions > :nth-child(4)) {
+  --actions: 4;
+}
+
+.agent-head:has(.agent-actions > :nth-child(5)) {
+  --actions: 5;
+}
+
+/* Whatever opens under a row starts at its name. */
+.agents .agent > :is(p, form, fieldset, .agent-result) {
+  margin: 0 0.5rem 0.5rem 2rem;
+}
+
+.agents .agent-note {
+  font-size: 12px;
+  color: var(--muted-foreground);
+
+  &:empty {
+    display: none;
+  }
+}
+
+.agent-none {
+  display: flex;
+  height: 100%;
+  padding-bottom: 3rem;
+}
+
+.agent-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: 100%;
+  padding: 1rem 1.5rem 3rem;
+  font-size: 12px;
+  line-height: 1rem;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--muted-foreground);
+
+  & p {
+    font-size: 13px;
+    line-height: 1.25rem;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  & button {
+    margin-top: 0.625rem;
+  }
+}
+
+.agent-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  font-size: 12px;
+  line-height: 1rem;
+  color: var(--muted-foreground);
+
+  /* A fast look should not flash by. */
+  &[data-mark] {
+    animation: agent-hint 150ms 250ms backwards;
+  }
+}
+
+@keyframes agent-hint {
+  from {
+    opacity: 0;
+  }
+}
+
+.agent-result {
+  max-height: 15rem;
+  overflow: auto;
+  border-radius: 4px;
+  outline: none;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-size: 12px;
+  line-height: 1.125rem;
+
+  & .agent-raw {
+    white-space: pre-wrap;
+  }
+
+  & .agent-note {
+    margin-bottom: 0.5rem;
+  }
+
+  /* A narrow list has no room for page headings. */
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-size: 12px;
+    line-height: 1.125rem;
+    font-weight: 600;
+
+    &:not(:first-child) {
+      margin-top: 0.25rem;
+    }
+  }
+
+  & .agent-more {
+    margin-top: 0.375rem;
+    padding-inline: 0.5rem;
+    color: var(--foreground);
+    background: var(--muted);
+    font-weight: 500;
+    height: auto;
+    min-height: 1.75rem;
+    white-space: normal;
+    text-align: left;
+  }
+
+  & .agent-more:hover {
+    background: var(--accent);
+  }
+
+  &:focus-visible {
+    background: color-mix(in oklab, var(--accent) 60%, transparent);
+  }
+}
+
+@container (max-width: 15rem) {
+  .agents .agent-kid > .agent-result {
+    margin-left: 0.5rem;
+  }
+}
+
+.agent-card {
+  margin-bottom: 0.375rem;
+  padding: 0.5rem;
+  border: 1px solid color-mix(in oklab, var(--foreground) 9%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+
+  &:focus-visible {
+    background: var(--accent);
+  }
+
+  & legend {
+    width: 100%;
+  }
+}
+
+.agent-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+
+}
+
+:is(.agent-want, .agent-question) {
+  display: block;
+  margin-top: 0.375rem;
+  font-size: 12px;
+  line-height: 1rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* Below the name, like the second line of a row. */
+.agent-for {
+  display: block;
+  padding-left: 1.5rem;
+  font-size: 11px;
+  line-height: 1rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+/* The card says it already, so the request needs no frame of its own. */
+.agents fieldset:where(:not(.agent-request-actions)) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  /* Every line of a command counts, so show more of it here than in the bell. */
+  & pre {
+    max-height: 15rem;
+  }
+
+  & button {
+    max-width: 100%;
+    min-height: 1.375rem;
+    height: auto;
+    padding: 0.0625rem 0.5rem;
+    font-size: 11px;
+    line-height: 1rem;
+    white-space: normal;
+    text-align: left;
+
+    &[data-variant="ghost"]:not(:hover) {
+      color: var(--muted-foreground);
+    }
+
+    &[data-variant="destructive"] {
+      background: none;
+      color: color-mix(in oklab, var(--destructive) 85%, var(--foreground));
+
+      &:hover {
+        background: color-mix(in oklab, var(--destructive) 12%, transparent);
+      }
+    }
+  }
+}
+
+.agent-other {
+  width: 100%;
+  margin-top: 0.25rem;
+  border-color: var(--border);
+}
+
+.agent-send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.25rem;
+
+  .agent-card & {
+    margin-top: 0.375rem;
+  }
+
+  & textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-height: 6rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: var(--radius-lg);
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  & p {
+    width: 100%;
+  }
+}
+
+/* For you: what needs the person, under the bell. */
+.for-you {
+  outline: none;
+
+  & > .agent-label:first-child {
+    height: 1.625rem;
+  }
+}
+
+.for-card {
+  flex: 0 1 auto;
+  max-height: min(46rem, 85vh);
+  padding: 0.5rem;
+}
+
+.for-count {
+  margin-left: 0.375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #a14808;
+
+  .dark & {
+    color: var(--color-amber-500);
+  }
+}
+
+.for-head {
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 0;
+
+  & .agent-more {
+    min-height: 1.25rem;
+    padding-inline: 0.5rem;
+    margin-right: -0.5rem;
+  }
+}
+
+.for-line {
+  & .agent-row {
+    align-items: start;
+    row-gap: 0.0625rem;
+  }
+
+  & .agent-mark {
+    margin-top: 0.0625rem;
+  }
+
+  & .agent-end {
+    height: 1.125rem;
+  }
+
+  &.agent-card {
+    padding: 0;
+
+    & .agent-row {
+      padding: 0.5rem;
+    }
+  }
+
+  & > :is(.agent-note, .agent-result):not(:empty) {
+    margin: 0 0.5rem 0.5rem 2rem;
+  }
+}
+
+.agent-card .agent-line > .agent-end {
+  flex: none;
+  height: 1.125rem;
+  margin-left: auto;
+  font-weight: 400;
+}
+
+/* The name, and where that is as far as it fits. */
+.for-who {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5rem;
+  min-width: 0;
+  max-height: 3.375rem;
+  overflow: hidden;
+
+  & > .agent-name {
+    display: -webkit-box;
+    flex: 0 1 auto;
+    max-width: 100%;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.for-in {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.125rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+.for-says {
+  display: grid;
+  grid-column: 2 / -1;
+  gap: 0.1875rem;
+  margin-top: 0.125rem;
+  font-size: 12px;
+  line-height: 1.0625rem;
+  overflow-wrap: anywhere;
+  color: color-mix(in oklab, var(--foreground) 82%, transparent);
+
+  & > span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+  }
+
+  &[data-group="new"] > span {
+    -webkit-line-clamp: 2;
+  }
+
+  &:empty {
+    display: none;
+  }
+
+  .agent-card > & {
+    margin-top: 0.5rem;
+  }
+}
+
+.agent-row > .for-in {
+  grid-column: 2 / -1;
+  margin-top: 0.125rem;
+}
+
+.for-facts {
+  display: block;
+  margin-top: 0.25rem;
+}
+
+[data-mark="failed"] .for-says > :first-child {
+  color: color-mix(in oklab, var(--destructive) 85%, var(--foreground));
+}
+
+.for-line [data-mark] .agent-end {
+  color: var(--muted-foreground);
+}
+
+[data-past] {
+  & .agent-name {
+    font-weight: 400;
+  }
+
+  & :is(.agent-name, .for-says) {
+    color: var(--muted-foreground);
+  }
+
+  & .agent-mark {
+    opacity: 0.6;
+  }
+}
+
+.for-line .agent-head:has(.agent-actions):is(:hover, :has(:focus-visible)) {
+  --actions: var(--acts, 1);
+}
+
+.for-short {
+  padding-block: 0.3125rem;
+
+  & .agent-name {
+    font-weight: 400;
+    color: color-mix(in oklab, var(--foreground) 88%, transparent);
+  }
+
+  & .agent-end svg {
+    opacity: 0.7;
+  }
+}
+
+.for-you li > .agent-note:not(:empty) {
+  margin: 0 0.5rem 0.375rem 2rem;
+}
+
+.for-undo {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.25rem;
+  padding: 0.3125rem 0.5rem;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  font-size: 12px;
+  line-height: 1rem;
+
+  &:empty {
+    display: none;
+  }
+
+  & button {
+    flex: none;
+    font-weight: 500;
+    cursor: pointer;
+  }
+}
+
+/* After a longer absence. */
+.for-return {
+  padding: 0.25rem 0.5rem 0.5rem;
+  font-size: 13px;
+  line-height: 1.25rem;
+  font-weight: 600;
+
+  & span {
+    margin-left: 0.25rem;
+    font-weight: 400;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.agent-request-actions {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0.75rem;
+}
