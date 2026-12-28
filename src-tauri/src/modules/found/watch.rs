@@ -201,6 +201,12 @@ impl Discovery {
         }
     }
 
+    pub(super) fn answered(&self, report: &StatusReport) -> Vec<FoundLimits> {
+        let limits = self.reports().answered(report, millis(SystemTime::now()));
+        self.wake();
+        limits
+    }
+
     pub(crate) fn open_reports(&self, dir: &Path) {
         let now = millis(SystemTime::now());
         self.reports().open(dir.join("usage-limits.json"), now);

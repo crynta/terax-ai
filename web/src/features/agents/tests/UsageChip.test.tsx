@@ -1,15 +1,21 @@
 import type { Tab_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
+import { forgetAskedUsage } from "@/features/agents/lib/askedUsage";
 import { UsageChip } from "@/features/agents/UsageChip";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const watch = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("@/core/state", () => ({ useTopic: vi.fn() }));
+const ask = vi.hoisted(() => vi.fn());
 const settings = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("@/core/commands", () => ({
-  commands: { agentSessionsWatch: watch, openSettingsWindow: settings },
+  commands: {
+    agentSessionsWatch: watch,
+    agentUsageAsk: ask,
+    openSettingsWindow: settings,
+  },
 }));
 const line = vi.hoisted(() => vi.fn(async () => "off"));
 vi.mock("@/core/settingsBindings", () => ({
@@ -23,7 +29,15 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
-afterEach(cleanup);
+beforeEach(() => {
+  ask.mockReset().mockResolvedValue([]);
+});
+afterEach(() => {
+  cleanup();
+  forgetAskedUsage();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
 
 const terminal = (id: number, agent: string) => ({
   ptyId: id,
@@ -75,7 +89,7 @@ it("follows the session in front and reads files only while there is one", async
   })) as never);
   const [active, setActive] = createSignal(3);
   render(() => <UsageChip tabs={tabs} activeTabId={active()} />);
-  const chip = () => screen.queryByRole("button");
+  const chip = () => screen.queryByRole("button", { name: /usage/ });
   expect(chip()?.textContent).toBe("GPT-6.3 Astra85%Week98%");
   expect(chip()?.getAttribute("aria-label")).toBe(
     "Codex usage, GPT-6.3 Astra High, context 85%, Week limit 98% used",
@@ -131,7 +145,7 @@ it("keeps the place of a window that started again without a figure", async () =
   })) as never);
   render(() => <UsageChip tabs={tabs} activeTabId={4} />);
   const chip = screen.getByRole("button");
-  expect(chip.textContent).toBe("5h–Week40%");
+  expect(chip.textContent).toBe("Claude5h–Week40%");
   expect(chip.getAttribute("aria-label")).toBe(
     "Claude usage, 5 hours limit started again, Week limit 40% used",
   );
@@ -171,3 +185,80 @@ it.each([
     expect(!!screen.queryByRole("button", { name: "Turn on" })).toBe(offered);
   },
 );
+
+it("is there before the first message and asks for limits nobody has said", async () => {
+  vi.useFakeTimers();
+  const topics: Record<string, unknown> = {
+    agents: { 3: terminal(3, "codex"), 4: terminal(4, "claude") },
+  };
+  vi.mocked(useTopic).mockImplementation(((name: string) => ({
+    value: topics[name],
+  })) as never);
+  const windows = [
+    { minutes: 300, usedPercent: 12, resetsAt: Date.now() + 36e5 },
+  ];
+  ask.mockImplementation(async (provider: string) => [
+    { provider, id: provider, at: Date.now(), windows },
+  ]);
+  const [active, setActive] = createSignal(4);
+  render(() => <UsageChip tabs={tabs} activeTabId={active()} />);
+  const chip = () => screen.getByRole("button");
+  expect(chip().textContent).toBe("Claude");
+  await vi.advanceTimersByTimeAsync(1000);
+  flush();
+  expect(ask).toHaveBeenCalledExactlyOnceWith("claude");
+  expect(chip().textContent).toBe("Claude5h12%");
+
+  // Passing through a tab asks nobody, and neither do fresh numbers.
+  setActive(3);
+  flush();
+  await vi.advanceTimersByTimeAsync(300);
+  setActive(4);
+  flush();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(ask).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(6 * 6e4);
+  fireEvent.click(chip());
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("asks again on a click, once at a time, and says when that failed", async () => {
+  const at = Date.now();
+  const topics: Record<string, unknown> = {
+    agents: { 3: terminal(3, "codex") },
+    "agents:found": {
+      limits: [
+        {
+          provider: "codex",
+          id: "codex",
+          at,
+          windows: [{ minutes: 300, usedPercent: 40, resetsAt: at + 36e5 }],
+        },
+      ],
+    },
+  };
+  vi.mocked(useTopic).mockImplementation(((name: string) => ({
+    value: topics[name],
+  })) as never);
+  render(() => <UsageChip tabs={tabs} activeTabId={3} />);
+  fireEvent.click(screen.getByRole("button"));
+  const again = await screen.findByRole("button", {
+    name: "Refresh Codex limits",
+  });
+  expect(ask).not.toHaveBeenCalled();
+  let fail = (_: Error) => {};
+  ask.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+  fireEvent.click(again);
+  flush();
+  fireEvent.click(again);
+  expect(ask).toHaveBeenCalledExactlyOnceWith("codex");
+  expect(again.getAttribute("aria-disabled")).toBe("true");
+  fail(new Error("no answer"));
+  expect(await screen.findByText("Not refreshed")).toBeDefined();
+  // What was known stays.
+  expect(
+    screen
+      .getByRole("progressbar", { name: "5 hours" })
+      .getAttribute("aria-valuenow"),
+  ).toBe("40");
+});

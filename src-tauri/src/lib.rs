@@ -273,6 +273,7 @@ command_group!(
         modules::found::workspace_project_icon,
         modules::found::agent_sessions_watch,
         modules::found::agent_sessions_more,
+        modules::found::asked::agent_usage_ask,
         modules::found::agent_sessions_search,
         modules::found::agent_sessions_more_for,
         modules::found::agent_session_open,
