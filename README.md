@@ -135,6 +135,10 @@ Terax is an open-source terminal for working with several coding agents at once 
 
 Get Terax for macOS, Windows and Linux on [terax.app](https://terax.app/#download), or take a file from the [latest release](https://github.com/crynta/terax-ai/releases/latest). Linux builds are for x86_64 and arm64. Terax finds updates by itself and installs them when you say so.
 
+### macOS notes
+
+- **Homebrew:** `brew install --cask terax`
+
 ### Windows notes
 
 - Default shell detection: `pwsh.exe` (PowerShell 7+) -> `powershell.exe` (Windows PowerShell 5.1) -> `cmd.exe`.
