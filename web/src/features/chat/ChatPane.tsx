@@ -1,4 +1,3 @@
-import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
 import type {
   Attachment,
   QueuedEdit_Serialize,
@@ -15,9 +14,10 @@ import {
   type ProviderId,
 } from "@/features/chat/config";
 import { Button } from "@/ui/button";
-import { Popover } from "@/ui/Popover";
-import { DropdownMenu } from "@/ui/menu-popup";
 import { Icon } from "@/ui/Icon";
+import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
+import { Popover } from "@/ui/Popover";
 import {
   AbsoluteIcon,
   Add01Icon,
@@ -40,9 +40,9 @@ import {
   createSignal,
   For,
   onCleanup,
+  onSettled,
   Show,
   untrack,
-  onSettled,
 } from "solid-js";
 import { ChatComposer, type Draft } from "./ChatComposer";
 import { ChatContext } from "./ChatContext";
@@ -1243,6 +1243,9 @@ function ChatSession(
   );
 }
 
+const sessionRow =
+  "flex h-8 w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-xs font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50";
+
 function SessionPicker(props: {
   sessions: SessionList_Serialize["sessions"];
   activeId?: string;
@@ -1260,7 +1263,7 @@ function SessionPicker(props: {
     <Popover
       label="Chat sessions"
       align="end"
-      class="w-60 p-1"
+      class="w-64 gap-0.5 rounded-2xl p-1.5"
       onOpen={() => setRenaming(undefined)}
       trigger={({ id, open, toggle }) => (
         <button
@@ -1277,104 +1280,139 @@ function SessionPicker(props: {
             {props.sessions.find((session) => session.id === props.activeId)
               ?.title || "New chat"}
           </span>
-          <Icon icon={ArrowDown01Icon} size={10} strokeWidth={2} />
+          <Icon
+            icon={ArrowDown01Icon}
+            size={11}
+            strokeWidth={2}
+            class="shrink-0"
+          />
         </button>
       )}
     >
       {(close) => (
         <>
-          <Button
+          <button
             type="button"
-            size="xs"
-            variant="ghost"
-            class="w-full justify-start"
+            class={sessionRow}
             disabled={props.disabled}
             onClick={() => {
               props.onNew();
               close();
             }}
           >
-            <Icon icon={Add01Icon} size={12} strokeWidth={1.75} />
-            New session
-          </Button>
+            <Icon icon={Add01Icon} size={14} strokeWidth={1.75} />
+            New chat
+          </button>
           <Show when={sessions().length}>
-            <hr class="my-1 border-border" />
+            <hr class="-mx-1.5 my-1 border-border/70" />
           </Show>
-          <For each={sessions()} keyed={(item) => item.id}>
-            {(item) => (
-              <Show
-                when={renaming() === item().id}
-                fallback={
-                  <div
-                    class={cn(
-                      "flex items-center rounded-md",
-                      item().id === props.activeId && "bg-accent/40",
-                    )}
+          <div class="flex max-h-80 min-h-0 flex-col gap-0.5 overflow-y-auto">
+            <For each={sessions()} keyed={(item) => item.id}>
+              {(item) => {
+                const title = () => item().title || "New chat";
+                return (
+                  <Show
+                    when={renaming() === item().id}
+                    fallback={
+                      <div
+                        class={[
+                          "group/session relative flex shrink-0 items-center rounded-lg hover:bg-accent",
+                          item().id === props.activeId && "bg-accent/60",
+                        ]}
+                      >
+                        <button
+                          type="button"
+                          class={[
+                            sessionRow,
+                            "group-focus-within/session:pr-15 group-hover/session:pr-15 hover:bg-transparent",
+                          ]}
+                          aria-current={
+                            item().id === props.activeId ? "true" : undefined
+                          }
+                          disabled={props.disabled}
+                          onClick={() => {
+                            props.onSelect(item().id);
+                            close();
+                          }}
+                        >
+                          <span class="truncate">{title()}</span>
+                        </button>
+                        <span class="absolute right-1 flex opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100">
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            class="rounded-md text-muted-foreground"
+                            aria-label={`Rename ${title()}`}
+                            title="Rename"
+                            disabled={props.disabled}
+                            onClick={() => setRenaming(item().id)}
+                          >
+                            <Icon
+                              icon={Edit02Icon}
+                              size={13}
+                              strokeWidth={1.75}
+                            />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            class="rounded-md text-muted-foreground"
+                            aria-label={`Delete ${title()}`}
+                            title="Delete"
+                            disabled={props.disabled}
+                            onClick={() => props.onRemove(item().id)}
+                          >
+                            <Icon
+                              icon={Delete02Icon}
+                              size={13}
+                              strokeWidth={1.75}
+                            />
+                          </Button>
+                        </span>
+                      </div>
+                    }
                   >
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      class="min-w-0 flex-1 justify-start rounded-md"
-                      disabled={props.disabled}
-                      onClick={() => {
-                        props.onSelect(item().id);
-                        close();
+                    <form
+                      class="flex shrink-0"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const field =
+                          event.currentTarget.elements.namedItem("title");
+                        if (
+                          field instanceof HTMLInputElement &&
+                          field.value.trim()
+                        ) {
+                          props.onRename(item().id, field.value.trim());
+                        }
+                        setRenaming(undefined);
                       }}
                     >
-                      <span class="truncate">{item().title || "New chat"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Rename ${item().title}`}
-                      disabled={props.disabled}
-                      onClick={() => setRenaming(item().id)}
-                    >
-                      <Icon icon={Edit02Icon} size={11} strokeWidth={1.75} />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Delete ${item().title}`}
-                      disabled={props.disabled}
-                      onClick={() => props.onRemove(item().id)}
-                    >
-                      <Icon icon={Delete02Icon} size={11} strokeWidth={1.75} />
-                    </Button>
-                  </div>
-                }
-              >
-                <form
-                  class="flex gap-1"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const field =
-                      event.currentTarget.elements.namedItem("title");
-                    if (
-                      field instanceof HTMLInputElement &&
-                      field.value.trim()
-                    ) {
-                      props.onRename(item().id, field.value.trim());
-                    }
-                    setRenaming(undefined);
-                  }}
-                >
-                  <input
-                    name="title"
-                    aria-label="Session title"
-                    value={item().title}
-                    class="min-w-0 flex-1 rounded border border-border bg-background px-1 text-xs"
-                  />
-                  <Button type="submit" size="xs">
-                    Save
-                  </Button>
-                </form>
-              </Show>
-            )}
-          </For>
+                      <input
+                        ref={(field) =>
+                          queueMicrotask(() => {
+                            field.focus();
+                            field.select();
+                          })
+                        }
+                        name="title"
+                        aria-label="Session title"
+                        value={item().title}
+                        class="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-xs outline-none focus-visible:border-ring"
+                        onKeyDown={(event) => {
+                          if (event.key !== "Escape" || event.isComposing)
+                            return;
+                          event.stopPropagation();
+                          setRenaming(undefined);
+                        }}
+                      />
+                    </form>
+                  </Show>
+                );
+              }}
+            </For>
+          </div>
         </>
       )}
     </Popover>
