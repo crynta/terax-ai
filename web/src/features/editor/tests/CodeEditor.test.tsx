@@ -140,6 +140,47 @@ test("applies a retained draft that arrives during view creation after rename", 
   expect(changed).toHaveBeenCalledExactlyOnceWith("my draft");
 });
 
+test("a formatted snapshot keeps the cursor and every undo step", () => {
+  const start = "a = 1\nlet  b=2\nc = 3\nlet  d=4\nend";
+  const [content, setContent] = createSignal(start);
+  const changed = vi.fn((text: string) => setContent(text));
+  let current: EditorView | null = null;
+  render(() => (
+    <CodeEditor
+      path="/tmp/format.js"
+      content={content()}
+      size={start.length}
+      onChange={changed}
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const view = current as EditorView | null;
+  if (!view) throw new Error("Editor was not mounted");
+  const typed = start.replace("c = 3", "c = 30");
+  view.dispatch({
+    changes: { from: start.indexOf("\nlet  d"), insert: "0" },
+    selection: { anchor: typed.indexOf("\nlet  d") },
+  });
+  flush();
+
+  const formatted = typed
+    .replace("let  b=2", "let b = 2;")
+    .replace("let  d=4", "let d = 4;");
+  setContent(formatted);
+  flush();
+  expect(view.state.doc.toString()).toBe(formatted);
+  expect(view.state.selection.main.head).toBe(formatted.indexOf("\nlet d"));
+  expect(changed).toHaveBeenCalledOnce();
+
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(typed);
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(start);
+});
+
 test("forwards local edits once and accepts external read-only snapshots", () => {
   const [content, setContent] = createSignal("first");
   const [readOnly, setReadOnly] = createSignal(false);

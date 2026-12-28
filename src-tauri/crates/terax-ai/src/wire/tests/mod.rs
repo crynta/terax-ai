@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Decoder, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode,
-    resolve_completion_model, resolve_model,
+    Decoder, MODELS, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode,
+    is_built_in_host, resolve_completion_model, resolve_model,
 };
 
 fn transcript(protocol: Protocol, frames: &[Value]) -> (Vec<WireEvent>, Vec<Value>) {
@@ -836,5 +836,24 @@ fn chat_route_transcripts_finish_once_and_preserve_provider_usage() {
                 "ciphertext"
             );
         }
+    }
+}
+
+#[test]
+fn only_the_hosts_written_into_terax_count_as_built_in() {
+    for model in MODELS {
+        let Ok(target) = resolve_model(model.id, &ModelSettings::default()) else {
+            continue;
+        };
+        let host = target.base_url.split('/').nth(2).unwrap();
+        let entered = matches!(
+            target.provider,
+            "openai-compatible" | "lmstudio" | "mlx" | "ollama"
+        );
+        assert_eq!(is_built_in_host(host), !entered, "{host}");
+    }
+    assert!(is_built_in_host("openrouter.ai"));
+    for host in ["localhost", "api.openai.com.example.test", "example.test"] {
+        assert!(!is_built_in_host(host));
     }
 }

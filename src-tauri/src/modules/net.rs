@@ -209,7 +209,14 @@ async fn guarded_request(
         .ok_or_else(|| permanent("missing host".into()))?;
     let method = Method::from_bytes(method.as_bytes()).map_err(|e| permanent(e.to_string()))?;
     let headers = sanitize_headers(headers).map_err(permanent)?;
-    let ips = classify_and_collect_safe_ips(host, allow_private).await?;
+    // The address of a built-in provider is fixed and HTTPS proves who answers.
+    // A proxy or VPN tool may resolve its name, often to a reserved address.
+    let built_in = parsed.scheme() == "https" && terax_ai::wire::is_built_in_host(host);
+    let ips = if built_in {
+        Vec::new()
+    } else {
+        classify_and_collect_safe_ips(host, allow_private).await?
+    };
     let client = client_for(profile, host, &ips, allow_private).map_err(permanent)?;
     let mut request = client.request(method, parsed).headers(headers);
     if let Some(body) = body {
@@ -219,7 +226,7 @@ async fn guarded_request(
 }
 
 /// Audio uses the guarded public provider resolver or addresses proven to be
-/// loopback. The voice client never follows redirects or consults proxy settings.
+/// loopback. The voice client never follows redirects.
 pub(crate) async fn voice_request(
     url: &str,
     local: bool,
@@ -287,12 +294,37 @@ pub(crate) fn voice_loopback_addresses(host: &str) -> Result<Vec<IpAddr>, String
     }
 }
 
-fn previous_response_not_found(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .is_ok_and(|body| body["error"]["code"] == "previous_response_not_found")
+fn previous_response_not_found(body: &serde_json::Value) -> bool {
+    body["error"]["code"] == "previous_response_not_found"
 }
 
-async fn detects_missing_previous_response(mut response: reqwest::Response) -> bool {
+/// What the provider says went wrong, without anything from `secrets`.
+fn provider_message(body: &serde_json::Value, secrets: &[String]) -> Option<String> {
+    const MAX_CHARS: usize = 300;
+    // Gemini and some compatible servers wrap the error in a list.
+    let body = body.get(0).unwrap_or(body);
+    let mut message = [
+        &body["error"]["message"],
+        &body["error"],
+        &body["message"],
+        &body["detail"],
+    ]
+    .into_iter()
+    .find_map(|value| value.as_str())?
+    .to_owned();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        message = message.replace(secret.as_str(), "[key]");
+    }
+    let mut line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.retain(|c| !c.is_control());
+    if let Some((end, _)) = line.char_indices().nth(MAX_CHARS) {
+        line.truncate(end);
+        line.push('…');
+    }
+    (!line.is_empty()).then_some(line)
+}
+
+async fn error_body(mut response: reqwest::Response) -> serde_json::Value {
     const MAX_ERROR_BYTES: usize = 8 * 1024;
     let read = async {
         let mut body = Vec::new();
@@ -301,14 +333,14 @@ async fn detects_missing_previous_response(mut response: reqwest::Response) -> b
                 Ok(Some(chunk)) if chunk.len() <= MAX_ERROR_BYTES - body.len() => {
                     body.extend_from_slice(&chunk);
                 }
-                Ok(None) => return previous_response_not_found(&body),
-                _ => return false,
+                Ok(None) => return serde_json::from_slice(&body).unwrap_or_default(),
+                _ => return serde_json::Value::Null,
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(5), read)
         .await
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 pub(crate) struct ProviderTransport;
@@ -328,6 +360,11 @@ impl terax_ai::runtime::Transport for ProviderTransport {
             if body.len() > MAX_REQUEST_BYTES {
                 return Err(permanent("provider request exceeds size limit".into()));
             }
+            let secrets: Vec<String> = ["authorization", "x-api-key", "x-goog-api-key"]
+                .iter()
+                .filter_map(|name| request.headers.get(*name))
+                .map(|value| value.trim_start_matches("Bearer ").to_owned())
+                .collect();
             let req = guarded_request(
                 Profile::Provider,
                 &request.url,
@@ -343,12 +380,17 @@ impl terax_ai::runtime::Transport for ProviderTransport {
             })?;
             let status = response.status();
             if !status.is_success() {
+                let body = error_body(response).await;
+                let message = match provider_message(&body, &secrets) {
+                    Some(reason) => format!("{reason} (HTTP {})", status.as_u16()),
+                    None => format!("provider returned HTTP {status}"),
+                };
                 return Err(RequestError {
                     retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
                     previous_response_missing: has_previous_response
                         && matches!(status.as_u16(), 400 | 404)
-                        && detects_missing_previous_response(response).await,
-                    ..permanent(format!("provider returned HTTP {status}"))
+                        && previous_response_not_found(&body),
+                    ..permanent(message)
                 });
             }
             Ok(Box::pin(
