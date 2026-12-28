@@ -1,6 +1,7 @@
 use super::*;
 use crate::modules::pty::PtyState;
 use std::fs::{self, File};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Weak;
