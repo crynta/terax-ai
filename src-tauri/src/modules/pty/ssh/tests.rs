@@ -108,6 +108,7 @@ impl Terminal {
                 hub: state.hub.clone(),
                 class: PresentationClass::Focused,
                 signal: Arc::new(|_| {}),
+                title: Box::new(|_| {}),
                 notify: Arc::new(|_| {}),
                 pane_id: Some(PANE),
                 link: AgentLink::new(),
