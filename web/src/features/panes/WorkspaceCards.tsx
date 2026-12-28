@@ -15,6 +15,7 @@ import {
   type Element as View,
 } from "solid-js";
 import { reportError } from "@/app/close";
+import { moveCards } from "./cardMotion";
 
 type Split = Extract<WorkspaceLayout, { kind: "split" }>;
 type Rect = { left: number; top: number; width: number; height: number };
@@ -185,6 +186,14 @@ export function CardControls(props: {
   );
 }
 
+const named = ({ cards, rects }: ReturnType<typeof projectCards>) =>
+  new Map(
+    cards.flatMap((card) => {
+      const rect = rects.get(card.activeTabId);
+      return rect ? [[card.tabs[0], rect] as const] : [];
+    }),
+  );
+
 export function CardHeaders(props: {
   model: Model;
   active: number;
@@ -194,14 +203,29 @@ export function CardHeaders(props: {
 }) {
   const layout = props.model;
   const cards = () => layout.layout()?.cards ?? [];
+  const frames = new Set<HTMLElement>();
+  // By the tab that names a card, which stays while its active tab changes.
+  createEffect(
+    () => (layout.zoomed() ? undefined : layout.layout()),
+    (now, before) => {
+      if (now && before) moveCards(frames, named(before), named(now));
+    },
+  );
   return (
     <>
       <For each={cards()} keyed={(c) => c.tabs[0]}>
         {(card) => {
           const id = () => card().activeTabId;
+          let element: HTMLElement | undefined;
+          onCleanup(() => element && frames.delete(element));
           return (
             <div
+              ref={(frame) => {
+                element = frame;
+                frames.add(frame);
+              }}
               data-card={id()}
+              data-name={card().tabs[0]}
               class="workspace-card"
               hidden={!layout.shown(id())}
               data-current={props.active === id() ? "" : undefined}

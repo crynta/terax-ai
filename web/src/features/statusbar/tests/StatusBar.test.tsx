@@ -70,6 +70,69 @@ it("loads native subfolders for the active workspace and keeps the path topic au
   setStatus({ label: "Awaiting approval" });
   flush();
   expect(ask.textContent).toBe("Ask TeraxAwaiting approval");
+  expect(ask.getAttribute("aria-label")).toBe("Ask Terax, Awaiting approval");
+});
+
+it("opens the folder menu with its folders in it, or after a moment without", async () => {
+  let answer: (folders: string[]) => void = () => {};
+  native.listSubdirs.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const view = render(() => (
+    <StatusBar
+      cwd="/work/project"
+      home="/home/dev"
+      onCd={vi.fn()}
+      onAsk={vi.fn()}
+      privateActive={false}
+    />
+  ));
+  const project = view.getByRole("button", { name: "project" });
+  project.click();
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+  answer(["docs", "src"]);
+  await screen.findByRole("menu");
+  expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  fireEvent.keyDown(project, { key: "Enter" });
+  expect((await screen.findByRole("status")).textContent).toBe("Loading…");
+  answer([]);
+  await vi.waitFor(() => {
+    flush();
+    expect(screen.getByRole("status").textContent).toBe("No subfolders");
+  });
+});
+
+it("puts the chat away from the same place without changing its size", () => {
+  const [open, setOpen] = createSignal(false);
+  const onAsk = vi.fn();
+  const view = render(() => (
+    <StatusBar
+      cwd={null}
+      home={null}
+      onCd={vi.fn()}
+      onAsk={onAsk}
+      asking={open()}
+      askStatus={open() ? { label: "Thinking" } : undefined}
+      askShortcut="⌘I"
+      privateActive={false}
+    />
+  ));
+  const ask = view.getByRole("button", { name: "Ask Terax" });
+  expect(ask.title).toBe("Ask Terax (⌘I)");
+  setOpen(true);
+  flush();
+  expect(ask.getAttribute("aria-label")).toBe("Close Ask Terax");
+  expect(ask.textContent).toBe("Ask Terax");
+  ask.click();
+  expect(onAsk).toHaveBeenCalledOnce();
 });
 
 it("queries WSL distros on demand and routes workspace selection through the supplied action", async () => {

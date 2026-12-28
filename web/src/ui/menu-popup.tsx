@@ -180,6 +180,8 @@ export function DropdownMenu(
       id: string;
       triggerId: string;
       open: () => boolean;
+      /** For a menu that first has to know what is in it. */
+      show: (button: HTMLButtonElement, focus?: "first" | "last") => void;
       toggle: (event: TriggerEvent<MouseEvent>) => void;
       onKeyDown: (event: TriggerEvent<KeyboardEvent>) => void;
     }) => Element;
@@ -201,6 +203,7 @@ export function DropdownMenu(
         id,
         triggerId: `${id}-trigger`,
         open,
+        show: start,
         toggle: (event) => {
           if (open()) setAnchor(undefined);
           else start(event.currentTarget);

@@ -17,7 +17,14 @@ import {
   Home03Icon,
   MoreHorizontalIcon,
 } from "@hugeicons/core-free-icons";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  flush,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 
 export function CwdBreadcrumb(props: {
   cwd: string | null;
@@ -172,12 +179,51 @@ function BreadcrumbSegment(props: {
   );
 }
 
+/** A slow disk or network must not swallow the click. */
+const PATIENCE = 150;
+
 function CurrentDirectory(props: {
   segment: Segment;
   onCd: (path: string) => void;
   showHidden?: boolean;
   environment?: WorkspaceEnv | null;
 }) {
+  const [folders, setFolders] = createSignal<string[] | string>();
+  let asked = 0;
+  onCleanup(() => {
+    asked++;
+  });
+  // The menu opens above its button, so one that fills up later would grow
+  // upwards under the eyes.
+  const open = (show: () => void) => {
+    const ticket = ++asked;
+    setFolders(undefined);
+    const once = () => {
+      clearTimeout(timer);
+      if (ticket !== asked || shown) return;
+      shown = true;
+      show();
+    };
+    let shown = false;
+    const timer = setTimeout(once, PATIENCE);
+    commands
+      .listSubdirs(
+        props.segment.fullPath,
+        props.showHidden ?? false,
+        props.environment ?? null,
+      )
+      .catch(String)
+      .then((found) => {
+        if (ticket !== asked) return;
+        setFolders(found);
+        flush();
+        once();
+      });
+  };
+  const names = () => {
+    const found = folders();
+    return Array.isArray(found) ? found : [];
+  };
   return (
     <DropdownMenu
       label="Subfolders"
@@ -190,8 +236,23 @@ function CurrentDirectory(props: {
           aria-expanded={trigger.open() ? "true" : "false"}
           aria-controls={trigger.open() ? trigger.id : undefined}
           id={trigger.triggerId}
-          onKeyDown={trigger.onKeyDown}
-          onClick={trigger.toggle}
+          onKeyDown={(event) => {
+            const opens = ["Enter", " ", "ArrowDown", "ArrowUp"];
+            if (trigger.open() || !opens.includes(event.key))
+              return trigger.onKeyDown(event);
+            event.preventDefault();
+            if (event.repeat) return;
+            const button = event.currentTarget;
+            const { key } = event;
+            open(() =>
+              trigger.show(button, key === "ArrowUp" ? "last" : "first"),
+            );
+          }}
+          onClick={(event) => {
+            if (trigger.open()) return trigger.toggle(event);
+            const button = event.currentTarget;
+            open(() => trigger.show(button));
+          }}
           class="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent"
         >
           <SegmentLabel segment={props.segment} />
@@ -204,86 +265,40 @@ function CurrentDirectory(props: {
       )}
     >
       {() => (
-        <DirectoryEntries
-          path={props.segment.fullPath}
-          showHidden={props.showHidden ?? false}
-          environment={props.environment ?? null}
-          onSelect={props.onCd}
-        />
+        <For
+          each={names()}
+          fallback={
+            <div
+              role="status"
+              class="px-2 py-1.5 text-xs text-muted-foreground"
+            >
+              {folders() === undefined
+                ? "Loading…"
+                : typeof folders() === "string"
+                  ? folders()
+                  : "No subfolders"}
+            </div>
+          }
+        >
+          {(name) => (
+            <MenuItem
+              onSelect={() => {
+                const path = props.segment.fullPath;
+                props.onCd(
+                  path.endsWith("/") ? path + name : `${path}/${name}`,
+                );
+              }}
+            >
+              <Icon
+                icon={Folder01Icon}
+                class="size-3.5 text-muted-foreground"
+                strokeWidth={1.75}
+              />
+              <span class="truncate">{name}</span>
+            </MenuItem>
+          )}
+        </For>
       )}
     </DropdownMenu>
-  );
-}
-
-function DirectoryEntries(props: {
-  path: string;
-  showHidden: boolean;
-  environment: WorkspaceEnv | null;
-  onSelect: (path: string) => void;
-}) {
-  const [result, setResult] = createSignal<string[] | string>();
-  createEffect(
-    () => ({
-      path: props.path,
-      showHidden: props.showHidden,
-      environment: props.environment,
-    }),
-    ({ path, showHidden, environment }) => {
-      let active = true;
-      setResult(undefined);
-      void commands.listSubdirs(path, showHidden, environment).then(
-        (children) => {
-          if (active) setResult(children);
-        },
-        (error: unknown) => {
-          if (active) setResult(String(error));
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
-  );
-  const names = () => {
-    const entries = result();
-    return Array.isArray(entries) ? entries : [];
-  };
-  const message = () => {
-    const entries = result();
-    return typeof entries === "string"
-      ? entries
-      : entries
-        ? "No subfolders"
-        : "Loading…";
-  };
-  return (
-    <Show
-      when={names().length}
-      fallback={
-        <div role="status" class="px-2 py-1.5 text-xs text-muted-foreground">
-          {message()}
-        </div>
-      }
-    >
-      <For each={names()}>
-        {(name) => (
-          <MenuItem
-            onSelect={() => {
-              const path = props.path;
-              props.onSelect(
-                path.endsWith("/") ? path + name : `${path}/${name}`,
-              );
-            }}
-          >
-            <Icon
-              icon={Folder01Icon}
-              class="size-3.5 text-muted-foreground"
-              strokeWidth={1.75}
-            />
-            {name}
-          </MenuItem>
-        )}
-      </For>
-    </Show>
   );
 }
