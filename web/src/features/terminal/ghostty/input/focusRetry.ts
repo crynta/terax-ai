@@ -1,3 +1,29 @@
+import type { GhosttySession } from "../ghosttySession";
+import { currentFocus, type FocusRequest } from "./terminalFocus";
+
+export function retrySurfaceFocus(
+  session: GhosttySession,
+  surface: NonNullable<GhosttySession["surface"]>,
+  input: Element,
+  request: FocusRequest,
+  generation: number,
+) {
+  request.cancel = focusUntilActive(
+    input,
+    () => surface.focus(),
+    () =>
+      currentFocus(request) &&
+      session.focused &&
+      session.visible &&
+      !session.disposed &&
+      !session.shellExited &&
+      !session.rendererError &&
+      session.container !== null &&
+      session.generation === generation &&
+      session.surface === surface,
+  );
+}
+
 /**
  * Chromium and WebKit refuse to focus an element inside a `visibility:hidden`
  * subtree, and a pane that was just shown stays in one until its layers have

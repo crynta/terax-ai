@@ -1,10 +1,19 @@
-let focusRequest: { leafId: number } | undefined;
+export type FocusRequest = { leafId: number; cancel?: () => void };
+let focusRequest: FocusRequest | undefined;
 
-export function releaseTerminalFocus(leafId: number): void {
-  if (focusRequest?.leafId === leafId) focusRequest = undefined;
+export function currentFocus(request: FocusRequest) {
+  return request === focusRequest;
 }
 
-export function beginTerminalFocus(leafId: number): () => boolean {
+export function cancelTerminalRetry(leafId: number, release = false): void {
+  if (focusRequest?.leafId === leafId) {
+    focusRequest.cancel?.();
+    focusRequest = release ? undefined : { leafId };
+  }
+}
+
+export function beginTerminalFocus(leafId: number): FocusRequest {
+  focusRequest?.cancel?.();
   const request = { leafId };
   focusRequest = request;
   const active = document.activeElement;
@@ -16,7 +25,7 @@ export function beginTerminalFocus(leafId: number): () => boolean {
     !canRestoreTerminalFocus(leafId)
   )
     active.blur();
-  return () => request === focusRequest;
+  return request;
 }
 
 export function canRestoreTerminalFocus(

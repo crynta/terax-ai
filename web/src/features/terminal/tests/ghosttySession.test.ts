@@ -786,6 +786,32 @@ it("disposes a renderer returned after leaf closure without disposing its model 
   expect(renderer.attach).not.toHaveBeenCalled();
 });
 
+it("reports both failed surfaces at startup without opening a PTY", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const onError = vi.fn();
+    renderer.attach.mockImplementationOnce(() => {
+      throw new Error("WebGPU attachment failed");
+    });
+    mount(document.createElement("div"), { onError }).setPresentation(
+      true,
+      true,
+    );
+    expect(await whenGhosttySessionReady(leafId)).toBe(false);
+    expect(onError).toHaveBeenLastCalledWith({
+      kind: "startup",
+      message: expect.stringMatching(
+        /WebGPU attachment failed.*WebGL attachment failed/,
+      ),
+    });
+    expect(openPty).not.toHaveBeenCalled();
+    expect(failedFallback.dispose).toHaveBeenCalledOnce();
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("keeps the original renderer, search and PTY when live WebGL replacement fails", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
