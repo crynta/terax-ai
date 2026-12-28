@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use portable_pty::CommandBuilder;
 
@@ -390,15 +390,15 @@ fn apply_common(
 
 /// Replaces the file in one step, because a shell may be starting from it. The
 /// terminals of the last run all open at once and find the same old file after
-/// an update, so each writes under a name of its own.
+/// an update, so they take turns. Another Terax has its own temporary name.
 fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
         return Ok(());
     }
     let mut tmp = path.as_os_str().to_owned();
-    let serial = WRITES.fetch_add(1, Ordering::Relaxed);
-    tmp.push(format!(".__terax_tmp__{}-{serial}", std::process::id()));
+    tmp.push(format!(".__terax_tmp__{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     fs::write(&tmp, content)
         .and_then(|()| fs::rename(&tmp, path))
