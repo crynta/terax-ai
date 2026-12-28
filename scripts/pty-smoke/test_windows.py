@@ -66,7 +66,7 @@ class SmokeTests(unittest.TestCase):
                      "TERAX_GHOSTTY_SRC": "src", "TERAX_GHOSTTY_DEPS": "deps", "TERAX_ZIG": "zig"}
         with (tempfile.TemporaryDirectory() as temp,
               patch.object(windows, "TAURI", Path(temp).resolve()),
-              patch.dict(os.environ, {**variables, "TERAX_OTHER": "ignored"}),
+              patch.dict(os.environ, {**variables, "TERAX_OTHER": "ignored", "SystemRoot": temp}),
               patch.object(windows, "executable", return_value="cargo.exe"),
               patch.object(windows, "test_binary"),
               patch.object(windows.subprocess, "run") as process):
@@ -75,7 +75,9 @@ class SmokeTests(unittest.TestCase):
             vite_env = process.call_args_list[0].kwargs["env"]
             cargo_env = process.call_args.kwargs["env"]
             app_env = windows.profile(root, Path("node.exe"))
-            self.assertNotIn("TERAX_OTHER", cargo_env)
+            self.assertEqual(app_env["PATH"], str(Path(temp) / "System32"))
+            for env in (vite_env, cargo_env, app_env):
+                self.assertNotIn("TERAX_OTHER", env)
             for name, value in variables.items():
                 self.assertEqual(cargo_env.get(name), value)
                 self.assertNotIn(name, vite_env)
