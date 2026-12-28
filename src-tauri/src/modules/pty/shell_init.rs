@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use portable_pty::CommandBuilder;
 
@@ -386,13 +388,55 @@ fn apply_common(
     }
 }
 
+/// Replaces the file in one step, because a shell may be starting from it. The
+/// terminals of the last run all open at once and find the same old file after
+/// an update, so each writes under a name of its own.
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    if fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(());
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    let serial = WRITES.fetch_add(1, Ordering::Relaxed);
+    tmp.push(format!(".__terax_tmp__{}-{serial}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, content)
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("write {}: {e}", path.display())
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn terminals_that_open_together_all_get_the_new_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".zshrc");
+    for round in 0..50 {
+        let content = format!("# {round}\n").repeat(400);
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    write_if_changed(&path, &content).unwrap();
+                    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+                });
+            }
+        });
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 mod unix {
-    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
 
     use portable_pty::CommandBuilder;
+
+    use super::write_if_changed;
 
     const ZSHENV: &str = include_str!("scripts/zshenv.zsh");
     const ZPROFILE: &str = include_str!("scripts/zprofile.zsh");
@@ -633,23 +677,6 @@ mod unix {
         Ok(())
     }
 
-    fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing == content {
-                return Ok(());
-            }
-        }
-        // Atomic replace: a parallel shell startup must never source a half-written file.
-        let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
-        let tmp = PathBuf::from(tmp);
-        fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("rename {} -> {}: {e}", tmp.display(), path.display())
-        })
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -771,12 +798,13 @@ mod unix {
 
 #[cfg(windows)]
 mod windows {
-    use std::ffi::OsString;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use crate::modules::workspace::WorkspaceEnv;
     use portable_pty::CommandBuilder;
+
+    use super::write_if_changed;
 
     const PROFILE_PS1: &str = include_str!("scripts/profile.ps1");
 
@@ -1172,22 +1200,6 @@ mod windows {
             }
         }
         None
-    }
-
-    fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing == content {
-                return Ok(());
-            }
-        }
-        let mut tmp: OsString = path.as_os_str().to_owned();
-        tmp.push(".__terax_tmp__");
-        let tmp = PathBuf::from(tmp);
-        fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("rename {} -> {}: {e}", tmp.display(), path.display())
-        })
     }
 
     #[cfg(test)]
