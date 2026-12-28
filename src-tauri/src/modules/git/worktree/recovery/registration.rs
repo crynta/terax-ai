@@ -1,4 +1,3 @@
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -8,7 +7,7 @@ use same_file::Handle;
 
 use super::objects::RecoveryRefs;
 use super::WorktreeRemovalReview;
-use super::{paths, private_dir, rename_no_replace, require_absent, GitError, Result};
+use super::{paths, private_dir, rename_exclusive, require_absent, GitError, Result};
 use crate::modules::git::worktree::reflog;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -132,7 +131,7 @@ impl Registration {
 
     fn detach(&mut self, container: tempfile::TempDir, path: PathBuf) -> Result<bool> {
         let parent = container.keep();
-        if let Err(e) = rename_no_replace(&self.dir, &path) {
+        if let Err(e) = rename_exclusive(&self.dir, &path) {
             let _ = fs::remove_dir(parent);
             return Err(e.into());
         }
@@ -166,7 +165,7 @@ impl Registration {
         if !paths::directory(parent)? {
             fs::create_dir(parent)?;
         }
-        rename_no_replace(path, &self.dir)?;
+        rename_exclusive(path, &self.dir)?;
         let _ = fs::remove_dir(path.parent().expect("recovery folder"));
         self.saved = None;
         Ok(())
@@ -286,6 +285,12 @@ fn an_index_update_that_wins_the_rename_is_restored_intact() {
     fs::write(root.join("README.md"), "on disk\n").unwrap();
     assert!(!registration.detach(container, saved.clone()).unwrap());
     assert!(!dir.exists());
+
+    // Another checkout can claim this name before rollback.
+    fs::create_dir(&dir).unwrap();
+    assert!(registration.restore().is_err());
+    assert!(saved.join("index").is_file());
+    fs::remove_dir(&dir).unwrap();
     registration.restore().unwrap();
     assert!(!saved.exists());
     assert_eq!(

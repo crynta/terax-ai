@@ -111,6 +111,55 @@ fn conflict_token(metadata: &std::fs::Metadata) -> String {
     )
 }
 
+fn try_case_rename(from: &Path, to: &Path) -> bool {
+    if from.parent() != to.parent() || from == to {
+        return false;
+    }
+    let (Some(parent), Some(old), Some(new)) = (from.parent(), from.file_name(), to.file_name())
+    else {
+        return false;
+    };
+    if !old.eq_ignore_ascii_case(new) {
+        let (Some(old), Some(new)) = (old.to_str(), new.to_str()) else {
+            return false;
+        };
+        if old.to_lowercase() != new.to_lowercase() {
+            return false;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let name = entry.file_name();
+        if name == new {
+            return false;
+        }
+        found |= name == old;
+    }
+    #[cfg(windows)]
+    {
+        found && rename_no_replace(from, to).is_ok()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(a), Ok(b)) = (
+            std::fs::symlink_metadata(from),
+            std::fs::symlink_metadata(to),
+        ) else {
+            return false;
+        };
+        found && (a.dev(), a.ino()) == (b.dev(), b.ino()) && std::fs::rename(from, to).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        false
+    }
+}
+
 #[cfg(not(any(unix, target_os = "windows")))]
 fn conflict_token(metadata: &std::fs::Metadata) -> String {
     use std::time::UNIX_EPOCH;
@@ -136,11 +185,23 @@ fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))
 }
 
+/// exFAT and many network drives cannot refuse an existing name themselves.
+#[cfg(not(target_os = "windows"))]
+fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
+    if metadata_if_exists(to)?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+    std::fs::rename(from, to)
+}
+
 #[cfg(target_os = "macos")]
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from = c_path(from)?;
-    let to = c_path(to)?;
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    let from_c = c_path(from)?;
+    let to_c = c_path(to)?;
+    let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
         Ok(())
     } else {
@@ -149,15 +210,15 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from = c_path(from)?;
-    let to = c_path(to)?;
+pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    let from_c = c_path(from)?;
+    let to_c = c_path(to)?;
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
-            from.as_ptr(),
+            from_c.as_ptr(),
             libc::AT_FDCWD,
-            to.as_ptr(),
+            to_c.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
     };
@@ -192,19 +253,35 @@ fn move_file_windows(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     move_file_windows(from, to, false)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    if metadata_if_exists(to)?.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination already exists",
-        ));
+pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+// Only ordinary file moves can fall back to a separate destination check.
+// Restoring a worktree needs the filesystem to refuse a concurrent replacement.
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let result = rename_exclusive(from, to);
+    #[cfg(not(target_os = "windows"))]
+    if let Err(error) = &result {
+        #[cfg(target_os = "macos")]
+        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
+        #[cfg(target_os = "linux")]
+        let unsupported = matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let unsupported = error.kind() == io::ErrorKind::Unsupported;
+        if unsupported {
+            return rename_checked(from, to);
+        }
     }
-    std::fs::rename(from, to)
+    result
 }
 
 #[cfg(unix)]
@@ -319,13 +396,22 @@ pub async fn fs_rename(
 }
 
 fn rename(from_p: &Path, to_p: &Path) -> Result<(), String> {
-    if !from_p.exists() {
+    if metadata_if_exists(from_p)
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
         return Err(format!("not found: {}", from_p.display()));
     }
-    if to_p.exists() {
+    if metadata_if_exists(to_p)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        if try_case_rename(from_p, to_p) {
+            return Ok(());
+        }
         return Err(format!("already exists: {}", to_p.display()));
     }
-    std::fs::rename(from_p, to_p).map_err(|e| {
+    rename_no_replace(from_p, to_p).map_err(|e| {
         log::debug!(
             "fs_rename({} -> {}) failed: {e}",
             from_p.display(),
@@ -382,6 +468,9 @@ pub(crate) fn fs_move_impl(
     if let Some(to_meta) = to_meta {
         let replaceable = !from_meta.is_dir() && !to_meta.is_dir();
         let token = conflict_token(&to_meta);
+        if try_case_rename(&from_p, &to_p) {
+            return Ok(FsMoveResult::Moved);
+        }
         if !replaceable || expected_conflict != Some(token.as_str()) {
             return Ok(FsMoveResult::Conflict { replaceable, token });
         }

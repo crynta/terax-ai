@@ -1,4 +1,3 @@
-
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -6,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use same_file::Handle;
 
-use crate::modules::fs::mutate::rename_no_replace;
+use crate::modules::fs::mutate::rename_exclusive;
 
 use super::removal::{RemovalOutcome, RemovalRemainder, WorktreeRemovalReview};
 use super::{
@@ -165,7 +164,7 @@ impl Backup {
         let identity = Handle::from_path(folder.path())?;
         let container = folder.keep();
         let saved = container.join(name);
-        if let Err(e) = rename_no_replace(root, &saved) {
+        if let Err(e) = rename_exclusive(root, &saved) {
             let _ = fs::remove_dir(container);
             return Err(e.into());
         }
@@ -219,7 +218,7 @@ impl Backup {
             {
                 return Err(GitError::command("worktree", "recovery folder changed"));
             }
-            rename_no_replace(&saved.path, root)?;
+            rename_exclusive(&saved.path, root)?;
             if let Some(empty) = saved.path.parent() {
                 let _ = fs::remove_dir(empty);
             }

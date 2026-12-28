@@ -11,7 +11,7 @@ import {
   builtinLineThickness,
   isBuiltinGlyph,
 } from "../gpu/BuiltinGlyphs";
-import { hasIntrinsicColor } from "../gpu/glyphColor";
+import { readGlyph } from "../gpu/glyphColor";
 import {
   drawGlyph,
   isExtendedSymbol,
@@ -377,10 +377,10 @@ export class WebGlGlyphAtlas {
       RASTER_SIZE,
     );
     const { width, height } = layout;
-    drawGlyph(context, text, layout);
+    const draw = () => drawGlyph(context, text, layout);
+    draw();
 
-    const rgba = context.getImageData(0, 0, width, height).data;
-    const intrinsicColor = hasIntrinsicColor(rgba);
+    const { rgba, intrinsicColor } = readGlyph(context, width, height, draw);
     if (intrinsicColor) this.ensureColorAtlas();
     const allocator = intrinsicColor
       ? this.colorAllocator

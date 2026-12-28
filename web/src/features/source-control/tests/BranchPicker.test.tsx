@@ -2,7 +2,9 @@ import { commands } from "@/core/commands";
 import { BranchPicker, lossOf } from "@/features/source-control/BranchPicker";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+beforeAll(() => import("@/ui/AnchoredPopover"));
 
 afterEach(() => {
   cleanup();
