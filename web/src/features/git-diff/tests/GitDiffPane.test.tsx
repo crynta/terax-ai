@@ -10,8 +10,12 @@ import { GitDiffPane } from "../GitDiffPane";
 const commands = vi.hoisted(() => ({
   gitDiffContent: vi.fn(),
   gitCommitFileDiff: vi.fn(),
+  gitWatch: vi.fn(),
+  gitUnwatch: vi.fn(),
 }));
+const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@/core/commands", () => ({ commands }));
+vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("@/core/fonts", () => ({ detectMonoFontFamily: () => "monospace" }));
 
 type WorkingTab = Extract<Tab, { kind: "git-diff" }>;
@@ -49,6 +53,15 @@ const textDiff: GitDiffContentResult = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  events.listen.mockResolvedValue(vi.fn());
+  commands.gitWatch.mockResolvedValue({
+    watching: false,
+    repo: "/repo",
+    watchedDirs: 0,
+    truncated: false,
+    reason: null,
+  });
+  commands.gitUnwatch.mockResolvedValue(null);
   vi.stubGlobal("matchMedia", () =>
     Object.assign(new EventTarget(), { matches: false }),
   );
@@ -119,6 +132,7 @@ it("loads the committed file and shows the large patch with hunk counts", async 
     <GitDiffPane tab={commit} env={null} editorTheme="auto" />
   ));
   expect(await view.findByText("Large file / patch view")).toBeTruthy();
+  expect(commands.gitWatch).not.toHaveBeenCalled();
   expect(commands.gitCommitFileDiff).toHaveBeenCalledWith(
     "/repo",
     "commit-sha",
@@ -202,4 +216,53 @@ it("refreshes visible working diffs for matching repository changes and on react
   flush();
   expect(await view.findByText("Binary / patch fallback")).toBeTruthy();
   expect(commands.gitDiffContent).toHaveBeenCalledTimes(3);
+});
+
+it("refreshes only the watched repository and releases the subscription", async () => {
+  const stop = vi.fn();
+  events.listen.mockResolvedValue(stop);
+  commands.gitWatch.mockResolvedValue({
+    watching: true,
+    repo: "repo-key",
+    truncated: false,
+  });
+  commands.gitDiffContent.mockResolvedValue(textDiff);
+  const view = render(() => (
+    <ThemeProvider defaultMode="light">
+      <GitDiffPane tab={working} env={null} editorTheme="auto" />
+    </ThemeProvider>
+  ));
+  await waitFor(() => expect(commands.gitWatch).toHaveBeenCalledOnce());
+  const changed = events.listen.mock.calls[0][1];
+  changed({ payload: { repo: "another-repo" } });
+  window.dispatchEvent(new Event("focus"));
+  flush();
+  expect(commands.gitDiffContent).toHaveBeenCalledTimes(1);
+  changed({ payload: { repo: "repo-key" } });
+  flush();
+  await waitFor(() => expect(commands.gitDiffContent).toHaveBeenCalledTimes(2));
+  view.unmount();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("repo-key");
+});
+
+it.each([
+  { watching: false, truncated: false },
+  { watching: true, truncated: true },
+])("refreshes on focus when monitoring is incomplete (%o)", async (watch) => {
+  const stop = vi.fn();
+  events.listen.mockResolvedValue(stop);
+  commands.gitWatch.mockResolvedValue({ ...watch, repo: "repo-key" });
+  commands.gitDiffContent.mockResolvedValue({ ...textDiff, isBinary: true });
+  const view = render(() => (
+    <GitDiffPane tab={working} env={null} editorTheme="auto" />
+  ));
+  await view.findByText("Binary / patch fallback");
+  if (!watch.watching) await waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  window.dispatchEvent(new Event("focus"));
+  flush();
+  await waitFor(() => expect(commands.gitDiffContent).toHaveBeenCalledTimes(2));
+  view.unmount();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(commands.gitUnwatch).toHaveBeenCalledTimes(watch.watching ? 1 : 0);
 });
