@@ -202,14 +202,14 @@ it("renders streaming deltas once and follows content until the reader scrolls u
   await waitFor(() => expect(viewport.scrollTop).toBe(500));
 });
 
+const approval = { type: "approval", value: { id: "approval", call: tool } };
+const pendingApproval = { id: "approval", toolCallId: "call" };
+
 it("responds to the active approval and renders the returned tool result", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
-  const event = { type: "approval", value: { id: "approval", call: tool } };
   view.setHistory([user]);
-  view.publish([step, event], {
-    pending: { id: "approval", toolCallId: "call" },
-  });
+  view.publish([step, approval], { pending: pendingApproval });
   fireEvent.click(await view.findByText("Inspect tool input"));
   await view.findByText(/"content": "Proposed"/);
   fireEvent.click(await view.findByRole("button", { name: "Approve" }));
@@ -220,7 +220,7 @@ it("responds to the active approval and renders the returned tool result", async
   );
   view.publish([
     step,
-    event,
+    approval,
     {
       type: "toolResult",
       value: {
@@ -235,6 +235,108 @@ it("responds to the active approval and renders the returned tool result", async
   if (!result) throw new Error("Tool result disclosure is missing");
   fireEvent.click(result);
   expect(await view.findByText(/(8B)/)).toBeDefined();
+});
+
+it("keeps a follow-up draft until the pending tool decision settles", async () => {
+  const view = fixture();
+  await view.findByText("Ask Terax anything");
+  view.setHistory([user]);
+  view.publish([step, approval], { pending: pendingApproval });
+  const deny = await view.findByRole("button", { name: "Deny" });
+  const input = view.getByRole("textbox", { name: "Message" });
+  const text = "Keep the original file";
+  fireEvent.input(input, { target: { value: text } });
+  flush();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  expect(view.client.aiApprovalDecision).not.toHaveBeenCalled();
+  expect(view.getByDisplayValue(text)).toBe(input);
+
+  fireEvent.click(deny);
+  expect(view.client.aiApprovalDecision).toHaveBeenCalledExactlyOnceWith(
+    TEST_SESSION,
+    "approval",
+    false,
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+
+  const denied = { ...tool, state: "output-denied" };
+  view.setHistory([user, { id: "reply", role: "assistant", parts: [denied] }]);
+  view.publish([step, approval, { type: "toolResult", value: denied }], {
+    status: "finished",
+  });
+  await view.findByRole("button", { name: "Send" });
+  expect(view.queryByRole("button", { name: "Deny" })).toBeNull();
+  expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+  fireEvent.keyDown(view.getByDisplayValue(text), { key: "Enter" });
+  await waitFor(() =>
+    expect(view.client.aiStartTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: TEST_SESSION, text }),
+    ),
+  );
+});
+
+it("lets the same approval be retried after a failure without sending the draft", async () => {
+  const decide = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Could not send decision"))
+    .mockResolvedValue(null);
+  const view = fixture({ aiApprovalDecision: decide });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, approval], { pending: pendingApproval });
+  const input = view.getByRole("textbox", { name: "Message" });
+  fireEvent.input(input, { target: { value: "Leave it alone" } });
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+  await view.findByText("Could not send decision");
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(view.getByRole("button", { name: "Deny" }));
+  flush();
+  expect(decide.mock.calls).toEqual([
+    [TEST_SESSION, "approval", false],
+    [TEST_SESSION, "approval", false],
+  ]);
+  expect(view.queryByText("Could not send decision")).toBeNull();
+  expect(view.getByDisplayValue("Leave it alone")).toBe(input);
+  expect(view.client.aiStartTurn).not.toHaveBeenCalled();
+});
+
+it("ignores an earlier failed decision while the next approval is being answered", async () => {
+  let fail!: (error: Error) => void;
+  const first = new Promise<null>((_, reject) => {
+    fail = reject;
+  });
+  const decide = vi.fn().mockReturnValueOnce(first).mockResolvedValue(null);
+  const view = fixture({ aiApprovalDecision: decide });
+  await view.findByText("Ask Terax anything");
+  view.publish([step, approval], { pending: pendingApproval });
+  fireEvent.click(await view.findByRole("button", { name: "Deny" }));
+
+  const next = { ...tool, toolCallId: "second", approval: { id: "next" } };
+  view.publish(
+    [
+      step,
+      approval,
+      { type: "toolResult", value: { ...tool, state: "output-denied" } },
+      { type: "approval", value: { id: "next", call: next } },
+    ],
+    { pending: { id: "next", toolCallId: "second" } },
+  );
+  const approve = view.getByRole("button", { name: "Approve" });
+  fireEvent.click(approve);
+  flush();
+  expect(approve.hasAttribute("disabled")).toBe(true);
+  fail(new Error("Decision already taken"));
+  await expect(first).rejects.toThrow("Decision already taken");
+  flush();
+  const current = view.getByRole("button", { name: "Approve" });
+  fireEvent.click(current);
+  expect(decide.mock.calls).toEqual([
+    [TEST_SESSION, "approval", false],
+    [TEST_SESSION, "next", true],
+  ]);
+  expect(current.hasAttribute("disabled")).toBe(true);
+  expect(view.queryByText("Decision already taken")).toBeNull();
 });
 
 it("recovers from an evicted prefix using the native checkpoint and approval identity", async () => {
@@ -521,7 +623,9 @@ it("persists a new session before mounting its history", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
   fireEvent.click(view.getByRole("button", { name: "Switch session" }));
-  fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+  // A chat without a title has the same name and stands below.
+  const [create] = await screen.findAllByRole("button", { name: "New chat" });
+  fireEvent.click(create);
   await waitFor(() => {
     expect(view.client.aiSessionCreate).toHaveBeenCalledOnce();
     expect(view.client.aiSessionLoadConversation).toHaveBeenCalledWith("new");
@@ -835,10 +939,14 @@ it("lets users configure a keyless provider or manage agent profiles", async () 
   );
   await view.findByText("Ask Terax anything");
   fireEvent.click(view.getByRole("button", { name: "Model" }));
-  fireEvent.keyDown(
-    await screen.findByRole("searchbox", { name: "Search models" }),
-    { key: "Enter" },
-  );
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
+  expect(screen.queryByRole("button", { name: "Add OpenAI key" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Add OpenAI key" })).toBeDefined();
+  fireEvent.keyDown(search, { key: "Enter" });
   expect(onOpenSettings).toHaveBeenCalledWith("models");
   expect(view.client.settingsUpdate).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));

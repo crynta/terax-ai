@@ -191,6 +191,7 @@ impl FoundSession {
     }
 }
 
+pub(crate) mod asked;
 mod claude;
 mod codex;
 mod fetched;
