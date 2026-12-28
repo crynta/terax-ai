@@ -79,7 +79,8 @@ fn launch_handoff_is_private_and_checks_the_reply() {
         dir: Some("/a folder".into()),
         files: vec!["/a folder/a.txt".into()],
     };
-    assert!(!forward(dir.path(), &target));
+    let mut attempt = launch_attempts(dir.path(), &target);
+    assert!(!attempt());
     std::fs::write(
         dir.path().join(ENDPOINT),
         serde_json::to_vec(&ticket).unwrap(),
@@ -87,6 +88,7 @@ fn launch_handoff_is_private_and_checks_the_reply() {
     .unwrap();
     std::thread::scope(|s| {
         s.spawn(|| {
+            let mut first_id = None;
             for attempt in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut bytes = Vec::new();
@@ -94,6 +96,10 @@ fn launch_handoff_is_private_and_checks_the_reply() {
                     .read_until(b'\n', &mut bytes)
                     .unwrap();
                 let request: ControlRequest = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    first_id.get_or_insert_with(|| request.id.clone()),
+                    &request.id
+                );
                 assert_eq!(request.method, METHOD);
                 assert_eq!(request.token, "a".repeat(32));
                 assert!(request.params.is_null());
@@ -117,9 +123,9 @@ fn launch_handoff_is_private_and_checks_the_reply() {
                 .unwrap();
             }
         });
-        assert!(!forward(dir.path(), &target));
-        assert!(!forward(dir.path(), &target));
-        assert!(forward(dir.path(), &target));
+        assert!(!attempt());
+        assert!(!attempt());
+        assert!(attempt());
     });
 }
 

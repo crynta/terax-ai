@@ -215,8 +215,8 @@ export function projectAt(path: string | null | undefined, from: Sources) {
 /** Long titles are often prompts, and a path in them hides the part that differs. */
 const short = (title: string) =>
   title.replace(
-    /(?<![\w:/\\.])(?:~|[A-Za-z]:)?(?:[\\/][^\\/\s"'`,;()]+){3,}/g,
-    (path) => folder(path) ?? path,
+    /(^|[^\w:/\\.])((?:~|[A-Za-z]:)?(?:[\\/][^\\/\s"'`,;()]+){3,})/g,
+    (_, before: string, path: string) => before + (folder(path) ?? path),
   );
 
 const verbs: [RegExp, string][] = [

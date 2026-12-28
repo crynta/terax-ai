@@ -1,5 +1,25 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import ranges from "@fontsource/jetbrains-mono/unicode.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveFontFamily } from "../fonts";
+
+it.each([400, 700])(
+  "scopes JetBrains Mono %i to the bundled subsets",
+  async (weight) => {
+    const stylesheet = await readFile(
+      join(import.meta.dirname, "../../app/styles/fonts.css"),
+      "utf8",
+    );
+    const faces = stylesheet.match(/@font-face\s*\{[^}]*\}/g);
+    for (const subset of ["latin", "cyrillic"] as const) {
+      const file = `jetbrains-mono-${subset}-${weight}-normal.woff2`;
+      const face = faces?.find((rule) => rule.includes(file));
+      const range = face?.match(/unicode-range:([^;]+);/)?.[1];
+      expect(range?.replace(/\s/g, "")).toBe(ranges[subset]);
+    }
+  },
+);
 
 const FALLBACK =
   '"JetBrains Mono", "Symbols Nerd Font Mono", "Symbols Nerd Font", "Terax Terminal Symbols", "Terax Terminal Symbols MDI", SFMono-Regular, Menlo, monospace';
@@ -99,8 +119,8 @@ describe("terminal font availability", () => {
     const first = ensureMonoFontsLoaded();
     expect(ensureMonoFontsLoaded()).toBe(first);
     await first;
-    expect(load).toHaveBeenCalledWith('400 14px "JetBrains Mono"');
-    expect(load).toHaveBeenCalledWith('700 14px "JetBrains Mono"');
+    expect(load).toHaveBeenCalledWith('400 14px "JetBrains Mono"', "MЖ");
+    expect(load).toHaveBeenCalledWith('700 14px "JetBrains Mono"', "MЖ");
     expect(load).toHaveBeenCalledWith(
       '400 14px "Terax Terminal Symbols"',
       "\ue0a0\ue718",

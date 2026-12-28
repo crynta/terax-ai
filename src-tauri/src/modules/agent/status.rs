@@ -70,10 +70,23 @@ pub(super) fn availability(agent: &str) -> Availability {
     let Some(binary) = crate::modules::lsp::env::resolve_new_binary(agent) else {
         return Availability::Missing;
     };
-    probe(agent, &binary)
+    ask(agent, &binary)
 }
 
-fn probe(agent: &str, binary: &std::path::Path) -> Availability {
+fn ask(agent: &str, binary: &std::path::Path) -> Availability {
+    let started = std::time::Instant::now();
+    match probe(agent, binary, true) {
+        // The shims of Volta, mise and asdf find the real program through HOME.
+        Availability::Unknown if started.elapsed() < FIRST_START => probe(agent, binary, false),
+        found => found,
+    }
+}
+
+/// macOS checks all 300 MB of a new program at its first start, which takes
+/// three seconds on a fast Mac.
+const FIRST_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn probe(agent: &str, binary: &std::path::Path, own_home: bool) -> Availability {
     // --version is noninteractive. Isolate any CLI startup housekeeping from
     // the person's configs; no provider credentials or hooks are needed.
     let Ok(home) = tempfile::tempdir() else {
@@ -86,13 +99,14 @@ fn probe(agent: &str, binary: &std::path::Path) -> Availability {
         .arg("--version")
         .current_dir(home.path())
         .envs(crate::modules::lsp::env::server_env_overlay().iter())
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
         .env("CODEX_HOME", home.path())
         .env("CLAUDE_CONFIG_DIR", home.path());
+    if own_home {
+        cmd.env("HOME", home.path()).env("USERPROFILE", home.path());
+    }
     let result = crate::modules::proc::capture::run(
         &mut cmd,
-        std::time::Duration::from_secs(3),
+        FIRST_START,
         crate::modules::proc::capture::Limits {
             stdout: 4096,
             stderr: 1024,
@@ -103,7 +117,18 @@ fn probe(agent: &str, binary: &std::path::Path) -> Availability {
         Ok(out) if out.exit_code == Some(0) && !out.timed_out => {
             version(agent, &String::from_utf8_lossy(&out.stdout))
         }
-        _ => Availability::Unknown,
+        Ok(out) => {
+            log::warn!(
+                "agent setup: {agent} --version failed, exit {:?}, timed out {}",
+                out.exit_code,
+                out.timed_out
+            );
+            Availability::Unknown
+        }
+        Err(error) => {
+            log::warn!("agent setup: {agent} --version did not start: {error}");
+            Availability::Unknown
+        }
     }
 }
 
@@ -353,6 +378,18 @@ mod tests {
         let cli = root.path().join("agent");
         std::fs::write(&cli, "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\n[ \"$HOME\" = \"$CODEX_HOME\" ] || exit 2\n[ \"$HOME\" = \"$CLAUDE_CONFIG_DIR\" ] || exit 3\n[ -z \"$(ls -A \"$HOME\")\" ] || exit 4\necho 'codex-cli 0.178.0'\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(matches!(probe("codex", &cli), Availability::Ready));
+        assert!(matches!(probe("codex", &cli, true), Availability::Ready));
+        assert!(matches!(probe("codex", &cli, false), Availability::Unknown));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_shim_that_needs_the_real_home_still_tells_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shim = root.path().join("claude");
+        std::fs::write(&shim, "#!/bin/sh\n[ \"$HOME\" = \"$CLAUDE_CONFIG_DIR\" ] && exit 1\n[ -z \"$(ls -A \"$CLAUDE_CONFIG_DIR\")\" ] || exit 2\necho '2.1.358 (Claude Code)'\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(ask("claude", &shim), Availability::Ready));
     }
 }

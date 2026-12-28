@@ -86,7 +86,7 @@ it("queries WSL distros on demand and routes workspace selection through the sup
     />
   ));
   expect(native.wslListDistros).not.toHaveBeenCalled();
-  view.getByRole("button", { name: "Workspace environment" }).click();
+  (await view.findByRole("button", { name: "Workspace environment" })).click();
   flush();
   (await screen.findByRole("menuitem", { name: "WSL: Debian" })).click();
   expect(onWorkspaceChange).toHaveBeenCalledWith({

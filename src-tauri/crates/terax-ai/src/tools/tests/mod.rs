@@ -209,6 +209,17 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "echo first\necho second",
         "echo first\r",
         "rm -rf /",
+        "rm -rf /*",
+        "rm -rf /*/",
+        "rm -rf //",
+        "rm -rf /.",
+        "rm -rf /..",
+        "rm -rf /./*",
+        "rm -rf \"/.\"/*",
+        "rm -rf \"/\"/*",
+        "rm -rf '/..//./'*",
+        "rm -rf '/*'",
+        "rm -rf \"/\" extra",
         "rm -rf ${HOME}",
         "rm -rf ~/example",
         "rm -rf $HOME|tee file",
@@ -218,15 +229,33 @@ fn command_guard_handles_controls_destructive_operations_and_normal_commands() {
         "diskutil eraseDisk placeholder",
     ] {
         assert!(security::check_shell_command(cmd).is_err(), "{cmd:?}");
+        if cmd.ends_with("/*") {
+            for suffix in [">output", ">>output", "<input"] {
+                let redirected = format!("{cmd}{suffix}");
+                assert!(security::check_shell_command(&redirected).is_err());
+            }
+        }
     }
     for cmd in [
         "printf hello",
+        "printf hello>output",
+        "echo \"rm -rf /* is dangerous\"",
+        "rm -rf \"/ tmp\"",
         "cargo test --locked",
         "pnpm check-types",
         "rm -rf /tmp/build-dir",
+        "rm -rf /tmp/*",
+        "rm -rf /tmp/*/",
+        "rm -rf /./tmp/*",
+        "rm -rf ./build",
     ] {
         assert!(security::check_shell_command(cmd).is_ok(), "{cmd}");
     }
+    let non_ascii_space = "rm -rf /\u{00a0}foo";
+    assert_eq!(
+        security::check_shell_command(non_ascii_space).is_err(),
+        cfg!(windows)
+    );
 }
 
 #[tokio::test]
@@ -898,4 +927,78 @@ fn quoted_secret_assignments_redact_spaces_and_escapes() {
         output,
         r#"DB_PASSWORD="<REDACTED>" CLIENT_SECRET='<REDACTED>' PASSWORD=<REDACTED> keep"#
     );
+}
+
+#[test]
+fn private_key_blocks_preserve_surrounding_context() {
+    for label in [
+        "PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+    ] {
+        let diff =
+            format!("+-----BEGIN {label}-----\r\n+sample\r\n+-----END {label}-----\r\n+keep");
+        assert_eq!(redact::sensitive(&diff), "+<REDACTED:private-key>\r\n+keep");
+    }
+    assert_eq!(
+        redact::sensitive("before\n-----BEGIN RSA PRIVATE KEY-----\nsample"),
+        "before\n<REDACTED:private-key>"
+    );
+    assert_eq!(
+        redact::sensitive(
+            r#"{"key":"-----BEGIN PRIVATE KEY-----\nsample\n-----END PRIVATE KEY-----"}"#
+        ),
+        r#"{"key":"<REDACTED:private-key>"}"#
+    );
+}
+
+#[test]
+fn private_key_blocks_end_only_at_the_matching_label() {
+    let text = concat!(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
+        "Comment: -----END PGP PRIVATE KEY BLOCK-----\n",
+        "Comment: x\\n-----END PGP PRIVATE KEY BLOCK-----\n\n",
+        "-----END RSA PRIVATE KEY-----\nsample",
+    );
+    assert_eq!(redact::sensitive(text), "<REDACTED:private-key>");
+    let escaped = serde_json::to_string(text).unwrap();
+    assert_eq!(redact::sensitive(&escaped), "\"<REDACTED:private-key>");
+    let text = format!(
+        "{text}\n-----END PGP PRIVATE KEY BLOCK-----\nkeep\n\
+         -----BEGIN EC PRIVATE KEY-----\nsample\n-----END EC PRIVATE KEY-----"
+    );
+    assert_eq!(
+        redact::sensitive(&text),
+        "<REDACTED:private-key>\nkeep\n<REDACTED:private-key>"
+    );
+}
+
+#[test]
+fn private_key_literals_and_public_blocks_leave_context_intact() {
+    for text in [
+        "+let header = \"-----BEGIN PRIVATE KEY-----\";\n+keep",
+        "PREFIX:\n<<<\n'-----END PRIVATE KEY-----'\n>>>\nSUFFIX:\n<<<\nkeep\n>>>",
+        "Look for -----BEGIN PRIVATE KEY----- in the file.\nkeep",
+        "build failed\nExpected footer: -----END PRIVATE KEY-----\nready",
+        "-----BEGIN CERTIFICATE-----\nsample\n-----END CERTIFICATE-----",
+        "-----BEGIN PUBLIC KEY-----\nsample\n-----END PUBLIC KEY-----",
+    ] {
+        assert_eq!(redact::sensitive(text), text);
+    }
+}
+
+#[tokio::test]
+async fn private_key_tail_is_withheld_by_both_output_tools() {
+    let host = Host::default();
+    let ctx = context();
+    let tail = format!(
+        "{}-----END OPENSSH PRIVATE KEY-----\nready",
+        "sample\n".repeat(298)
+    );
+    configured(&host, "terminal", json!({"output":tail}));
+    configured(&host, "agent", json!({"active":true,"output":tail}));
+    for tool in ["get_terminal_output", "read_agent_output"] {
+        let result = run(&host, &ctx, tool, json!({"lines":300})).await;
+        assert_eq!(result["output"], "<REDACTED:private-key>\nready");
+    }
 }
