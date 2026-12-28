@@ -134,6 +134,8 @@ test("applies a retained draft that arrives during view creation after rename", 
   flush();
   const renamed = current as EditorView | null;
   expect(renamed?.state.doc.toString()).toBe("my draft");
+  if (renamed) undo(renamed);
+  expect(renamed?.state.doc.toString()).toBe("my draft");
   setSnapshot("reloaded");
   flush();
   expect(renamed?.state.doc.toString()).toBe("reloaded");

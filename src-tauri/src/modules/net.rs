@@ -211,7 +211,9 @@ async fn guarded_request(
     let headers = sanitize_headers(headers).map_err(permanent)?;
     // The address of a built-in provider is fixed and HTTPS proves who answers.
     // A proxy or VPN tool may resolve its name, often to a reserved address.
-    let built_in = parsed.scheme() == "https" && terax_ai::wire::is_built_in_host(host);
+    // Only an address someone entered may be private, so that flag tells them apart.
+    let built_in =
+        !allow_private && parsed.scheme() == "https" && terax_ai::wire::is_built_in_host(host);
     let ips = if built_in {
         Vec::new()
     } else {
@@ -303,20 +305,20 @@ fn provider_message(body: &serde_json::Value, secrets: &[String]) -> Option<Stri
     const MAX_CHARS: usize = 300;
     // Gemini and some compatible servers wrap the error in a list.
     let body = body.get(0).unwrap_or(body);
-    let mut message = [
+    let message = [
         &body["error"]["message"],
         &body["error"],
         &body["message"],
         &body["detail"],
     ]
     .into_iter()
-    .find_map(|value| value.as_str())?
-    .to_owned();
-    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
-        message = message.replace(secret.as_str(), "[key]");
-    }
+    .find_map(|value| value.as_str())?;
     let mut line = message.split_whitespace().collect::<Vec<_>>().join(" ");
     line.retain(|c| !c.is_control());
+    // Last, because a control character could have split the key.
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        line = line.replace(secret.as_str(), "[key]");
+    }
     if let Some((end, _)) = line.char_indices().nth(MAX_CHARS) {
         line.truncate(end);
         line.push('…');

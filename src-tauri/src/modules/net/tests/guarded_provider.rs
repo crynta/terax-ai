@@ -49,7 +49,7 @@ fn a_provider_error_says_what_went_wrong_and_never_shows_the_key() {
         assert_eq!(message(body).as_deref(), Some(text));
     }
     assert_eq!(
-        message(json!({"error": {"message": "Wrong key:\n sk-secret\u{7} "}})).as_deref(),
+        message(json!({"error": {"message": "Wrong key:\n sk-\u{7}secret\u{7} "}})).as_deref(),
         Some("Wrong key: [key]")
     );
     assert_eq!(

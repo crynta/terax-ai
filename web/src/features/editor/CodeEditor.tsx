@@ -1,5 +1,5 @@
 import { acceptCompletion } from "@codemirror/autocomplete";
-import { indentWithTab, isolateHistory } from "@codemirror/commands";
+import { indentWithTab, isolateHistory, undoDepth } from "@codemirror/commands";
 import { gotoLine } from "@codemirror/search";
 import {
   Annotation,
@@ -9,6 +9,7 @@ import {
   type Extension,
   Prec,
   type StateEffect,
+  Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
@@ -126,7 +127,13 @@ function applySnapshot(
       ),
       selection.mainIndex,
     ),
-    annotations: [externalContent.of(true), isolateHistory.of("full")],
+    annotations: [
+      externalContent.of(true),
+      isolateHistory.of("full"),
+      // Nothing was typed here yet. A draft that follows its renamed file must
+      // not be undone to the older text on disk.
+      Transaction.addToHistory.of(undoDepth(view.state) > 0),
+    ],
     effects,
   });
 }

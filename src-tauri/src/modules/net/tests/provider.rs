@@ -1,7 +1,7 @@
-use super::{build_client, profile_redirect, ClientKey, Profile, RedirectDecision};
+use super::{
+    build_client, profile_redirect, reached_directly, ClientKey, Profile, RedirectDecision,
+};
 use reqwest::Url;
-
-static PROXY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn credentials_and_request_bodies_stay_on_the_configured_origin() {
@@ -37,24 +37,17 @@ fn credentials_and_request_bodies_stay_on_the_configured_origin() {
 
 #[test]
 fn a_proxy_never_sees_a_local_model_or_an_address_someone_entered() {
-    let _env = PROXY.lock().unwrap();
-    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
-    let proxied = |profile, ips: &[&str]| {
+    let direct = |profile, ips: &[&str]| {
         let ips: Vec<_> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
-        let client = build_client(&ClientKey::new(profile, "example.test", &ips, true)).unwrap();
-        format!("{client:?}").contains("proxies:")
+        reached_directly(&ClientKey::new(profile, "example.test", &ips, true))
     };
-    let results = [
-        proxied(Profile::Provider, &[]),
-        proxied(Profile::Voice, &[]),
-        proxied(Profile::Stream, &["8.8.8.8"]),
-        proxied(Profile::Provider, &["8.8.8.8"]),
-        proxied(Profile::Voice, &["127.0.0.1"]),
-        proxied(Profile::Stream, &["192.168.1.4"]),
-        proxied(Profile::Ping, &["127.0.0.1"]),
-    ];
-    std::env::remove_var("HTTPS_PROXY");
-    assert_eq!(results, [true, true, true, false, false, false, false]);
+    assert!(!direct(Profile::Provider, &[]));
+    assert!(!direct(Profile::Voice, &[]));
+    assert!(!direct(Profile::Stream, &["8.8.8.8"]));
+    assert!(direct(Profile::Provider, &["8.8.8.8"]));
+    assert!(direct(Profile::Voice, &["127.0.0.1"]));
+    assert!(direct(Profile::Stream, &["192.168.1.4"]));
+    assert!(direct(Profile::Ping, &["127.0.0.1"]));
 }
 
 #[test]

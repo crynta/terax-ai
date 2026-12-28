@@ -202,17 +202,21 @@ fn redirect_policy(profile: Profile, allow_private: bool) -> reqwest::redirect::
     })
 }
 
+/// Without addresses the host is one of the built-in providers, reached the way
+/// the system says. A proxy could not reach a model on this computer or network,
+/// and it must not see what is sent to an address someone entered.
+fn reached_directly(key: &ClientKey) -> bool {
+    let entered = matches!(key.profile, Profile::Provider | Profile::Voice) && !key.ips.is_empty();
+    entered || key.ips.iter().any(|ip| ip_kind(*ip) != IpKind::Public)
+}
+
 fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if key.profile == Profile::Provider {
         builder = builder.read_timeout(PROVIDER_READ_TIMEOUT);
     }
-    // Without addresses the host is one of the built-in providers, reached the
-    // way the system says. A proxy could not reach a model on this computer or
-    // network, and it must not see what is sent to an address someone entered.
-    let entered = matches!(key.profile, Profile::Provider | Profile::Voice) && !key.ips.is_empty();
-    if entered || key.ips.iter().any(|ip| ip_kind(*ip) != IpKind::Public) {
+    if reached_directly(key) {
         builder = builder.no_proxy();
     }
     // Pin the resolver to the addresses that passed classification. Without
