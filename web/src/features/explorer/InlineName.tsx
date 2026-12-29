@@ -31,16 +31,13 @@ export function InlineName(props: {
       aria-label={props.placeholder ?? "Rename"}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (
-          event.isComposing ||
-          (event.key !== "Enter" && event.key !== "Escape")
-        )
-          return;
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" && event.key !== "Escape") return;
         event.preventDefault();
         finish(event.key === "Enter");
       }}
       onBlur={() => finish(true)}
-      class="min-w-0 flex-1 truncate rounded-sm border border-border bg-background px-1.5 py-0.5 text-xs text-foreground outline-none ring-0 focus:border-ring"
+      class="-ml-1.5 h-5.5 min-w-0 flex-1 truncate rounded-sm border border-border bg-background px-[5px] text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
     />
   );
 }

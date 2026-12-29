@@ -154,6 +154,12 @@ impl ToolHost for RecordedHost {
                 json!({"op":"write","path":path,"content":content})
             }
             HostRequest::ReadFile { path } => json!({"op":"read","path":path}),
+            HostRequest::AgentSpawn { prompt } => {
+                json!({"op":"agent_spawn","session":ctx.session_id,"prompt":prompt})
+            }
+            HostRequest::AgentSend { instruction } => {
+                json!({"op":"agent_send","session":ctx.session_id,"instruction":instruction})
+            }
             HostRequest::Preview { url } => json!({"op":"preview","url":url}),
             HostRequest::ShellRun { command, .. } => json!({"op":"run","command":command}),
             HostRequest::BackgroundSpawn { command, cwd } => {
@@ -178,7 +184,11 @@ impl ToolHost for RecordedHost {
         {
             return Box::pin(async move { Err(message.into()) });
         }
-        self.fixture.call(ctx, request, cancel)
+        match request {
+            HostRequest::AgentSpawn { .. } => Box::pin(async { Ok(json!({"ok":true,"tab_id":7})) }),
+            HostRequest::AgentSend { .. } => Box::pin(async { Ok(json!({"ok":true})) }),
+            other => self.fixture.call(ctx, other, cancel),
+        }
     }
 }
 
@@ -197,6 +207,93 @@ impl RecordedHost {
 async fn invoke_tool(host: &dyn ToolHost, ctx: &ToolContext, tool: &str, input: Value) -> Value {
     let (_token, cancel) = watch::channel(false);
     execute(host, ctx, tool, input, true, cancel).await
+}
+
+#[test]
+fn absolute_paths_keep_their_roots_and_relative_paths_use_the_terminal_cwd() {
+    for path in ["/tmp/a", r"C:\work\a", "D:/work/a", r"\\server\share\a"] {
+        assert_eq!(files::resolve_path(path, None).unwrap(), path);
+        assert_eq!(files::resolve_path(path, Some("/other")).unwrap(), path);
+    }
+    for (cwd, expected) in [
+        ("/", "/a"),
+        ("/project/", "/project/a"),
+        (r"C:\work", r"C:\work\a"),
+        (r"C:\", r"C:\a"),
+        ("D:/work", "D:/work/a"),
+    ] {
+        assert_eq!(files::resolve_path("a", Some(cwd)).unwrap(), expected);
+    }
+    for cwd in [None, Some("")] {
+        assert!(files::resolve_path("relative", cwd).is_err());
+    }
+}
+
+#[tokio::test]
+async fn managed_agent_requests_keep_the_session_and_dispatch_one_instruction() {
+    let host = RecordedHost::default();
+    let ctx = context();
+    let start = json!({"prompt":"Check the build"});
+    let (_token, cancel) = watch::channel(false);
+    let refused = execute(
+        &host,
+        &ctx,
+        "spawn_coding_agent",
+        start.clone(),
+        false,
+        cancel,
+    )
+    .await;
+    error(&refused, "approval");
+    assert!(host.operations("agent_spawn").is_empty());
+    let spawned = invoke_tool(&host, &ctx, "spawn_coding_agent", start).await;
+    assert_eq!(spawned["tab_id"], 7);
+    assert_eq!(
+        host.operations("agent_spawn"),
+        [json!({
+            "op":"agent_spawn","session":"session-a","prompt":"Check the build"
+        })]
+    );
+
+    let send = json!({"instruction":"  Check the log \r\n  then summarize  "});
+    assert_eq!(
+        invoke_tool(&host, &ctx, "send_to_agent", send).await["ok"],
+        true
+    );
+    for instruction in [" \r\n ", "two\tparts", "invalid\u{7f}"] {
+        let reply = invoke_tool(
+            &host,
+            &ctx,
+            "send_to_agent",
+            json!({"instruction":instruction}),
+        )
+        .await;
+        assert!(reply["error"].is_string());
+    }
+    assert_eq!(
+        host.operations("agent_send"),
+        [json!({
+            "op":"agent_send","session":"session-a","instruction":"Check the log then summarize"
+        })]
+    );
+}
+
+#[tokio::test]
+async fn inactive_and_private_agents_never_return_terminal_text() {
+    let host = Host::default();
+    let ctx = context();
+    configured(&host, "agent", json!({"active":false}));
+    let inactive = run(&host, &ctx, "read_agent_output", json!({})).await;
+    assert_eq!(inactive, json!({"active":false}));
+    configured(
+        &host,
+        "agent",
+        json!({
+            "active":true,"private":true,"output":"private text","rounds":2
+        }),
+    );
+    let private = run(&host, &ctx, "read_agent_output", json!({})).await;
+    assert_eq!(private, json!({"active":true,"output":"","rounds":2}));
 }
 
 #[tokio::test]

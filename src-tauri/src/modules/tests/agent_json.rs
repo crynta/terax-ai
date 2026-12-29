@@ -258,3 +258,13 @@ fn array_lookup_reports_absence() {
     );
     assert_eq!(array_at("not json", &["hooks"]), None);
 }
+
+#[test]
+fn review_of_equal_length_replacement_never_discloses_foreign_array_values() {
+    let before = r#"{"hooks":{"Stop":[{"id":"ours","version":0},{"token":"PRIVATE"}]}}"#;
+    let after = upsert_ours(before, 1);
+    let review = additions(before, &after).unwrap().join("\n");
+    assert!(review.contains("version"));
+    assert!(!review.contains("PRIVATE"));
+    assert!(!review.contains("token"));
+}

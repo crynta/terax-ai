@@ -1,6 +1,11 @@
 import { Key } from "@terax/ghostty-core/protocol";
 import { describe, expect, it } from "vitest";
-import { baseTextForCode, KEY_MAP, unshiftedCodepoint } from "../../../ghostty/input/keyTable";
+import {
+  baseTextForCode,
+  KEY_MAP,
+  numpadFunctionKey,
+  unshiftedCodepoint,
+} from "../../../ghostty/input/keyTable";
 
 describe("KEY_MAP", () => {
   it("maps the generated runs to the keys of the same name", () => {
@@ -79,6 +84,33 @@ describe("KEY_MAP", () => {
     expect(KEY_MAP.NumpadAdd).toBe(Key.KP_PLUS);
     expect(KEY_MAP.ShiftRight).toBe(Key.SHIFT_RIGHT);
     expect(KEY_MAP.CapsLock).toBeUndefined();
+  });
+});
+
+describe("numpadFunctionKey", () => {
+  it.each([
+    ["Insert", "Numpad0", Key.INSERT],
+    ["End", "Numpad1", Key.END],
+    ["ArrowDown", "Numpad2", Key.DOWN],
+    ["PageDown", "Numpad3", Key.PAGE_DOWN],
+    ["ArrowLeft", "Numpad4", Key.LEFT],
+    ["Clear", "Numpad5", Key.NUMPAD_BEGIN],
+    ["ArrowRight", "Numpad6", Key.RIGHT],
+    ["Home", "Numpad7", Key.HOME],
+    ["ArrowUp", "Numpad8", Key.UP],
+    ["PageUp", "Numpad9", Key.PAGE_UP],
+    ["Delete", "NumpadDecimal", Key.DELETE],
+  ])("reads %s on %s as the navigation key", (key, code, expected) => {
+    expect(numpadFunctionKey({ key, code })).toBe(expected);
+  });
+
+  it("keeps the keypad key when the numpad types a character", () => {
+    expect(numpadFunctionKey({ key: "1", code: "Numpad1" })).toBeNull();
+    expect(numpadFunctionKey({ key: ".", code: "NumpadDecimal" })).toBeNull();
+  });
+
+  it("only reinterprets the numpad", () => {
+    expect(numpadFunctionKey({ key: "End", code: "End" })).toBeNull();
   });
 });
 
