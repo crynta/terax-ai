@@ -467,7 +467,7 @@ pub fn resolve_path(path: &str, _workspace: &WorkspaceEnv) -> PathBuf {
 /// are alphanumeric with `.`, `_`, `-` separators (e.g. `Ubuntu-22.04`). Reject
 /// anything that could traverse out of the `\\wsl.localhost\<distro>\` prefix
 /// (`..`, `\`, `/`, `:`, `?`, `*`, control bytes) or empty names.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn is_safe_distro_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 255 {
         return false;
@@ -542,7 +542,7 @@ pub fn wsl_path_to_host(distro: &str, path: &str) -> PathBuf {
     wsl_drvfs_to_windows(path).unwrap_or_else(|| wsl_path_to_unc(distro, path))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn decode_command_output(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         if !bytes.as_chunks::<2>().0.iter().any(|pair| pair[1] == 0) {
@@ -563,7 +563,7 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn looks_utf16le(bytes: &[u8]) -> bool {
     let (pairs, tail) = bytes.as_chunks::<2>();
     if pairs.is_empty() || !tail.is_empty() {
@@ -611,7 +611,7 @@ fn run_wsl(args: &[&str]) -> Result<Vec<u8>, String> {
     listing_output(out)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn listing_output(out: crate::modules::proc::capture::Captured) -> Result<Vec<u8>, String> {
     if out.timed_out {
         return Err("WSL took too long to list distributions.".into());
@@ -666,11 +666,11 @@ pub(crate) fn normalize_wsl_value(output: String, fallback: &str) -> String {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const INVALID_LISTING: &str =
     "The WSL distribution list is invalid or changed. Refresh and try again.";
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn decode_listing(bytes: &[u8]) -> Result<String, String> {
     let text = if let Some(body) = bytes
         .strip_prefix(b"\xff\xfe")
@@ -694,7 +694,7 @@ fn decode_listing(bytes: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn distro_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
@@ -710,7 +710,7 @@ fn distro_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn distro_catalog(
     run: &impl Fn(&[&str]) -> Result<Vec<u8>, String>,
 ) -> Result<(Vec<String>, Option<String>), String> {
@@ -750,7 +750,7 @@ fn distro_catalog(
     Ok((names, default))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn list_distros(
     run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<WslDistro>, String> {
@@ -790,7 +790,7 @@ pub async fn wsl_list_distros() -> Result<Vec<WslDistro>, String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn default_distro(
     run: impl Fn(&[&str]) -> Result<Vec<u8>, String>,
 ) -> Result<Option<String>, String> {
@@ -868,8 +868,8 @@ printf %s "$shell""#;
     Ok(normalize_wsl_value(out, "/bin/sh"))
 }
 
-#[cfg(all(test, windows))]
-mod tests {
+#[cfg(test)]
+mod distro_tests {
     use super::*;
 
     fn listing<'a>(
@@ -981,7 +981,6 @@ mod tests {
                 exit_code,
                 timed_out,
                 stdout_truncated,
-                stdout_eof: true,
                 stderr_truncated,
             })
             .unwrap_err();
@@ -1159,6 +1158,11 @@ mod tests {
         assert!(!is_safe_distro_name(""));
         assert!(!is_safe_distro_name(".hidden"));
     }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
 
     #[test]
     fn wsl_path_to_unc_blocks_traversal_distro() {
