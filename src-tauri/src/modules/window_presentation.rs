@@ -116,6 +116,15 @@ pub mod macos {
             (previous, guard.update(change))
         };
         let Some(next) = next else { return };
+        if previous.hidden() != next.hidden() || previous.sleeping != next.sleeping {
+            app.state::<crate::modules::state_stream::StateStream>()
+                .attention_update(|l| {
+                    l.hide(next.hidden(), crate::modules::attention::now());
+                    if next.sleeping {
+                        l.sleep();
+                    }
+                });
+        }
         // Applied natively, with no frontend round trip: hidden terminals
         // switch to the occluded delivery cadence the moment the OS says so.
         if previous.hidden() != next.hidden() {

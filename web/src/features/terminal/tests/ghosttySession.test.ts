@@ -9,6 +9,7 @@ import {
   interruptGhosttySession,
   mountGhosttySession,
   submitToGhosttySession,
+  typeIntoGhosttySession,
   whenGhosttySessionReady,
   writeToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -67,7 +68,13 @@ const failedFallback = vi.hoisted(() => ({
   dispose: vi.fn(),
 }));
 const core = vi.hoisted(() => ({
-  model: { cols: 80, rows: 24, dispose: vi.fn(), selectionTextAsync: vi.fn() },
+  model: {
+    cols: 80,
+    rows: 24,
+    dispose: vi.fn(),
+    selectionTextAsync: vi.fn(),
+    modes: vi.fn(() => ({ bracketedPaste: true, alternateScreen: false })),
+  },
   setPaneVisible: vi.fn(() => true),
 }));
 const native = vi.hoisted(() => vi.fn(async () => core));
@@ -112,9 +119,11 @@ vi.mock("@/features/terminal/ghostty/webgl/WebGlTerminalSurface", () => ({
   },
 }));
 const cancelPendingPastes = vi.hoisted(() => vi.fn());
+const paste = vi.hoisted(() => vi.fn());
 vi.mock("@/features/terminal/ghostty/input/GhosttyInputController", () => ({
   GhosttyInputController: class {
     cancelPendingPastes = cancelPendingPastes;
+    paste = paste;
     dispose() {}
     constructor(options: { onCopy: () => boolean }) {
       clipboard.onCopy = options.onCopy;
@@ -492,4 +501,25 @@ it("drops a history write when its leaf loses focus before the prompt guard runs
   } finally {
     guard.mockRestore();
   }
+});
+
+it("types dictated words into a pane that is out of sight and leaves the keyboard alone", async () => {
+  expect(typeIntoGhosttySession(leafId, "hello ")).toBe(false);
+  mount(document.createElement("div")).setPresentation(false, false);
+  expect(await whenGhosttySessionReady(leafId)).toBe(true);
+  renderer.focus.mockClear();
+  paste.mockClear();
+  expect(typeIntoGhosttySession(leafId, "hello ")).toBe(true);
+  core.model.modes.mockReturnValueOnce({
+    bracketedPaste: false,
+    alternateScreen: false,
+  });
+  expect(typeIntoGhosttySession(leafId, "shell ")).toBe(true);
+  core.model.modes.mockReturnValueOnce({
+    bracketedPaste: false,
+    alternateScreen: true,
+  });
+  expect(typeIntoGhosttySession(leafId, "less ")).toBe(false);
+  expect(paste.mock.calls).toEqual([["hello "], ["shell "]]);
+  expect(renderer.focus).not.toHaveBeenCalled();
 });

@@ -35,6 +35,7 @@ export type ScreenUniformState = {
    */
   readonly shiftY: number;
   readonly textBlinkVisible: boolean;
+  readonly belowBackground?: boolean;
   readonly searchActive: boolean;
   readonly cursor: CursorRect | null;
   readonly cursorColor: readonly [number, number, number];
@@ -80,7 +81,7 @@ export class ScreenUniform {
     uints[SCREEN_OFFSET.cellSize / 4 + 1] = state.cellHeight;
     uints[SCREEN_OFFSET.dims / 4] = state.cols;
     uints[SCREEN_OFFSET.dims / 4 + 1] = state.rows;
-    let flags = 0;
+    let flags = state.belowBackground ? 32 : 0;
     if (state.textBlinkVisible) flags |= SCREEN_FLAG_TEXT_BLINK_VISIBLE;
     if (state.searchActive) flags |= SCREEN_FLAG_SEARCH_ACTIVE;
     if (state.selection.active) flags |= SCREEN_FLAG_SELECTION_ACTIVE;

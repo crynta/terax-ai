@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { flattenCubic, SpriteMask } from "../../../../ghostty/gpu/builtin/SpriteMask";
+import {
+  flattenCubic,
+  SpriteMask,
+} from "../../../../ghostty/gpu/builtin/SpriteMask";
 
 function sum(mask: SpriteMask): number {
   return mask.data.reduce((total, value) => total + value, 0) / 255;

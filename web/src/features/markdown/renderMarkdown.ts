@@ -220,21 +220,9 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   } else {
     pre.textContent = text;
     void import("@/core/codeHighlight")
-      .then(({ highlight }) =>
-        options.signal.aborted ? null : highlight(text, lower),
+      .then(({ highlightInto }) =>
+        highlightInto(pre, text, lower, () => options.signal.aborted),
       )
-      .then((nodes) => {
-        if (!nodes || options.signal.aborted) return;
-        const highlighted = document.createDocumentFragment();
-        for (const node of nodes) {
-          highlighted.append(
-            node.kind === "break"
-              ? document.createTextNode("\n")
-              : element("span", node.cls, node.value),
-          );
-        }
-        pre.replaceChildren(highlighted);
-      })
       .catch(() => {});
   }
   const body = element(

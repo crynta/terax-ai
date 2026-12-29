@@ -250,3 +250,70 @@ it("ignores an earlier repository response and refreshes watched HEAD changes", 
     null,
   );
 });
+
+it("says how far a search reached and continues it in older commits", async () => {
+  commands.gitHistoryPage
+    .mockResolvedValueOnce(
+      page(
+        Array.from({ length: 30 }, (_, index) => commit(index)),
+        cursor,
+      ),
+    )
+    .mockResolvedValueOnce(page([commit(99)]));
+  let search: PaneCapabilities["git-history"]["search"];
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={null}
+      active
+      onOpenFile={vi.fn()}
+      registerCapabilities={(capabilities) => {
+        search = capabilities.search;
+        return () => {};
+      }}
+    />
+  ));
+  await view.findByText("Commit subject 1");
+  search?.setQuery("subject 99");
+  flush();
+  expect(
+    await view.findByText(/No match in\s+the last\s+30\s+commits/),
+  ).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Search older" }));
+  expect(await view.findByRole("button", { name: /subject 99/ })).toBeTruthy();
+  search?.setQuery("nothing");
+  flush();
+  expect(view.getByText("No commits match")).toBeTruthy();
+});
+
+it("is one stop for Tab and moves through the commits with the arrows", async () => {
+  commands.gitHistoryPage.mockResolvedValue(
+    page(Array.from({ length: 12 }, (_, index) => commit(index))),
+  );
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={null}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  const row = async (index: number) =>
+    (await view.findByText(`Commit subject ${index}`)).closest("button");
+  const tabStops = () => view.container.querySelectorAll('[tabindex="0"]');
+  (await row(0))?.focus();
+  expect(tabStops()).toHaveLength(1);
+  for (const [key, index] of [
+    ["ArrowDown", 1],
+    ["ArrowDown", 2],
+    ["ArrowUp", 1],
+    ["Home", 0],
+    ["ArrowUp", 0],
+  ] as const) {
+    fireEvent.keyDown(document.activeElement as Element, { key });
+    flush();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.activeElement).toBe(await row(index));
+    expect(tabStops()).toHaveLength(1);
+  }
+});

@@ -1,13 +1,10 @@
 import { commands, type SearchHit, type WorkspaceEnv } from "@/core/commands";
-import { FileIcon } from "@/ui/FileIcon";
+import { errorText } from "@/core/errorText";
+import { FileIcon, FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { ScrollArea } from "@/ui/scroll-area";
-import {
-  Cancel01Icon,
-  Folder01Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 
 export function ExplorerSearch(props: {
@@ -19,6 +16,7 @@ export function ExplorerSearch(props: {
   setQuery(query: string): void;
   onClose(): void;
   onOpenFile(path: string): void;
+  onReveal(path: string): void;
   onMenu(event: MouseEvent | KeyboardEvent, hit: SearchHit): void;
 }) {
   let input!: HTMLInputElement;
@@ -69,7 +67,7 @@ export function ExplorerSearch(props: {
               setSearching(false);
               setHits([]);
               setTruncated(false);
-              setError(String(failure));
+              setError(errorText(failure));
             },
           );
       }, 300);
@@ -89,7 +87,9 @@ export function ExplorerSearch(props: {
   );
 
   function open(hit: SearchHit | undefined) {
-    if (hit && !hit.is_dir) props.onOpenFile(hit.path);
+    if (!hit) return;
+    if (hit.is_dir) props.onReveal(hit.path);
+    else props.onOpenFile(hit.path);
   }
 
   return (
@@ -108,7 +108,7 @@ export function ExplorerSearch(props: {
           value={props.query}
           onInput={(event) => props.setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.isComposing) return;
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
@@ -140,7 +140,7 @@ export function ExplorerSearch(props: {
               props.setQuery("");
               input.focus();
             }}
-            class="absolute top-1/2 right-3.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="absolute top-1/2 right-3.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
             aria-label="Clear search"
           >
             <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -155,7 +155,7 @@ export function ExplorerSearch(props: {
               fallback={
                 <div
                   class={[
-                    "px-3 py-2 text-[11px]",
+                    "px-3 py-1 text-xs",
                     error() ? "text-destructive" : "text-muted-foreground",
                   ]}
                 >
@@ -181,37 +181,33 @@ export function ExplorerSearch(props: {
                       if (Date.now() - lastKeyboard > 250) setSelected(index());
                     }}
                     class={[
-                      "flex w-full items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors",
+                      "flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-[13px] outline-none focus-visible:bg-accent",
                       index() === selected()
                         ? "bg-accent text-foreground"
-                        : "text-foreground/80 hover:bg-accent/50",
+                        : "text-foreground/85",
                     ]}
                     title={hit().path}
                   >
                     <Show
                       when={hit().is_dir}
                       fallback={
-                        <FileIcon name={hit().name} class="size-3.5 shrink-0" />
+                        <FileIcon name={hit().name} class="size-4 shrink-0" />
                       }
                     >
-                      <Icon
-                        icon={Folder01Icon}
-                        size={13}
-                        strokeWidth={1.75}
-                        class="shrink-0 text-muted-foreground"
-                      />
+                      <FolderIcon name={hit().name} class="size-4 shrink-0" />
                     </Show>
                     <span class="truncate">{hit().name}</span>
-                    <span class="ml-auto truncate text-[10px] text-muted-foreground">
-                      {hit().rel}
+                    <span class="min-w-0 flex-1 truncate text-right text-[11px] text-muted-foreground">
+                      {hit().rel.slice(0, -hit().name.length - 1)}
                     </span>
                   </button>
                 )}
               </For>
             </Show>
             <Show when={truncated() && hits().length}>
-              <div class="px-3 py-1.5 text-[10px] text-muted-foreground">
-                Showing partial results — refine your query.
+              <div class="px-3 py-1.5 text-xs text-muted-foreground">
+                Only the first {hits().length} are shown. Type more to narrow it
+                down.
               </div>
             </Show>
           </div>

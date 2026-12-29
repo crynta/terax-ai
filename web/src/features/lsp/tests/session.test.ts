@@ -33,8 +33,10 @@ const range = {
 
 function fakeServer(
   definition = { uri: "file:///project/definition.ts", range },
+  options: { deferInitialize?: boolean } = {},
 ) {
   let receive: Channel<ArrayBuffer>;
+  let finishInitialize: (() => void) | undefined;
   const messages: Packet[] = [];
   const publish = (message: Packet) => {
     const frame = new TextEncoder().encode(
@@ -61,17 +63,20 @@ function fakeServer(
     const message: Packet = JSON.parse(text);
     messages.push(message);
     if (message.method === "initialize") {
-      publish({
-        id: message.id,
-        result: {
-          capabilities: {
-            documentFormattingProvider: true,
-            definitionProvider: true,
-            referencesProvider: true,
-            textDocumentSync: 2,
+      const respond = () =>
+        publish({
+          id: message.id,
+          result: {
+            capabilities: {
+              documentFormattingProvider: true,
+              definitionProvider: true,
+              referencesProvider: true,
+              textDocumentSync: 2,
+            },
           },
-        },
-      });
+        });
+      if (options.deferInitialize) finishInitialize = respond;
+      else respond();
     }
     if (message.method === "textDocument/formatting")
       publish({ id: message.id, result: [{ range, newText: "let" }] });
@@ -101,6 +106,7 @@ function fakeServer(
     kill,
     publish,
     messages,
+    finishInitialize: () => finishInitialize?.(),
   };
 }
 
@@ -255,6 +261,49 @@ describe("editor language server", () => {
       ]),
     );
     expect(server.kill).toHaveBeenCalledWith(42);
+  });
+
+  it("keeps a pending document alive while another project opens", async () => {
+    const server = fakeServer(undefined, { deferInitialize: true });
+    const other = fakeServer();
+    const service = controller(
+      server,
+      async (path) => (path === file ? "/project" : "/other"),
+      vi
+        .fn()
+        .mockResolvedValueOnce(server.transport)
+        .mockResolvedValueOnce(other.transport),
+    );
+    let settled = false;
+    const opening = service.acquireDocExtension(doc(file)).then((opened) => {
+      settled = true;
+      return opened;
+    });
+    await vi.waitFor(() =>
+      expect(
+        server.messages.some(({ method }) => method === "initialize"),
+      ).toBe(true),
+    );
+    const now = Date.now;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => now() + 11_000);
+    try {
+      const second = await service.acquireDocExtension(
+        doc("/other/file.ts", 2),
+      );
+      expect(second).not.toBeNull();
+      expect(settled).toBe(false);
+      expect(server.kill).not.toHaveBeenCalled();
+      server.finishInitialize();
+      const handle = await opening;
+      expect(handle).not.toBeNull();
+      handle?.release();
+      second?.release();
+    } finally {
+      clock.mockRestore();
+      await service.dispose();
+    }
   });
 
   it.each([
