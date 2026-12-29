@@ -1,6 +1,9 @@
 import { CellFlags } from "@terax/ghostty-core/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasIntrinsicColor, WebGlGlyphAtlas } from "../../../ghostty/webgl/WebGlGlyphAtlas";
+import {
+  hasIntrinsicColor,
+  WebGlGlyphAtlas,
+} from "../../../ghostty/webgl/WebGlGlyphAtlas";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -67,8 +70,12 @@ describe("WebGlGlyphAtlas procedural glyphs", () => {
       throw new Error("chunk missing");
     });
     try {
-      const { WebGlGlyphAtlas: FreshAtlas } = await import("../../../ghostty/webgl/WebGlGlyphAtlas");
-      const { loadLazyBuiltin } = await import("../../../ghostty/gpu/builtin/lazyGlyphs");
+      const { WebGlGlyphAtlas: FreshAtlas } = await import(
+        "../../../ghostty/webgl/WebGlGlyphAtlas"
+      );
+      const { loadLazyBuiltin } = await import(
+        "../../../ghostty/gpu/builtin/lazyGlyphs"
+      );
       const fillText = vi.fn();
       const gl = createWebGlHarness(vi.fn(), vi.fn(), fillText);
       const atlas = new FreshAtlas(gl, METRICS, 1);
@@ -160,9 +167,10 @@ describe("WebGlGlyphAtlas neighbour-aware glyphs", () => {
     const gl = createWebGlHarness(vi.fn(), vi.fn());
     const atlas = new WebGlGlyphAtlas(gl, METRICS, 1);
     for (const codepoint of [65, 0xe0a0, 0xe0d6, 0x4e2d]) {
-      expect(atlas.glyph(codepoint, null, 0, false), codepoint.toString(16)).toBe(
-        atlas.glyph(codepoint, null, 0, true),
-      );
+      expect(
+        atlas.glyph(codepoint, null, 0, false),
+        codepoint.toString(16),
+      ).toBe(atlas.glyph(codepoint, null, 0, true));
     }
     atlas.dispose();
   });

@@ -97,9 +97,7 @@ export function terminalBackendFor(
 }
 
 /** Why new terminals draw with the renderer they do, for the diagnostics readout. */
-export function terminalRendererReport(
-  setting: TerminalRenderer = "auto",
-) {
+export function terminalRendererReport(setting: TerminalRenderer = "auto") {
   const resolved = terminalBackendFor(setting);
   const wanted: TerminalBackendKind =
     setting === "webgl"

@@ -9,7 +9,7 @@ export async function listenForAgentNotificationEffects(
   const unlisten = await getCurrentWebviewWindow().listen<NotificationEffect>(
     "terax:agent-notification-effect",
     ({ payload }) => {
-      if (!active || payload.delivery === "bell") return;
+      if (!active) return;
       if (payload.sound) {
         void import("@/features/agents/lib/sound")
           .then(({ playAgentNotificationSound }) => {

@@ -19,6 +19,7 @@ import { NativeCellView } from "./nativeCells";
 import {
   type NativeFrame,
   type NativeFrameMetadata,
+  type TerminalImages,
   ROW_SPACE_BOUNDS,
 } from "./nativeFrame";
 
@@ -146,6 +147,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       this.send({ kind: "scrollback", lines: Math.max(0, Math.floor(limit)) });
   }
 
+  images?: TerminalImages;
   apply(frame: NativeFrame): void {
     if (this.disposed) return;
     if (!this.paneVisible || this.awaitingReset) {
@@ -163,6 +165,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     const cursor = frame.cursor;
     const prior = old?.cursor ?? EMPTY_CURSOR;
     if (
+      !frame.images &&
       !frame.rowCount &&
       !frame.linksReset &&
       !frame.glyphs.length &&
@@ -178,6 +181,13 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       !resized
     )
       return;
+    if (frame.images) {
+      const { bitmaps, live, placements } = frame.images;
+      for (const [id, bitmap] of this.images?.bitmaps ?? [])
+        if (live.has(id) && !bitmaps.has(id)) bitmaps.set(id, bitmap);
+      this.images =
+        bitmaps.size || placements.length ? { bitmaps, placements } : undefined;
+    }
     if (frame.full) this.full = true;
     if (epochChanged || frame.glyphs[0]?.id === 1) {
       this.glyphs.length = 0;
@@ -441,6 +451,7 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     this.awaitingReset = !this.paneVisible;
     this.soa = null;
     this.frame = null;
+    this.images = undefined;
     if (this.grid !== EMPTY_GRID) {
       if (spareGrids.length === 3) spareGrids.shift();
       spareGrids.push(new WeakRef(this.grid));

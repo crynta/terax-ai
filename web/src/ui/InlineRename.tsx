@@ -37,6 +37,7 @@ export function InlineRename(props: {
       ]}
       onKeyDown={(event) => {
         event.stopPropagation();
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key !== "Enter" && event.key !== "Escape") return;
         event.preventDefault();
         finish(event.key === "Enter");

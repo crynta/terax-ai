@@ -247,7 +247,9 @@ fn fragment_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     local.x = local.x + screen.cell_size.x;
     span_width = 2u * screen.cell_size.x;
   }
-  return vec4f(decoration_color(record, background, local, span_width), 1.0);
+  let color = decoration_color(record, background, local, span_width);
+  if ((screen.flags & 32u) != 0u && all(abs(color - screen.theme_background.rgb) < vec3f(0.001))) { discard; }
+  return vec4f(color, 1.0);
 }
 `;
 

@@ -14,8 +14,9 @@ export function createAssetGrant(
   workspace: Accessor<WorkspaceEnv | null>,
 ) {
   const [attempt, setAttempt] = createSignal(0);
+  const stablePath = createMemo(path);
   const request = createMemo(() => ({
-    path: path(),
+    path: stablePath(),
     workspace: workspace(),
     attempt: attempt(),
   }));

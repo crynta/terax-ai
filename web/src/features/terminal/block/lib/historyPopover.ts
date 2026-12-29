@@ -161,7 +161,8 @@ export function historyPopover(fetch: Fetcher) {
   const upOrOpen = (view: EditorView): boolean => {
     const h = view.state.field(historyField);
     if (h) {
-      if (h.index > 0) dispatch(view, { ...h, index: h.index - 1 });
+      if (h.index < h.items.length - 1)
+        dispatch(view, { ...h, index: h.index + 1 });
       return true;
     }
     const head = view.state.selection.main.head;
@@ -174,8 +175,8 @@ export function historyPopover(fetch: Fetcher) {
   const downOrClose = (view: EditorView): boolean => {
     const h = view.state.field(historyField);
     if (!h) return false;
-    if (h.index >= h.items.length - 1) dispatch(view, null);
-    else dispatch(view, { ...h, index: h.index + 1 });
+    if (h.index === 0) dispatch(view, null);
+    else dispatch(view, { ...h, index: h.index - 1 });
     return true;
   };
 
