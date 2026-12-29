@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { LSP_SERVER_FOUND } from "@/core/lspPresets";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { toast } from "@/ui/toast";
 import defaults from "../../../../../src-tauri/crates/terax-state/src/settings/tests/fixtures/defaults.json";
 import { createEditorLsp, LspProvider, useLspRuntime } from "../editorLsp";
@@ -26,6 +26,8 @@ vi.mock("@/core/commands", () => ({
     lspResolveRoot: vi.fn(),
   },
 }));
+
+beforeAll(() => import("@/ui/AnchoredPopover"));
 
 afterEach(() => {
   cleanup();
