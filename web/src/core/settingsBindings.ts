@@ -6,6 +6,12 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
+	settingsAgentSetup: (agent: string, remove: boolean, revision: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Preview_Serialize>("settings_agent_setup", { agent, remove, revision }, options),
+	/**
+	 *  `enabled` of null only reads. False removes our entry. True writes nothing
+	 *  to Claude's settings: it lets the next reviewed setup add the entry.
+	 */
+	settingsClaudeStatusLine: (enabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<StatusLineState>("settings_claude_status_line", { enabled }, options),
 	settingsAssistantLibrary: (edit: AssistantLibraryEdit | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_assistant_library", { edit }, options),
 	settingsEditEndpoint: (id: string, edit: EndpointEdit, durable: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_edit_endpoint", { id, edit, durable }, options),
 	settingsKeyMasks: (service: string, accounts: string[], options?: InvokeOptions) => __TAURI_INVOKE<(string | null)[]>("settings_key_masks", { service, accounts }, options),
@@ -31,7 +37,67 @@ export type AssistantLibrarySnapshot = {
 	snippets: PromptSnippet[],
 };
 
+export type Change = {
+	path: string,
+	edits: string[],
+};
+
 export type EndpointEdit = { kind: "add" } | { kind: "name"; value: string } | { kind: "baseURL"; value: string } | { kind: "modelId"; value: string } | { kind: "contextLimit"; value: number | null } | { kind: "remove" };
+
+/**  Whether the plan adds the entry that tells Claude's limits. */
+export type LimitsChange = "none" | "added" |
+/**  The rest of the setup is already in place. */
+"only";
+
+export type OpenSession = OpenSession_Serialize | OpenSession_Deserialize;
+
+export type OpenSession_Deserialize = {
+	ptyId?: number | null,
+	tabId?: number | null,
+	title: string,
+	cwd?: string | null,
+	/**
+	 *  A known session gets an exact resume command. An unresolved identity gets
+	 *  the provider picker command, never an id guessed from a display title.
+	 */
+	command: string,
+	exact: boolean,
+};
+
+export type OpenSession_Serialize = {
+	ptyId: number | null,
+	tabId: number | null,
+	title: string,
+	cwd: string | null,
+	/**
+	 *  A known session gets an exact resume command. An unresolved identity gets
+	 *  the provider picker command, never an id guessed from a display title.
+	 */
+	command: string,
+	exact: boolean,
+};
+
+export type Preview = Preview_Serialize | Preview_Deserialize;
+
+export type Preview_Deserialize = {
+	limits: LimitsChange,
+	installed: boolean,
+	revision: string,
+	files: Change[],
+	replacements: number,
+	coordination: boolean,
+	status?: SetupStatus_Deserialize | null,
+};
+
+export type Preview_Serialize = {
+	limits: LimitsChange,
+	installed: boolean,
+	revision: string,
+	files: Change[],
+	replacements: number,
+	coordination: boolean,
+	status: SetupStatus_Serialize | null,
+};
 
 export type PromptSnippet = {
 	id: string,
@@ -40,3 +106,27 @@ export type PromptSnippet = {
 	description: string,
 	content: string,
 };
+
+export type SetupState = "notInstalled" | "tooOld" | "notSignedIn" | "ready" | "needsUpdate" | "setUp" | "changed" | "needsSession" | "unavailable";
+
+export type SetupStatus = SetupStatus_Serialize | SetupStatus_Deserialize;
+
+export type SetupStatus_Deserialize = {
+	state: SetupState,
+	reason: string,
+	action: string,
+	canApply: boolean,
+	sessions: OpenSession_Deserialize[],
+};
+
+export type SetupStatus_Serialize = {
+	state: SetupState,
+	reason: string,
+	action: string,
+	canApply: boolean,
+	sessions: OpenSession_Serialize[],
+};
+
+export type StatusLineState = "off" | "on" |
+/**  Someone else's entry, or ours after the person changed it. */
+"theirs" | "unavailable";

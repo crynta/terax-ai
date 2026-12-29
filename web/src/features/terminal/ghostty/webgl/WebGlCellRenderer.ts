@@ -172,6 +172,8 @@ export class WebGlCellRenderer {
   private contextRecoveryCount = 0;
   private backingStoreResizeCount = 0;
   private blinkingRowCount = 0;
+  private pictures?: ReturnType<typeof import("../ImageRenderer").glImages>;
+  private loadingPictures = false;
   private disposed = false;
   private onContextRestored: (() => void) | null = null;
   private onContextFailure: ((error: Error) => void) | null = null;
@@ -227,6 +229,8 @@ export class WebGlCellRenderer {
   }
 
   detach(): void {
+    this.pictures?.dispose();
+    this.pictures = undefined;
     this.canvas.remove();
     this.onContextRestored = null;
     this.onContextFailure = null;
@@ -303,6 +307,21 @@ export class WebGlCellRenderer {
       ? { kind: "full" as const }
       : frame.damage;
     if (damage.kind !== "none") this.updateModel(frame, damage);
+    const images = frame.model.images;
+    if (images && !this.pictures && !this.loadingPictures) {
+      this.loadingPictures = true;
+      void import("../ImageRenderer")
+        .then(({ glImages }) => {
+          this.loadingPictures = false;
+          if (this.disposed || this.contextLost || !this.onContextRestored)
+            return;
+          this.pictures = glImages(this.gl, createProgram);
+          this.forcePresent = true;
+          this.onContextRestored();
+        })
+        .catch((error) => this.onContextFailure?.(error));
+    }
+    if (this.pictures?.update(images)) this.forcePresent = true;
     const cursorChanged = this.updateCursor(frame);
     const blinkChanged =
       this.hasBlinkingCells &&
@@ -387,6 +406,8 @@ export class WebGlCellRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pictures?.dispose();
+    this.pictures = undefined;
     this.clearContextRestoreTimer();
     this.canvas.removeEventListener("webglcontextlost", this.handleContextLost);
     this.canvas.removeEventListener(
@@ -423,6 +444,7 @@ export class WebGlCellRenderer {
   private readonly handleContextLost = (event: Event): void => {
     event.preventDefault();
     this.contextLost = true;
+    this.pictures = undefined;
     this.clearContextRestoreTimer();
     this.contextRestoreTimer = window.setTimeout(() => {
       this.contextRestoreTimer = null;
@@ -508,6 +530,7 @@ export class WebGlCellRenderer {
         const cellIndex = row * this.cols + column;
         const glyphIndex = cellIndex * GLYPH_FLOATS;
         const width = cells.width(cellIndex);
+        rowRectanglesChanged ||= this.widths[cellIndex] !== width;
         this.widths[cellIndex] = width;
         this.clearGlyph(glyphIndex);
         if (width === 0) {
@@ -761,6 +784,7 @@ export class WebGlCellRenderer {
       const flags = this.flags[index];
       const decoration = this.decorations[index];
       const underlineStyle = decoration & 7;
+      const span = decorationSpan(this.widths, index, this.cols - column);
       if (underlineStyle !== 0) {
         const pixelLine = 1 / this.profile.metrics.deviceCellHeight;
         const patterned = underlineStyle >= 2;
@@ -769,7 +793,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + (patterned ? 0.78 : 0.88),
-          1,
+          span,
           Math.max(pixelLine, patterned ? 0.2 : 0.05),
           this.underlineColors[index],
           1,
@@ -782,7 +806,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.5,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
@@ -794,7 +818,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.08,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
@@ -939,6 +963,7 @@ export class WebGlCellRenderer {
       1,
     );
     gl.clear(gl.COLOR_BUFFER_BIT);
+    this.drawPictures(0);
 
     gl.disable(gl.BLEND);
     this.drawRectangles(
@@ -946,6 +971,7 @@ export class WebGlCellRenderer {
       resources.backgroundVao,
       this.backgroundVertices.count,
     );
+    this.drawPictures(1);
     this.drawRectangles(
       resources.colorProgram,
       resources.cursorVao,
@@ -1012,6 +1038,17 @@ export class WebGlCellRenderer {
       gl.UNSIGNED_BYTE,
       0,
       this.glyphInstanceCount,
+    );
+    this.drawPictures(2);
+  }
+
+  private drawPictures(layer: number) {
+    this.pictures?.draw(
+      layer,
+      this.gridWidth,
+      this.gridHeight,
+      this.cols,
+      this.rows,
     );
   }
 
@@ -1289,6 +1326,16 @@ function cellIsSymbol(cells: TerminalCellReader, index: number): boolean {
     (cells.flags(index) & CellFlags.INVISIBLE) === 0 &&
     isNonGraphicsSymbol(cells.codepoint(index))
   );
+}
+
+export function decorationSpan(
+  widths: Uint8Array,
+  index: number,
+  remainingColumns: number,
+): 1 | 2 {
+  return widths[index] === 2 && remainingColumns > 1 && widths[index + 1] === 0
+    ? 2
+    : 1;
 }
 
 export function rendererProfileKey(profile: WebGlRendererProfile): string {

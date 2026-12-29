@@ -2,7 +2,7 @@ import { commands, type UpdaterStatus_Serialize } from "@/core/commands";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { AboutSection } from "../AboutSection";
+import { AboutGroups } from "../AboutSection";
 import { SettingsProvider } from "../form";
 
 const state = vi.hoisted(() => ({
@@ -40,10 +40,10 @@ it("shows native metadata and follows each update status from the topic", async 
   state.status = status;
   const view = render(() => (
     <SettingsProvider>
-      <AboutSection />
+      <AboutGroups />
     </SettingsProvider>
   ));
-  expect(await view.findByText("macOS · aarch64 · v0.9.0")).toBeTruthy();
+  expect(await view.findByText(/^macOS · aarch64 · v0\.9\.0/)).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Check for updates" }));
   expect(commands.updaterCheckNow).toHaveBeenCalledOnce();
   setStatus({ kind: "available", update: { version: "1.0", body: null } });
@@ -52,10 +52,12 @@ it("shows native metadata and follows each update status from the topic", async 
   expect(commands.updaterDownloadAndInstall).toHaveBeenCalledOnce();
   setStatus({ kind: "downloading", downloaded: 37, contentLength: 100 });
   flush();
-  expect(view.getByText("37%")).toBeTruthy();
+  expect(view.getByText("Downloading the new version 37%")).toBeTruthy();
   setStatus({ kind: "error", message: "Transport unavailable" });
   flush();
-  expect(view.getByText("Transport unavailable")).toBeTruthy();
+  expect(
+    view.getByText("Could not check for updates. Transport unavailable"),
+  ).toBeTruthy();
   setStatus({
     kind: "manual-available",
     info: {
@@ -76,10 +78,10 @@ it("keeps the version and leaves the platform line empty when the OS plugin fail
   });
   const view = render(() => (
     <SettingsProvider>
-      <AboutSection />
+      <AboutGroups />
     </SettingsProvider>
   ));
-  await waitFor(() => expect(view.getAllByText("v0.9.0")).toHaveLength(2));
+  await waitFor(() => expect(view.getByText(/^v0\.9\.0 ·/)).toBeTruthy());
   expect(view.queryByText(/macOS/)).toBeNull();
   expect(view.queryByRole("alert")).toBeNull();
 });

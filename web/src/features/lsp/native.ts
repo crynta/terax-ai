@@ -15,6 +15,7 @@ export function spawnLanguageServer(
     env: config.env ?? null,
     root: config.root,
     presetId: config.presetId,
+    sessionSlot: config.sessionSlot,
     maxRssMb: config.maxMemoryMb ?? null,
     workspace,
     onMessage,

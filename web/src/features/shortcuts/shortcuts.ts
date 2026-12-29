@@ -58,8 +58,19 @@ export function shortcutLabel(id: ShortcutId, user: Overrides = {}) {
   return getBindingTokens(binding).join(" ");
 }
 
+let held = false;
+/** The welcome shows what the keys are, so the window must not act on them. */
+export function holdShortcuts() {
+  held = true;
+  return () => {
+    held = false;
+  };
+}
+
 export function installShortcuts(options: {
   user?: () => Overrides | undefined;
+  /** Works while the others are held. */
+  always?: boolean;
   handlers: () => ShortcutHandlers;
   isDisabled?: (id: ShortcutId, e: KeyboardEvent) => boolean;
   shortcuts?: typeof SHORTCUTS;
@@ -67,6 +78,7 @@ export function installShortcuts(options: {
   const user = createMemo(() => normalizeOverrides(options.user?.() ?? {}));
   onSettled(() => {
     const dispatch = (event: KeyboardEvent) => {
+      if (held && !options.always) return;
       const handlers = options.handlers();
       const id = resolveShortcut(event, {
         shortcuts: options.shortcuts ?? SHORTCUTS,
@@ -89,6 +101,7 @@ export function shellShortcutDisabled(
   event: KeyboardEvent,
   context: {
     activeTab: Tab | null | undefined;
+    cards?: boolean;
     hasSelection?: () => boolean;
   },
 ): boolean {
@@ -96,11 +109,13 @@ export function shellShortcutDisabled(
   if (
     shouldDisablePaneSwapShortcut(
       id,
-      activeTab?.kind === "terminal"
-        ? activeTab.tree.kind === "split"
-          ? 2
-          : 1
-        : null,
+      context.cards
+        ? 2
+        : activeTab?.kind === "terminal"
+          ? activeTab.tree.kind === "split"
+            ? 2
+            : 1
+          : null,
     )
   )
     return true;

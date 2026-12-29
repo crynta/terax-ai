@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Decoder, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode, resolve_model,
+    Decoder, MODELS, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode,
+    is_built_in_host, resolve_completion_model, resolve_model,
 };
 
 fn transcript(protocol: Protocol, frames: &[Value]) -> (Vec<WireEvent>, Vec<Value>) {
@@ -354,9 +355,103 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
 }
 
 #[test]
+fn blank_completion_model_falls_back_to_the_configured_server_model() {
+    let settings = ModelSettings {
+        lmstudio_model_id: Some("loaded-model".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_model_id: Some("ollama-model".into()),
+        ..Default::default()
+    };
+    for (provider, model) in [
+        ("lmstudio", "loaded-model"),
+        ("mlx", "mlx-model"),
+        ("ollama", "ollama-model"),
+    ] {
+        for requested in ["", "  "] {
+            let target = resolve_completion_model(provider, requested, &settings).unwrap();
+            assert_eq!(target.model_id, model, "{provider} {requested:?}");
+        }
+    }
+    let explicit = resolve_completion_model("ollama", "explicit-model", &settings).unwrap();
+    assert_eq!(explicit.model_id, "explicit-model");
+}
+
+#[test]
+fn blank_completion_model_does_not_select_a_catalogue_or_compatible_model() {
+    let settings = ModelSettings {
+        openai_compatible_base_url: Some("https://example.invalid/v1".into()),
+        openai_compatible_model_id: Some("configured-model".into()),
+        ..Default::default()
+    };
+    for provider in ["mistral", "openai-compatible"] {
+        for requested in ["", "  "] {
+            let error = resolve_completion_model(provider, requested, &settings).unwrap_err();
+            assert!(error.0.contains("no model ID"), "{provider}: {error}");
+        }
+    }
+}
+
+#[test]
+fn local_providers_use_their_own_server_and_runtime_model() {
+    let settings = ModelSettings {
+        lmstudio_base_url: Some("  http://localhost:9001/studio%20dev/v1/ \r\n".into()),
+        lmstudio_model_id: Some(" studio-model ".into()),
+        mlx_base_url: Some("http://localhost:9002/mlx/v1/".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_base_url: Some("http://localhost:9003/v1".into()),
+        ollama_model_id: Some("ollama-model:latest".into()),
+        ..Default::default()
+    };
+    for (provider, model, base) in [
+        (
+            "lmstudio",
+            "studio-model",
+            "http://localhost:9001/studio%20dev/v1",
+        ),
+        ("mlx", "mlx-model", "http://localhost:9002/mlx/v1"),
+        ("ollama", "ollama-model:latest", "http://localhost:9003/v1"),
+    ] {
+        let id = format!("{provider}-local");
+        let missing = resolve_model(&id, &ModelSettings::default()).unwrap_err();
+        assert!(missing.0.contains("no model ID"), "{id}: {missing}");
+        let target = resolve_model(&id, &settings).unwrap();
+        assert_eq!(target.provider, provider);
+        assert_eq!(target.protocol, Protocol::Chat);
+        assert_eq!(target.model_id, model);
+        assert_eq!(target.base_url, base);
+        assert!(target.keyring_account.is_none());
+        assert!(!target.key_required);
+    }
+}
+
+#[test]
+fn missing_or_incomplete_endpoints_never_use_another_configured_model() {
+    let settings: ModelSettings = serde_json::from_value(json!({
+        "openaiCompatibleBaseURL": "https://legacy.example.test/v1",
+        "openaiCompatibleModelId": "legacy",
+        "customEndpoints": [
+            {"id":"ready","name":"Ready","baseURL":"https://ready.example.test/v1","modelId":"ready","contextLimit":4096},
+            {"id":"blank","name":"Blank","baseURL":"https://blank.example.test/v1","modelId":"  ","contextLimit":4096},
+            {"id":"offline","name":"Offline","baseURL":" ","modelId":"local","contextLimit":4096},
+            {"id":"empty","name":"Empty","baseURL":" / ","modelId":"local","contextLimit":4096}
+        ]
+    })).unwrap();
+    for (id, reason) in [
+        ("compat-removed", "not found"),
+        ("compat-blank", "no model ID"),
+        ("compat-offline", "no base URL"),
+        ("compat-empty", "no base URL"),
+        ("unknown-provider-model", "Unknown assistant model"),
+    ] {
+        let error = resolve_model(id, &settings).unwrap_err();
+        assert!(error.0.contains(reason), "{id}: {error}");
+    }
+}
+
+#[test]
 fn endpoint_policy_and_keys_follow_the_typescript_configuration() {
     let settings: ModelSettings = serde_json::from_value(json!({"customEndpoints":[
-        {"id":"nightly","name":"Nightly","baseURL":"http://127.0.0.1:8888/v1/","modelId":" my-model ","contextLimit":4800},
+        {"id":"nightly","name":"Nightly","baseURL":" http://127.0.0.1:8888/v1/ \n","modelId":" my-model ","contextLimit":4800},
         {"id":"other","name":"Other","baseURL":"https://example.test/v1","modelId":"other","contextLimit":4800}
     ]})).unwrap();
     let target = resolve_model("compat-nightly", &settings).unwrap();
@@ -741,5 +836,24 @@ fn chat_route_transcripts_finish_once_and_preserve_provider_usage() {
                 "ciphertext"
             );
         }
+    }
+}
+
+#[test]
+fn only_the_hosts_written_into_terax_count_as_built_in() {
+    for model in MODELS {
+        let Ok(target) = resolve_model(model.id, &ModelSettings::default()) else {
+            continue;
+        };
+        let host = target.base_url.split('/').nth(2).unwrap();
+        let entered = matches!(
+            target.provider,
+            "openai-compatible" | "lmstudio" | "mlx" | "ollama"
+        );
+        assert_eq!(is_built_in_host(host), !entered, "{host}");
+    }
+    assert!(is_built_in_host("openrouter.ai"));
+    for host in ["localhost", "api.openai.com.example.test", "example.test"] {
+        assert!(!is_built_in_host(host));
     }
 }

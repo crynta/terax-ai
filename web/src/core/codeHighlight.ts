@@ -9,14 +9,13 @@ export type HighlightedNode =
 type ParserLoader = () => Promise<Language>;
 type StreamLoader = () => Promise<StreamParser<unknown>>;
 
-// Only langs that ship a real Lezer parser. Legacy stream-modes (bash,
-// yaml, toml, c/cpp, java, csharp) fall back to plain <pre> — they don't
-// produce a Tree, and dragging in a token-stream driver isn't worth the
-// bytes for chat-side highlight.
-const loaders: Record<string, ParserLoader> = {
-  js: () => import("@codemirror/lang-javascript").then((m) => m.javascriptLanguage),
+// Languages with a Lezer parser. Legacy modes use the stream loaders below.
+const loaders = {
+  js: () =>
+    import("@codemirror/lang-javascript").then((m) => m.javascriptLanguage),
   jsx: () => import("@codemirror/lang-javascript").then((m) => m.jsxLanguage),
-  ts: () => import("@codemirror/lang-javascript").then((m) => m.typescriptLanguage),
+  ts: () =>
+    import("@codemirror/lang-javascript").then((m) => m.typescriptLanguage),
   tsx: () => import("@codemirror/lang-javascript").then((m) => m.tsxLanguage),
   rust: () => import("@codemirror/lang-rust").then((m) => m.rustLanguage),
   go: () => import("@codemirror/lang-go").then((m) => m.goLanguage),
@@ -24,19 +23,18 @@ const loaders: Record<string, ParserLoader> = {
   json: () => import("@codemirror/lang-json").then((m) => m.jsonLanguage),
   html: () => import("@codemirror/lang-html").then((m) => m.htmlLanguage),
   css: () => import("@codemirror/lang-css").then((m) => m.cssLanguage),
-  markdown: () => import("@codemirror/lang-markdown").then((m) => m.markdownLanguage),
+  markdown: () =>
+    import("@codemirror/lang-markdown").then((m) => m.markdownLanguage),
   // `phpLanguage` parses files wrapped in `<?php …`. Chat snippets are bare
   // PHP, so use the `plain: true` variant's Language.
   php: () =>
-    import("@codemirror/lang-php").then(
-      (m) => m.php({ plain: true }).language,
-    ),
-};
+    import("@codemirror/lang-php").then((m) => m.php({ plain: true }).language),
+} satisfies Record<string, ParserLoader>;
 
 // StreamParser fallback for langs without a Lezer parser. Token names emitted
 // by legacy-modes (e.g. `keyword`, `string`, `comment`, `number`) line up with
 // our `tok-*` CSS by prefix, so the same stylesheet works for both paths.
-const streamLoaders: Record<string, StreamLoader> = {
+const streamLoaders = {
   c: () =>
     import("@codemirror/legacy-modes/mode/clike").then(
       (m) => m.c as unknown as StreamParser<unknown>,
@@ -113,7 +111,7 @@ const streamLoaders: Record<string, StreamLoader> = {
     import("@codemirror/legacy-modes/mode/diff").then(
       (m) => m.diff as unknown as StreamParser<unknown>,
     ),
-};
+} satisfies Record<string, StreamLoader>;
 
 const aliases: Record<string, string> = {
   javascript: "js",
@@ -157,9 +155,10 @@ type ResolvedKey =
 function resolve(lang: string | null | undefined): ResolvedKey | null {
   if (!lang) return null;
   const lower = lang.toLowerCase();
-  const direct = lower in aliases ? aliases[lower]! : lower;
-  if (direct in loaders) return { kind: "lezer", key: direct as keyof typeof loaders };
-  if (direct in streamLoaders)
+  const direct = Object.hasOwn(aliases, lower) ? aliases[lower] : lower;
+  if (Object.hasOwn(loaders, direct))
+    return { kind: "lezer", key: direct as keyof typeof loaders };
+  if (Object.hasOwn(streamLoaders, direct))
     return { kind: "stream", key: direct as keyof typeof streamLoaders };
   return null;
 }
@@ -174,7 +173,7 @@ const streamCache = new Map<string, StreamParser<unknown>>();
 async function getLezer(key: keyof typeof loaders): Promise<Language> {
   const hit = lezerCache.get(key);
   if (hit) return hit;
-  const lang = await loaders[key]!();
+  const lang = await loaders[key]();
   lezerCache.set(key, lang);
   return lang;
 }
@@ -184,7 +183,7 @@ async function getStream(
 ): Promise<StreamParser<unknown>> {
   const hit = streamCache.get(key);
   if (hit) return hit;
-  const parser = await streamLoaders[key]!();
+  const parser = await streamLoaders[key]();
   streamCache.set(key, parser);
   return parser;
 }
@@ -207,6 +206,7 @@ function highlightStream(
 
     const stream = new StringStream(line, 2, 2, 0);
     while (!stream.eol()) {
+      stream.start = stream.pos;
       const start = stream.pos;
       let tag: string | null = null;
       try {
@@ -317,4 +317,28 @@ export async function highlight(
 
   const parser = await getStream(r.key);
   return highlightStream(code, parser);
+}
+
+// A settled fence is immutable. Keep only styled spans and text in the DOM.
+export async function highlightInto(
+  target: HTMLElement,
+  text: string,
+  language: string,
+  stale: () => boolean,
+) {
+  if (stale()) return;
+  const nodes = await highlight(text, language);
+  if (!nodes || stale()) return;
+  const fragment = document.createDocumentFragment();
+  for (const node of nodes) {
+    if (node.kind === "break") fragment.append("\n");
+    else if (!node.cls) fragment.append(node.value);
+    else {
+      const span = document.createElement("span");
+      span.className = node.cls;
+      span.textContent = node.value;
+      fragment.append(span);
+    }
+  }
+  target.replaceChildren(fragment);
 }

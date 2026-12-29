@@ -415,7 +415,7 @@ async fn file_operation(
     };
     let mut result = json!({"path":path,"ok":true});
     if !ctx.plan_mode && (is_edit || name == "write_file") {
-        result["bytesWritten"] = json!(content.encode_utf16().count());
+        result["bytesWritten"] = json!(content.len());
     }
     if is_edit {
         result["replacements"] = json!(replacements);

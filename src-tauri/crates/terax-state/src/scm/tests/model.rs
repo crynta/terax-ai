@@ -15,6 +15,8 @@ fn summary() -> ScmSummary {
         is_loading: false,
         truncated: false,
         changed_count: 0,
+        added: 0,
+        removed: 0,
         staged_count: 0,
         unstaged_count: 0,
         local_error: None,

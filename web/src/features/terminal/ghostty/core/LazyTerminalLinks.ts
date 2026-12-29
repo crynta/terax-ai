@@ -74,6 +74,12 @@ export class LazyTerminalLinks {
     const onPointer = (event: PointerEvent): void => {
       if (event.pointerType === "touch") return;
       if (event.type === "pointerdown" && event.button) return;
+      if (
+        event.type === "pointerdown" &&
+        isModifier(event) &&
+        options.model.modes().mouseTracking
+      )
+        event.preventDefault();
       last = event;
       if (queue) {
         push(event);
