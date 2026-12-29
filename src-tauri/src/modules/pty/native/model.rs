@@ -27,39 +27,40 @@ const DEC_MODES: &[u16] = &[
 ];
 const ANSI_MODES: &[u16] = &[2, 4, 12, 20];
 
+// Keep the field order of the JSON maps used in earlier frames.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MarkerMeta {
+    column: u16,
     id: u32,
     line: u32,
-    column: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchMatchMeta {
-    row: u32,
-    start_column: u16,
     end_column: u32,
+    row: u32,
     selected: bool,
+    start_column: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchMeta {
     active: bool,
-    pending: bool,
     complete: bool,
     generation: u32,
-    total_matches: usize,
+    pending: bool,
     selected_index: i64,
+    total_matches: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SelectionPointMeta {
-    line: u32,
     column: u16,
+    line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -73,15 +74,15 @@ struct SelectionMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeMetadata {
-    modes: Vec<u16>,
     ansi_modes: Vec<u16>,
-    kitty_flags: u8,
+    cursor_column: u16,
+    cursor_line: usize,
     history: usize,
+    kitty_flags: u8,
+    markers: Vec<MarkerMeta>,
+    modes: Vec<u16>,
     offset: usize,
     origin: u32,
-    cursor_line: usize,
-    cursor_column: u16,
-    markers: Vec<MarkerMeta>,
     search: SearchMeta,
     search_matches: Vec<SearchMatchMeta>,
     selection: Option<SelectionMeta>,

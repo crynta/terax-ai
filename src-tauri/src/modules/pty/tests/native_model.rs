@@ -62,6 +62,11 @@ fn metadata_trailer_keeps_marker_coordinates_and_empty_state_on_the_wire() {
     assert_eq!(markers.len(), 2);
     let (state, pending) = model.metadata().unwrap();
     assert!(!pending);
+    let previous = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&state).unwrap(),
+        serde_json::to_vec(&previous).unwrap()
+    );
     let trailer = MetadataTrailer {
         state: &state,
         event_start: 7,
