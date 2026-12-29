@@ -482,9 +482,9 @@ fn local_directory(path: &Path) -> Option<String> {
 fn restore_workspace(
     bytes: &[u8],
     home: Option<&str>,
-) -> Result<Workspace, persistence::PersistenceError> {
+) -> Result<(Workspace, bool), persistence::PersistenceError> {
     let mut missing = HashMap::new();
-    persistence::load_workspace_with_local_dirs(bytes, |dir| {
+    let model = persistence::load_workspace_with_local_dirs(bytes, |dir| {
         let deleted = *missing
             .entry(dir.clone())
             .or_insert_with(|| missing_local_directory(&dir));
@@ -493,7 +493,8 @@ fn restore_workspace(
         } else {
             Some(dir)
         }
-    })
+    })?;
+    Ok((model, missing.into_values().any(|gone| gone)))
 }
 
 fn apply_forwarded(model: &mut Workspace, inbox: &mut LaunchInbox) -> Result<(), String> {
@@ -596,7 +597,12 @@ fn saved_workspace(path: &Path, home: Option<&str>) -> (Workspace, bool) {
         }
     };
     let error = match restore_workspace(&bytes, home) {
-        Ok(model) => return (model, true),
+        Ok((model, repaired)) => {
+            if repaired {
+                notices::restored_folders();
+            }
+            return (model, true);
+        }
         Err(e) => e,
     };
     log::error!("Could not restore the workspace: {error}");

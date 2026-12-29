@@ -113,12 +113,17 @@ fn restored_working_directory_survives_a_second_launch_only_with_a_valid_home() 
         },
     )
     .unwrap();
-    std::fs::write(&store, persistence::save_workspace(&model).unwrap()).unwrap();
+    let saved = persistence::save_workspace(&model).unwrap();
+    let (_, repaired) = restore_workspace(&saved, None).unwrap();
+    assert!(!repaired);
+    std::fs::write(&store, saved).unwrap();
     std::fs::remove_dir(&project).unwrap();
 
     let restart = |expected: Option<String>| {
         let saved = std::fs::read(&store).unwrap();
-        let mut restored = restore_workspace(&saved, local_directory(&home).as_deref()).unwrap();
+        let (mut restored, repaired) =
+            restore_workspace(&saved, local_directory(&home).as_deref()).unwrap();
+        assert!(repaired);
         persistence::boot_workspace(&mut restored, BootOptions::default()).unwrap();
         let bytes = persistence::save_workspace(&restored).unwrap();
         let reopened = persistence::load_workspace(&bytes).unwrap();

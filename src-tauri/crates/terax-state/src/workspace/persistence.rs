@@ -374,11 +374,18 @@ fn hydrate_pane(
             if active {
                 active_leaf_id.get_or_insert(id);
             }
+            let agent = agent.and_then(PaneAgent::ended);
+            // An ended session needs its original folder to check whether it can resume.
+            let cwd = if agent.is_some() {
+                cwd
+            } else {
+                cwd.and_then(restore_dir)
+            };
             Ok(PaneNode::Leaf {
                 id,
                 slot_id: None,
-                cwd: cwd.and_then(restore_dir),
-                agent: agent.and_then(PaneAgent::ended),
+                cwd,
+                agent,
             })
         }
         DiskPane::Split {

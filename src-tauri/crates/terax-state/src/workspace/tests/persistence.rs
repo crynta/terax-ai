@@ -181,10 +181,7 @@ fn missing_local_paths_are_repaired_before_the_active_pane_is_restored() {
     assert_eq!(term.tree.leaf_cwd(term.active_leaf_id), Some("C:/home"));
     assert_eq!(tab.title, "home");
     let saved = disk_value(&restored);
-    assert_eq!(
-        saved["state:default"]["tabs"][0]["tree"]["cwd"],
-        "C:/kept"
-    );
+    assert_eq!(saved["state:default"]["tabs"][0]["tree"]["cwd"], "C:/kept");
     assert_eq!(
         saved["state:default"]["tabs"][2],
         disk["state:default"]["tabs"][1]
@@ -226,11 +223,30 @@ fn a_missing_active_directory_never_inherits_a_siblings_path() {
 
     disk["state:default"]["tabs"][0]["tree"]["children"][1]["active"] = json!(false);
     let unmarked = from_json(disk);
-    assert_eq!(unmarked.spaces[0].tab_groups[0].active_tab_id, unmarked.spaces[0].tabs[0].id);
+    assert_eq!(
+        unmarked.spaces[0].tab_groups[0].active_tab_id,
+        unmarked.spaces[0].tabs[0].id
+    );
     assert_eq!(
         terminal(&unmarked.spaces[0].tabs[0]).cwd.as_deref(),
         Some("C:/kept")
     );
+}
+
+#[test]
+fn restoring_an_ended_session_preserves_its_original_folder() {
+    let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    let tree = &mut disk["state:default"]["tabs"][0]["tree"];
+    *tree = json!({
+        "kind": "leaf", "cwd": "C:/gone", "active": true, "agent": "codex:session-1"
+    });
+    let bytes = serde_json::to_vec(&disk).unwrap();
+    let restored = load_workspace_with_local_dirs(&bytes, |_| Some("C:/home".into())).unwrap();
+    let space = &restored.spaces[0];
+    assert_eq!(space.meta.root.as_deref(), Some("C:/home"));
+    let pane = terminal(&space.tabs[0]);
+    assert!(restored.pane_agent(pane.active_leaf_id).is_some());
+    assert_eq!(pane.tree.leaf_cwd(pane.active_leaf_id), Some("C:/gone"));
 }
 
 #[test]
