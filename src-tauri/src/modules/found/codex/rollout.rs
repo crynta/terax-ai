@@ -192,6 +192,7 @@ pub(in crate::modules::found) fn answered(
     };
     let mut limits = Limits::new();
     let named = answer.rate_limits_by_limit_id.unwrap_or_default();
+    let named = crate::modules::codex_limits::identify(named, |v| &mut v.limit_id, meter::label);
     for limit in answer
         .rate_limits
         .into_iter()
