@@ -361,7 +361,9 @@ it("retries an SCM subscription while its registration is pending", async () => 
       expect(snapshot(view.store)).toEqual({ value: { file: "M" } });
     });
     view.dispose();
-    await vi.waitFor(() => expect(commands.stateUnsubscribe).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(commands.stateUnsubscribe).toHaveBeenCalled(),
+    );
     stream.send({ rev: 2, snapshot: true, frames: [] });
   } finally {
     view.dispose();

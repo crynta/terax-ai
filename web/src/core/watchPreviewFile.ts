@@ -1,4 +1,5 @@
 import { commands, type WorkspaceEnv } from "@/core/commands";
+import { onFileRefresh, worktreePathKey } from "@/core/gitChanges";
 import { IS_WINDOWS } from "@/core/platform";
 import { parentDir } from "@/core/pathParent";
 import { touchesPath } from "@/core/fileReload";
@@ -15,6 +16,16 @@ function toWorkspacePath(path: string, workspace: WorkspaceEnv | null): string {
     /^([a-z]):\//i,
     (_, drive: string) => `/mnt/${drive.toLowerCase()}/`,
   );
+}
+
+// Git can report an entire untracked directory as one path ending in "/".
+// Probe the parents of this open file instead of scanning the discard list.
+function includesFile(paths: ReadonlySet<string>, file: string) {
+  if (paths.has(file)) return true;
+  for (let i = file.lastIndexOf("/"); i > 0; i = file.lastIndexOf("/", i - 1)) {
+    if (paths.has(file.slice(0, i + 1))) return true;
+  }
+  return false;
 }
 
 export function watchPreviewFile(
@@ -79,6 +90,19 @@ export function watchPreviewFile(
     await registration;
     if (disposed) return;
     initialized = true;
+    const distro = workspace?.kind === "wsl" ? workspace.distro : undefined;
+    const key = worktreePathKey(path, workspace);
+    const resolved = canonical && worktreePathKey(canonical, workspace);
+    unlisten.push(
+      onFileRefresh((env, paths) => {
+        if ((env?.kind === "wsl" ? env.distro : undefined) !== distro) return;
+        if (
+          includesFile(paths, key) ||
+          (resolved && includesFile(paths, resolved))
+        )
+          changed();
+      }),
+    );
     ready();
   });
 

@@ -22,6 +22,7 @@ type Options = {
   beginEditorNavigation?: BeginEditorNavigation;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
+  onPty?: (id: number | undefined) => void;
   onSearchReady?: (search: TerminalSearchController) => void;
 };
 
@@ -54,6 +55,7 @@ export function createTerminalSession(options: Options) {
       callbacks: {
         onModel: setModel,
         onError: setError,
+        onPty: options.onPty,
         onSearchReady: options.onSearchReady,
         onExit: options.onExit,
         onCwd: options.onCwd,
@@ -84,6 +86,8 @@ export function createTerminalSession(options: Options) {
   });
   return {
     ...actions,
+    atEnd: () => model()?.scrollPosition().offset === 0,
+    toEnd: () => void model()?.scrollToBottom(),
     backend,
     model,
     error,

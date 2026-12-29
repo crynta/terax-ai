@@ -101,6 +101,13 @@ fn unreadable_files_are_read_out_of_gits_error_lines() {
     let stderr = "error: short read while indexing src/f18.txt\nerror: src/f18.txt: failed to insert into database\nerror: unable to index file 'src/f18.txt'\nerror: open(\"x\"): Permission denied\nerror: unable to index file 'x'\n";
     assert_eq!(unindexed_paths(stderr), vec!["src/f18.txt", "x"]);
     assert!(unindexed_paths("").is_empty());
+    let stderr = "error: 'odd\nname/' does not have a commit checked out\nerror: unable to index file 'odd\nfile'\nwarning: x\nerror: 'lib/' does not have a commit checked out\n";
+    assert_eq!(empty_repositories(stderr), ["odd\nname", "lib"]);
+    assert_eq!(unindexed_paths(stderr), ["odd\nfile"]);
+    assert_eq!(
+        unindexed_paths("error: unable to index file 'lib/'\n"),
+        ["lib"]
+    );
 }
 
 const SOME_ID: &str = "0123456789abcdef0123456789abcdef";

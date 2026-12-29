@@ -23,6 +23,7 @@ it("keeps the user's latest selection through a superseded settings update", () 
     const trigger = screen.getByRole("button", { name: "Mode Alpha" });
     async function select(name: string) {
       fireEvent.click(trigger);
+      await vi.dynamicImportSettled();
       fireEvent.click(await screen.findByRole("option", { name }));
       await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     }

@@ -430,7 +430,10 @@ export class PtyOutputHub {
         case "native":
           if (!entry.native) {
             if (frame.kind === "native")
-              this.failEntry(entry, new Error("Unexpected native terminal frame"));
+              this.failEntry(
+                entry,
+                new Error("Unexpected native terminal frame"),
+              );
             break;
           }
           try {

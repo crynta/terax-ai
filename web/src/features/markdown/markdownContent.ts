@@ -6,16 +6,19 @@ import {
   resolveRelativeAsset,
 } from "@/features/markdown/lib/assetPath";
 import { rehypeHeadingAnchors } from "@/features/markdown/lib/headingAnchors";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 
 const processor = unified()
   .use(remarkParse)
-  .use(remarkGfm)
+  // The preview reads GFM. Register only the parser to avoid shipping its serializer.
+  .data("micromarkExtensions", [gfm()])
+  .data("fromMarkdownExtensions", [gfmFromMarkdown()])
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeRaw)
   .use(rehypeSanitize, {

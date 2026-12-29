@@ -3,6 +3,7 @@ import {
   type Tab_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { sameEditorPath } from "@/core/desktopPaths";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 
@@ -11,13 +12,14 @@ export async function openPinnedEditor(
   root: string | null,
   env: WorkspaceEnv | undefined,
   path: string,
+  cardId?: number,
 ) {
-  const tabId = await commands.workspaceCommand({
-    kind: "openTab",
-    spaceId,
-    activate: true,
-    tab: { kind: "editor", path, pin: true },
-  });
+  const tab = { kind: "editor" as const, path, pin: true };
+  const tabId = await commands.workspaceCommand(
+    cardId === undefined
+      ? { kind: "openTab", spaceId, activate: true, tab }
+      : { kind: "openInCard", tabId: cardId, tab },
+  );
   if (tabId !== null && root && env)
     void commands.paletteRecordRecentFile(root, path, env).catch(console.error);
   return tabId;
@@ -62,15 +64,16 @@ export function createEditorOpener(ctx: {
     (value, previous) => {
       if (!value) return;
       const { request, activeId, activePath, tabId, spaceId, jump } = value;
-      const atTarget = activePath === request.path;
+      const atTarget = sameEditorPath(activePath, request.path);
       const leftTarget =
         previous?.request === request &&
-        previous.activePath === request.path &&
+        sameEditorPath(previous.activePath, request.path) &&
         !atTarget;
       if (
         spaceId !== request.spaceId ||
         leftTarget ||
-        (!atTarget && activeId !== request.source)
+        (activeId !== request.source &&
+          (!atTarget || (tabId !== undefined && activeId !== tabId)))
       ) {
         setPending(undefined);
       } else if (atTarget && activeId === tabId && jump) {

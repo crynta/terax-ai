@@ -32,6 +32,10 @@ impl Drop for TrackedCell {
 }
 
 impl TrackedCell {
+    fn has_value(&self) -> bool {
+        unsafe { sys::ghostty_tracked_grid_ref_has_value(self.0) }
+    }
+
     pub fn position(&self) -> Result<Option<Cell>, Error> {
         let mut out = MaybeUninit::uninit();
         unsafe {
@@ -102,7 +106,16 @@ impl Terminal {
         })
     }
 
-    pub fn current_selection(&self) -> Result<Option<(Cell, Cell, bool)>, Error> {
+    pub fn current_selection(&mut self) -> Result<Option<(Cell, Cell, bool)>, Error> {
+        // The snapshot clamps pruned endpoints to (0, 0). Only tracked
+        // references distinguish that from a real selection of the first cell.
+        if let Some([start, end]) = &self.selection_pins
+            && !start.has_value()
+            && !end.has_value()
+        {
+            self.select(None)?;
+            return Ok(None);
+        }
         let mut out = MaybeUninit::<sys::GhosttySelection>::uninit();
         let result = unsafe {
             sys::ghostty_terminal_get(
@@ -112,6 +125,7 @@ impl Terminal {
             )
         };
         if result == sys::GHOSTTY_NO_VALUE {
+            self.selection_pins = None;
             return Ok(None);
         }
         check(result)?;
@@ -138,6 +152,9 @@ impl Terminal {
                 return Ok(String::from(char::REPLACEMENT_CHARACTER));
             }
             check(result)?;
+            if points.first() == Some(&0x10eeee) {
+                return Ok(String::new());
+            }
             return Ok(points[..len]
                 .iter()
                 .filter_map(|&cp| char::from_u32(cp))
@@ -145,6 +162,9 @@ impl Terminal {
         }
         check(result)?;
         if len > 0 {
+            if points.first() == Some(&0x10eeee) {
+                return Ok(String::new());
+            }
             return Ok(points[..len]
                 .iter()
                 .filter_map(|&cp| char::from_u32(cp))
@@ -176,6 +196,10 @@ impl Terminal {
         range: Option<(Cell, Cell)>,
         rectangle: bool,
     ) -> Result<(), Error> {
+        let pins = match range {
+            Some((start, end)) => Some([self.track(start)?, self.track(end)?]),
+            None => None,
+        };
         let selection = range
             .map(|(start, end)| {
                 self.selection(start, end)
@@ -191,8 +215,10 @@ impl Terminal {
                 selection
                     .as_ref()
                     .map_or(ptr::null(), |sel| ptr::from_ref(sel).cast()),
-            )
+            )?;
         }
+        self.selection_pins = pins;
+        Ok(())
     }
 
     pub fn text(&self, start: Cell, end: Cell) -> Result<Vec<u8>, Error> {
@@ -205,10 +231,6 @@ impl Terminal {
         end: Cell,
         rectangle: bool,
     ) -> Result<Vec<u8>, Error> {
-        let selection = sys::GhosttySelection {
-            rectangle,
-            ..self.selection(start, end)?
-        };
         let mut formatter = ptr::null_mut();
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
@@ -217,27 +239,65 @@ impl Terminal {
                 self.raw,
             ))?;
             let result = (|| {
-                check(sys::ghostty_formatter_set(
-                    formatter,
-                    sys::GHOSTTY_FORMATTER_OPT_SELECTION,
-                    ptr::from_ref(&selection).cast(),
-                ))?;
+                let unwrap = !rectangle;
                 check(sys::ghostty_formatter_set(
                     formatter,
                     sys::GHOSTTY_FORMATTER_OPT_UNWRAP,
-                    ptr::from_ref(&true).cast(),
+                    ptr::from_ref(&unwrap).cast(),
                 ))?;
-                read_buffer(|buf, cap, written| {
-                    sys::ghostty_formatter_format_buf(formatter, buf, cap, written)
-                })
+                let format = |start, end| {
+                    let selection = sys::GhosttySelection {
+                        rectangle,
+                        ..self.selection(start, end)?
+                    };
+                    check(sys::ghostty_formatter_set(
+                        formatter,
+                        sys::GHOSTTY_FORMATTER_OPT_SELECTION,
+                        ptr::from_ref(&selection).cast(),
+                    ))?;
+                    read_buffer(|buf, cap, written| {
+                        sys::ghostty_formatter_format_buf(formatter, buf, cap, written)
+                    })
+                };
+                if !rectangle || start.row == end.row {
+                    return format(start, end);
+                }
+
+                // libghostty can omit separators at page boundaries and skip
+                // blank rows. Keep using its glyph handling within each row.
+                let first = start.row.min(end.row);
+                let mut text = Vec::new();
+                for row in first..=start.row.max(end.row) {
+                    if row != first {
+                        text.push(b'\n');
+                    }
+                    text.extend(format(Cell { row, ..start }, Cell { row, ..end })?);
+                }
+                Ok(text)
             })();
             sys::ghostty_formatter_free(formatter);
-            result
+            result.map(|text| {
+                use unicode_segmentation::UnicodeSegmentation;
+                if memchr::memchr(0xf4, &text).is_some() {
+                    String::from_utf8_lossy(&text)
+                        .graphemes(true)
+                        .filter(|s| !s.contains('\u{10eeee}'))
+                        .collect::<String>()
+                        .into_bytes()
+                } else {
+                    text
+                }
+            })
         }
     }
 
     pub fn count_matches(&mut self, needle: &str) -> Result<usize, Error> {
         let mut search = ptr::null_mut();
+        let needle = if needle.contains('\u{10eeee}') {
+            ""
+        } else {
+            needle
+        };
         let needle = byte_string(needle.as_bytes());
         unsafe {
             check(sys::ghostty_search_new(ptr::null(), &mut search, self.raw))?;
@@ -291,6 +351,11 @@ impl Search {
     }
 
     pub fn set_needle(&mut self, needle: &str) -> Result<(), Error> {
+        let needle = if needle.contains('\u{10eeee}') {
+            ""
+        } else {
+            needle
+        };
         let needle = byte_string(needle.as_bytes());
         unsafe {
             check(sys::ghostty_search_set(
