@@ -842,7 +842,7 @@ fn ordinary_switch_uses_last_tab_but_explicit_jump_keeps_target() {
 }
 
 #[test]
-fn switching_environment_declines_dirty_tabs_and_disposes_only_warm_leaves() {
+fn switching_environment_preserves_tabs_and_warm_terminals() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");
     let saved = ids(&ws, &a)[0];
@@ -859,15 +859,13 @@ fn switching_environment_declines_dirty_tabs_and_disposes_only_warm_leaves() {
         },
         false,
     );
-    let leaf = |ws: &Workspace, id| match &tab(ws, id).kind {
-        TabKind::Terminal(terminal) => terminal.active_leaf_id,
-        _ => panic!("terminal"),
-    };
-    let warm_leaves = [leaf(&ws, saved), leaf(&ws, previous)];
+    let note = open(&mut ws, &b, editor("/project/notes", true), true);
+    independent(&mut ws, &b);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: note });
     let env = WorkspaceEnv::Wsl {
         distro: "Ubuntu".to_owned(),
     };
-    let home = "/home/ubuntu";
+    let home = "/distro";
     apply(
         &mut ws,
         WorkspaceCommand::SetEditorDirty {
@@ -897,27 +895,103 @@ fn switching_environment_declines_dirty_tabs_and_disposes_only_warm_leaves() {
         },
     );
 
-    assert_eq!(
-        ws.switch_environment(&b, env.clone(), home.to_owned(), NOW)
-            .unwrap(),
-        warm_leaves
-    );
+    let local = ws.spaces.clone();
+    assert!(ws
+        .switch_environment(&b, env.clone(), home.to_owned(), NOW)
+        .unwrap()
+        .is_empty());
+    assert_eq!(ws.spaces[..2], local);
     assert_eq!(ids(&ws, &a), [saved, dirty, cold]);
-    assert!(tab(&ws, saved).cold && tab(&ws, dirty).cold && tab(&ws, cold).cold);
-    let view = ws.space_view(&b).unwrap();
+    assert!(!tab(&ws, previous).cold && !tab(&ws, saved).cold && tab(&ws, cold).cold);
+    let wsl = ws.active_id().unwrap().to_owned();
+    let view = ws.space_view(&wsl).unwrap();
     assert_eq!(view.tabs.len(), 1);
     assert_eq!(view.active_tab_id, Some(view.tabs[0].id));
-    assert_ne!(view.tabs[0].id, previous);
     assert!(
         matches!(&view.tabs[0].kind, TabKind::Terminal(terminal) if terminal.cwd.as_deref() == Some(home))
     );
-    assert_eq!(ws.spaces[ws.space_index(&b).unwrap()].meta.env, env);
+    let space = &ws.spaces[ws.space_index(&wsl).unwrap()];
+    assert_eq!(space.meta.env, env);
+    assert_eq!(space.meta.root.as_deref(), Some(home));
     let before = ws.clone();
     assert!(ws
-        .switch_environment(&b, env, home.to_owned(), NOW)
+        .switch_environment(&wsl, env.clone(), home.to_owned(), NOW)
         .unwrap()
         .is_empty());
     assert_eq!(ws, before);
+
+    assert!(ws
+        .switch_environment(&wsl, WorkspaceEnv::Local, "/local".into(), NOW)
+        .unwrap()
+        .is_empty());
+    assert_eq!(ws.active_id(), Some(b.as_str()));
+    assert_eq!(ws.space_view(&b).unwrap().active_tab_id, Some(note));
+    assert_eq!(ws.spaces, before.spaces);
+    ws.switch_environment(&b, env, home.to_owned(), NOW)
+        .unwrap();
+    assert_eq!(ws, before);
+}
+
+#[test]
+fn switching_environment_reuses_the_matching_distro_after_restart() {
+    use persistence::{load_workspace, save_workspace};
+
+    let mut ws = Workspace::new();
+    let local = create(&mut ws, "Local");
+    let distro = |name: &str| WorkspaceEnv::Wsl {
+        distro: name.into(),
+    };
+    ws.switch_environment(&local, distro("Ubuntu"), "/one".into(), NOW)
+        .unwrap();
+    let first = ws.active_id().unwrap().to_owned();
+    open(&mut ws, &first, editor("/one/file", true), true);
+    ws.switch_environment(&first, distro("Debian"), "/two".into(), NOW)
+        .unwrap();
+    let second = ws.active_id().unwrap().to_owned();
+    let mut restored = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
+    assert!(restored
+        .switch_environment(&second, distro("Ubuntu"), "/one".into(), NOW)
+        .unwrap()
+        .is_empty());
+    assert_eq!(restored.active_id(), Some(first.as_str()));
+    assert_eq!(restored.spaces.len(), 3);
+    let view = restored.space_view(&first).unwrap();
+    let active = tab(&restored, view.active_tab_id.unwrap());
+    assert!(!active.cold);
+    assert!(matches!(&active.kind, TabKind::Editor {path, ..} if path == "/one/file"));
+}
+
+#[test]
+fn switching_environment_opens_a_terminal_in_an_empty_restored_space() {
+    use persistence::{load_workspace, save_workspace};
+
+    let mut ws = Workspace::new();
+    let local = create(&mut ws, "Local");
+    ws.switch_environment(
+        &local,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        "/distro".into(),
+        NOW,
+    )
+    .unwrap();
+    let wsl = ws.active_id().unwrap().to_owned();
+    let mut disk: serde_json::Value =
+        serde_json::from_slice(&save_workspace(&ws).unwrap()).unwrap();
+    disk[format!("state:{local}")]["tabs"] = serde_json::json!([]);
+    let mut restored = load_workspace(&serde_json::to_vec(&disk).unwrap()).unwrap();
+    assert!(restored
+        .switch_environment(&wsl, WorkspaceEnv::Local, "/local".into(), NOW)
+        .unwrap()
+        .is_empty());
+    assert_eq!(restored.active_id(), Some(local.as_str()));
+    assert_eq!(restored.spaces.len(), 2);
+    let view = restored.space_view(&local).unwrap();
+    assert_eq!(view.tabs.len(), 1);
+    let current = tab(&restored, view.active_tab_id.unwrap());
+    assert!(!current.cold);
+    assert!(matches!(&current.kind, TabKind::Terminal(t) if t.cwd.as_deref() == Some("/local")));
 }
 
 #[test]
@@ -1653,10 +1727,7 @@ fn edge_drops_keep_the_four_pane_limit_and_change_nothing_when_refused() {
         (d, d, Up, InvalidValue),
         (d, a, Up, InvalidValue),
     ] {
-        assert_eq!(
-            drop_at(&mut ws, tab_id, target, edge),
-            Err(refused)
-        );
+        assert_eq!(drop_at(&mut ws, tab_id, target, edge), Err(refused));
         assert_eq!(ws, before);
     }
     // Rearranging four cards frees a place before it takes one.
