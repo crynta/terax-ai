@@ -7,7 +7,7 @@ use serde::Serialize;
 use super::{
     history, paths, GitError, Job, ResolvedGitDirectory, Result, WorkspaceEnv, WorkspaceRegistry,
 };
-use crate::modules::git::utils::{authorized_repo_root, display_path, plain_path};
+use crate::modules::git::utils::{authorized_repo_root, plain_path};
 use crate::modules::git::worktree::{parse_worktrees, WorktreeEntry};
 
 pub(super) const CHANGED: &str =
@@ -220,20 +220,12 @@ impl Catalog {
             if entry.is_main && !entry.bare {
                 if on_main {
                     path = Some(repo.git_path.clone());
-                } else if let Some(common) = &common {
-                    if path
-                        .as_deref()
-                        .is_some_and(|p| paths::same(Path::new(p), common))
-                    {
-                        let mut matches = roots.iter().filter(|root| {
-                            root.to_str().is_some() && paths::main_checkout(root, common).is_ok()
-                        });
-                        path = matches.next().map(|root| display_path(root));
-                        if matches.next().is_some() {
-                            path = None;
-                        }
-                    }
-                } else if path.as_deref() == Some(git_dir.as_str()) {
+                } else if path.as_deref().is_some_and(|p| match &common {
+                    Some(dir) => paths::same(Path::new(p), dir),
+                    None => p == git_dir,
+                }) {
+                    // Git reported only the shared directory. A copied .git file
+                    // points there too, so no workspace root proves ownership.
                     path = None;
                 }
             }

@@ -75,7 +75,28 @@ fn separate_checkout(base: &Path) -> (String, String, String) {
 }
 
 #[test]
-fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
+fn a_copied_git_pointer_does_not_identify_the_main_checkout() {
+    let (_dir, base) = scratch();
+    let (main, linked, _) = separate_checkout(&base);
+    let copy = base.join("another");
+    fs::create_dir(&copy).unwrap();
+    fs::copy(Path::new(&main).join(".git"), copy.join(".git")).unwrap();
+    let registry = WorkspaceRegistry::default();
+    registry.authorize(&linked).unwrap();
+    registry.authorize(&copy).unwrap();
+
+    let request = inspect(&base);
+    let catalog = Catalog::read(&request.job, &registry, &linked, &WorkspaceEnv::Local).unwrap();
+    let row = &catalog.rows[0];
+    assert!(row.is_main);
+    assert_eq!(row.access, WorktreeAccess::UnknownMain);
+    assert!(row.path.is_none());
+    assert!(catalog.find(&display_path(&copy)).is_err());
+    assert!(catalog.checkout(&registry, row).is_err());
+}
+
+#[test]
+fn separate_git_dir_keeps_the_main_checkout_available_when_opened_directly() {
     let (_dir, base) = scratch();
     let (main, linked, admin) = separate_checkout(&base);
     let registry = WorkspaceRegistry::default();
@@ -96,6 +117,10 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
         assert_eq!(catalog.rows.len(), 2);
         let common = catalog.common_dir().unwrap();
         for path in [&main, &linked] {
+            if root == &linked && path == &main {
+                assert!(catalog.find(path).is_err());
+                continue;
+            }
             let row = catalog.find(path).unwrap();
             assert_eq!(row.is_main, *path == main);
             assert_eq!(row.access, WorktreeAccess::Available);
@@ -115,7 +140,7 @@ fn separate_git_dir_resolves_the_same_main_from_either_authorized_checkout() {
         )
         .unwrap();
         let data = batch
-            .detail(job, &registry, main.clone(), &OnceLock::new())
+            .detail(job, &registry, root.clone(), &OnceLock::new())
             .unwrap();
         assert!(
             data.detail.unavailable.is_none(),
