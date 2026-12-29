@@ -1556,6 +1556,22 @@ pub struct ModelTarget {
     pub(crate) base_url: String,
 }
 
+/// Hosts written into Terax. Every other address comes from the person.
+pub fn is_built_in_host(host: &str) -> bool {
+    matches!(
+        host,
+        "api.openai.com"
+            | "api.anthropic.com"
+            | "generativelanguage.googleapis.com"
+            | "api.x.ai"
+            | "api.cerebras.ai"
+            | "api.groq.com"
+            | "api.deepseek.com"
+            | "api.mistral.ai"
+            | "openrouter.ai"
+    )
+}
+
 pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTarget, WireError> {
     if let Some(endpoint_id) = model_id.strip_prefix("compat-") {
         let endpoint = settings
@@ -1678,6 +1694,9 @@ fn target_for_model(
         )));
     }
     let model_id = completion_model
+        .filter(|id| {
+            !matches!(model.provider, "lmstudio" | "mlx" | "ollama") || !id.trim().is_empty()
+        })
         .or(model_id)
         .map(str::trim)
         .filter(|id| !id.is_empty())

@@ -105,6 +105,7 @@ describe("startup bundle budget", () => {
       "ghostty/gpu/builtin/legacyComputing.ts",
       "ghostty/search/GhosttySearchEngine.ts",
       "ghostty/sessionDiagnostics.ts",
+      "lib/commandTracker.ts",
       "ghostty/GhosttyBlocks.ts",
       "ghostty/ghosttyBlockSessions.ts",
     ]) {

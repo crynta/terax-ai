@@ -69,3 +69,54 @@ it("opens, navigates, commits and dismisses a modal select", async () => {
     scrollTo.mockRestore();
   });
 });
+
+it("constrains long option lists to the viewport and truncates long labels", async () => {
+  await quietSolid(async () => {
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 800,
+    });
+    Object.defineProperty(document.documentElement, "clientHeight", {
+      configurable: true,
+      value: 420,
+    });
+    const longLabel = `Very long option label ${"x".repeat(160)}`;
+    const view = render(() => (
+      <Select
+        label="Choice"
+        value="option-0"
+        options={Array.from({ length: 11 }, (_, index) => ({
+          value: `option-${index}`,
+          label: index === 0 ? longLabel : `Option ${index}`,
+        }))}
+        onChange={() => {}}
+      />
+    ));
+    fireEvent.click(screen.getByRole("button", { name: /Choice/ }));
+    flush();
+    await vi.dynamicImportSettled();
+    flush();
+    await screen.findByRole("listbox");
+    const positioner = document.querySelector<HTMLElement>(
+      "[data-popper-positioner]",
+    );
+    await vi.waitFor(() => {
+      expect(positioner?.getAttribute("style")).toMatch(/max-(size|width)/);
+    });
+    const content = document.querySelector<HTMLElement>(
+      "[data-slot=select-content]",
+    );
+    expect(content?.className).toContain(
+      "max-w-(--kb-popper-content-available-width)",
+    );
+    const optionLabel = document.querySelector<HTMLElement>(
+      "[data-slot=select-item] [id$='-label']",
+    );
+    expect(optionLabel?.textContent).toBe(longLabel);
+    expect(optionLabel?.className).toContain("truncate");
+    expect(optionLabel?.className).toContain("min-w-0");
+    view.unmount();
+    scrollTo.mockRestore();
+  });
+});

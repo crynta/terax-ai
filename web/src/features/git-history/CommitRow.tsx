@@ -4,10 +4,13 @@ import { File02Icon } from "@hugeicons/core-free-icons";
 import { cn } from "@/core/utils";
 import { GraphRail } from "./GraphRail";
 import {
+  AUTHOR_COLUMN,
   authorInitials,
   authorTint,
+  COMMIT_COLUMNS,
   compactDate,
   highlight,
+  WIDE_ONLY,
 } from "./presentation";
 
 type CommitRowProps = {
@@ -16,7 +19,7 @@ type CommitRowProps = {
   active: boolean;
   graphRow: GraphRow | null;
   railWidth: number;
-  gridTemplate: string;
+  tabindex: number;
   onClick: (
     sha: string,
     event: MouseEvent & { currentTarget: HTMLButtonElement },
@@ -31,16 +34,17 @@ export function CommitRow(props: CommitRowProps) {
   return (
     <button
       type="button"
+      tabindex={props.tabindex}
       aria-haspopup="dialog"
       aria-expanded={props.active ? "true" : "false"}
       onClick={(event) => props.onClick(commit().sha, event)}
       class={cn(
-        "group relative grid h-full w-full cursor-pointer items-center gap-3 border-l-2 border-transparent pr-3 text-left transition-colors",
+        COMMIT_COLUMNS,
+        "group relative h-full w-full cursor-pointer border-l-2 border-transparent pr-3 text-left outline-none transition-colors focus-visible:bg-accent",
         props.active
           ? "border-l-primary/70 bg-accent/45"
           : "hover:bg-accent/25",
       )}
-      style={{ "grid-template-columns": props.gridTemplate }}
     >
       <div class="flex items-center justify-start pl-1">
         {props.graphRow ? (
@@ -52,7 +56,12 @@ export function CommitRow(props: CommitRowProps) {
           />
         ) : null}
       </div>
-      <span class="pl-px font-mono text-[10.5px] tabular-nums text-muted-foreground/80">
+      <span
+        class={cn(
+          WIDE_ONLY,
+          "pl-px font-mono text-[11px] tabular-nums text-muted-foreground",
+        )}
+      >
         {commit().shortSha}
       </span>
       <span
@@ -69,9 +78,11 @@ export function CommitRow(props: CommitRowProps) {
           <span class="text-muted-foreground">(no subject)</span>
         )}
       </span>
-      <span aria-hidden="true" />
       <span
-        class="ml-2 inline-flex h-[18px] max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-[10.5px] font-medium text-foreground/85"
+        class={cn(
+          AUTHOR_COLUMN,
+          "h-[18px] max-w-full min-w-0 items-center gap-1.5 justify-self-start self-center overflow-hidden rounded-md bg-foreground/6 pl-1 pr-1.5 text-[11px] font-medium text-foreground/85",
+        )}
         title={commit().authorEmail || commit().author}
       >
         <span
@@ -90,13 +101,18 @@ export function CommitRow(props: CommitRowProps) {
             : "Unknown"}
         </span>
       </span>
-      <span class="text-right font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
+      <span class="whitespace-nowrap text-right font-mono text-[11px] tabular-nums text-muted-foreground">
         {date()}
       </span>
-      <span class="flex min-w-0 items-center justify-end gap-1.5 font-mono text-[10px] tabular-nums">
+      <span
+        class={cn(
+          WIDE_ONLY,
+          "min-w-0 items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums",
+        )}
+      >
         {commit().filesChanged > 0 ? (
           <span
-            class="inline-flex items-center gap-1 text-muted-foreground/75"
+            class="inline-flex items-center gap-1 text-muted-foreground"
             title={`${commit().filesChanged} ${commit().filesChanged === 1 ? "file" : "files"} changed`}
           >
             <Icon
@@ -117,18 +133,16 @@ export function CommitRow(props: CommitRowProps) {
         {totalStat() > 0 ? (
           <span class="inline-flex items-center gap-1">
             {commit().insertions > 0 ? (
-              <span class="font-semibold text-emerald-600/85 dark:text-emerald-400/85">
+              <span class="font-semibold text-emerald-700 dark:text-emerald-400/85">
                 +{commit().insertions}
               </span>
             ) : null}
             {commit().deletions > 0 ? (
-              <span class="font-semibold text-rose-600/85 dark:text-rose-400/85">
+              <span class="font-semibold text-rose-700 dark:text-rose-400/85">
                 −{commit().deletions}
               </span>
             ) : null}
           </span>
-        ) : commit().filesChanged === 0 ? (
-          <span class="text-muted-foreground/40">—</span>
         ) : null}
       </span>
     </button>

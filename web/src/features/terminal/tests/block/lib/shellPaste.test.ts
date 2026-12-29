@@ -135,7 +135,9 @@ it("pastes inline after the shortcut copies the same text as a line copy", () =>
     expect(editor.copiedLines).toBeNull();
     view.dispatch({ selection: EditorSelection.single(4) });
     const change = shellPasteChange(view.state, text, editor.copiedLines);
-    expect(view.state.update(change).newDoc.toString()).toBe("git status\nstatus");
+    expect(view.state.update(change).newDoc.toString()).toBe(
+      "git status\nstatus",
+    );
     view.contentDOM.dispatchEvent(
       Object.assign(new Event("paste", { cancelable: true }), {
         clipboardData: { getData: () => text },

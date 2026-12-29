@@ -1,8 +1,10 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import styles from "./slider.module.css";
 
 type SliderProps = {
   label: string;
+  /** The row around it already names it and shows the value. */
+  hideLabel?: boolean;
   value: number;
   revision: number;
   min: number;
@@ -50,12 +52,14 @@ export function Slider(props: SliderProps) {
 
   return (
     <>
-      <div class="flex items-center justify-between gap-3 text-muted-foreground">
-        <span class="text-[11.5px]">{props.label}</span>
-        <span class="tabular-nums text-[11px]">
-          {props.formatValue(value())}
-        </span>
-      </div>
+      <Show when={!props.hideLabel}>
+        <div class="flex items-center justify-between gap-3 text-muted-foreground">
+          <span class="text-[11.5px]">{props.label}</span>
+          <span class="tabular-nums text-[11px]">
+            {props.formatValue(value())}
+          </span>
+        </div>
+      </Show>
       <input
         type="range"
         data-slot="slider"

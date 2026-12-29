@@ -22,7 +22,7 @@ fn signal_for(
 }
 
 #[test]
-fn routing_uses_facts_from_the_owning_shell_and_publishes_native_history_once() {
+fn routing_uses_facts_from_the_owning_shell_and_publishes_the_waiting_session_once() {
     let mut owner = Owner::default();
     let stream = StateStream::default();
     initialize(&stream);
@@ -54,9 +54,7 @@ fn routing_uses_facts_from_the_owning_shell_and_publishes_native_history_once() 
     let Change::Replace(summary) = frame.change else {
         panic!("missing summary")
     };
-    assert_eq!(summary["unreadCount"], 1);
-    assert_eq!(summary["badge"], 1);
-    assert_eq!(summary["history"][0]["leafId"], 3);
+    assert_eq!(summary["waitingCount"], 1);
 }
 
 #[test]
@@ -139,4 +137,50 @@ fn notification_routing_reads_live_settings_for_each_effect() {
         )]))
         .unwrap();
     assert!(route(3).is_none());
+}
+
+#[test]
+fn title_survives_snapshot_reset_and_window_reload() {
+    let stream = StateStream::default();
+    initialize(&stream);
+    let hub = stream.test_hub();
+    let mut owner = Owner::default();
+    owner.agents.open(9, Some(3), Some(5));
+    signal_for(&mut owner, &stream, SignalKind::Started, 0);
+    let update = owner.agents.set_title(9, "Check cache".into());
+    publish(&stream, "main", &owner.agents, update);
+    for _ in 0..2 {
+        hub.open_window("main");
+        hub.set_subscribed("main", ENTITIES.into(), true).unwrap();
+        for _ in 0..2 {
+            let response = hub.begin_poll("main", 0).unwrap().timeout().unwrap();
+            assert!(response.snapshot);
+            let Change::Replace(entities) = &response.frames[0].change else {
+                panic!("expected agents snapshot");
+            };
+            assert_eq!(entities["9"]["title"], "Check cache");
+        }
+        hub.close_window("main");
+    }
+}
+
+#[test]
+fn only_a_person_leaving_the_agent_ends_what_can_be_continued() {
+    let open = |key: Option<&str>| Some((3, key.map(str::to_owned)));
+    let told = |before, after, closed, quitting| match pane_session(before, after, closed, quitting)
+    {
+        Some((3, PaneSession::Running(key))) => key,
+        Some((3, PaneSession::Left)) => "left".into(),
+        Some((3, PaneSession::Interrupted)) => "interrupted".into(),
+        Some(_) => panic!("wrong pane"),
+        None => "nothing".into(),
+    };
+    let key = Some("claude:a");
+    assert_eq!(told(None, open(key), false, false), "claude:a");
+    // Not proven yet, so nothing is saved for it.
+    assert_eq!(told(None, open(None), false, false), "nothing");
+    assert_eq!(told(open(key), None, false, false), "left");
+    assert_eq!(told(open(key), None, false, true), "nothing");
+    assert_eq!(told(open(key), None, true, false), "interrupted");
+    assert_eq!(told(open(key), None, true, true), "interrupted");
 }

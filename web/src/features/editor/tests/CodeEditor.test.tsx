@@ -134,10 +134,53 @@ test("applies a retained draft that arrives during view creation after rename", 
   flush();
   const renamed = current as EditorView | null;
   expect(renamed?.state.doc.toString()).toBe("my draft");
+  if (renamed) undo(renamed);
+  expect(renamed?.state.doc.toString()).toBe("my draft");
   setSnapshot("reloaded");
   flush();
   expect(renamed?.state.doc.toString()).toBe("reloaded");
   expect(changed).toHaveBeenCalledExactlyOnceWith("my draft");
+});
+
+test("a formatted snapshot keeps the cursor and every undo step", () => {
+  const start = "a = 1\nlet  b=2\nc = 3\nlet  d=4\nend";
+  const [content, setContent] = createSignal(start);
+  const changed = vi.fn((text: string) => setContent(text));
+  let current: EditorView | null = null;
+  render(() => (
+    <CodeEditor
+      path="/tmp/format.js"
+      content={content()}
+      size={start.length}
+      onChange={changed}
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const view = current as EditorView | null;
+  if (!view) throw new Error("Editor was not mounted");
+  const typed = start.replace("c = 3", "c = 30");
+  view.dispatch({
+    changes: { from: start.indexOf("\nlet  d"), insert: "0" },
+    selection: { anchor: typed.indexOf("\nlet  d") },
+  });
+  flush();
+
+  const formatted = typed
+    .replace("let  b=2", "let b = 2;")
+    .replace("let  d=4", "let d = 4;");
+  setContent(formatted);
+  flush();
+  expect(view.state.doc.toString()).toBe(formatted);
+  expect(view.state.selection.main.head).toBe(formatted.indexOf("\nlet d"));
+  expect(changed).toHaveBeenCalledOnce();
+
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(typed);
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(start);
 });
 
 test("forwards local edits once and accepts external read-only snapshots", () => {
@@ -224,6 +267,41 @@ test("applies a lazy grammar and disables syntax for large files", async () => {
     line: "//",
     block: { open: "/*", close: "*/" },
   });
+});
+
+test("names the editor textbox and honors a pane override", () => {
+  let current: EditorView | null = null;
+  const mounted = render(() => (
+    <CodeEditor
+      path="/tmp/notes.txt"
+      content="one"
+      size={3}
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const first = current as EditorView | null;
+  if (!first) throw new Error("Editor was not mounted");
+  expect(first.contentDOM.getAttribute("aria-label")).toBe("File editor");
+  mounted.unmount();
+
+  render(() => (
+    <CodeEditor
+      path="/tmp/notes.txt"
+      content="one"
+      size={3}
+      ariaLabel="File diff"
+      onViewChange={(view) => {
+        current = view;
+      }}
+    />
+  ));
+  flush();
+  const second = current as EditorView | null;
+  if (!second) throw new Error("Editor was not mounted");
+  expect(second.contentDOM.getAttribute("aria-label")).toBe("File diff");
 });
 
 test("updates font size without rebuilding the editor", () => {

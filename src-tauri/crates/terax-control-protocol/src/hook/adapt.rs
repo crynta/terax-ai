@@ -89,6 +89,16 @@ pub fn normalize(
     payload: &Value,
 ) -> Result<HookFacts, NormalizeError> {
     let mut kind = event_kind(agent, event).ok_or(NormalizeError::UnsupportedEvent)?;
+    if agent == AgentName::Claude
+        && !payload["agent_id"].is_null()
+        && !matches!(
+            kind,
+            // The person must hear when a helper waits for permission.
+            HookKind::SubagentStart | HookKind::SubagentStop | HookKind::PermissionRequest
+        )
+    {
+        return Err(NormalizeError::UnsupportedEvent);
+    }
     let fields = Fields::deserialize(payload).unwrap_or_default();
 
     let gemini_permission = agent == AgentName::Gemini
@@ -100,14 +110,23 @@ pub fn normalize(
 
     let mut facts = HookFacts::new(kind);
     facts.session_id = fields.session_id.as_deref().and_then(session_id);
-    facts.transcript_path = fields.transcript_path.as_deref().and_then(path);
-    facts.cwd = fields.cwd.as_deref().and_then(path);
+    if agent == AgentName::Claude && event == "PostToolUse" && payload["tool_name"] == "Agent" {
+        facts.subagent_name = Some(helper_name(payload).ok_or(NormalizeError::UnsupportedEvent)?);
+        return Ok(facts);
+    }
+    if !facts.helper_event() {
+        facts.transcript_path = fields.transcript_path.as_deref().and_then(path);
+        facts.cwd = fields.cwd.as_deref().and_then(path);
+    }
 
     match kind {
         HookKind::SessionStart => facts.reason = short(fields.source.as_deref()),
         HookKind::SessionEnd => facts.reason = short(fields.reason.as_deref()),
         HookKind::Prompt => facts.message = message(fields.prompt.as_deref()),
         HookKind::Stop => {
+            if agent == AgentName::Claude {
+                facts.running_subagents = running_helpers(payload).collect();
+            }
             facts.message = message(
                 fields
                     .last_assistant_message
@@ -148,7 +167,6 @@ pub fn normalize(
             let state = if kind == HookKind::SubagentStart {
                 SubagentState::Running
             } else {
-                facts.message = message(fields.last_assistant_message.as_deref());
                 SubagentState::Done
             };
             facts.subagent =
@@ -160,6 +178,7 @@ pub fn normalize(
                         id,
                         agent_type: short(fields.agent_type.as_deref())
                             .unwrap_or_else(|| "agent".to_string()),
+                        name: None,
                         state,
                     });
         }
@@ -170,6 +189,30 @@ pub fn normalize(
         facts.reason = Some("aborted".to_string());
     }
     Ok(facts)
+}
+
+pub(super) fn helper_name(payload: &Value) -> Option<(String, String)> {
+    Some((
+        session_id(payload["tool_response"]["agentId"].as_str()?)?,
+        short(payload["tool_input"]["description"].as_str())?,
+    ))
+}
+
+pub(super) fn running_helpers(payload: &Value) -> impl Iterator<Item = SubagentInfo> + '_ {
+    payload["background_tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["type"] == "subagent" && t["status"] == "running")
+        .filter_map(|t| {
+            Some(SubagentInfo {
+                id: session_id(t["id"].as_str()?)?,
+                agent_type: short(t["agent_type"].as_str()).unwrap_or_else(|| "agent".into()),
+                name: short(t["description"].as_str()),
+                state: SubagentState::Running,
+            })
+        })
+        .take(super::MAX_SUBAGENTS)
 }
 
 fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
@@ -193,7 +236,9 @@ fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
             "Notification" => HookKind::Notification,
             "Stop" => HookKind::Stop,
             "StopFailure" => HookKind::StopFailure,
-            "Interrupt" if agent == AgentName::Codex => HookKind::Interrupt,
+            "Interrupt" if matches!(agent, AgentName::Claude | AgentName::Codex) => {
+                HookKind::Interrupt
+            }
             "SubagentStart" => HookKind::SubagentStart,
             "SubagentStop" => HookKind::SubagentStop,
             "SessionEnd" => HookKind::SessionEnd,

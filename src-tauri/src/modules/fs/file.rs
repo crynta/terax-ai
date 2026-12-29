@@ -425,10 +425,24 @@ fn save_editor_file(
     expected: Option<&EditorFileVersion>,
 ) -> io::Result<(EditorSaveResult, bool)> {
     let version = content_version(content);
+    // The file behind a link is meant. Without this the link would be replaced,
+    // which is right only when it leads nowhere and the person saves anyway.
+    let link = target;
+    let behind = fs::symlink_metadata(link)
+        .is_ok_and(|meta| meta.is_symlink())
+        .then(|| fs::canonicalize(link).ok());
+    if behind == Some(None) && expected.is_some() {
+        return Ok((EditorSaveResult::Unavailable, false));
+    }
+    let behind = behind.flatten();
+    let target = behind.as_deref().unwrap_or(link);
     let tmp = stage_write(target, content)?;
     let _commit = super::FILE_MUTATIONS
         .lock()
         .map_err(|_| io::Error::other("file mutation lock poisoned"))?;
+    if behind.is_some() && fs::canonicalize(link).ok() != behind {
+        return Ok((EditorSaveResult::Changed, false));
+    }
     let original = if let Some(expected) = expected {
         let (file, meta) =
             match fs::metadata(target).and_then(|before| open_regular(target, before)) {

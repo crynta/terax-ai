@@ -95,6 +95,7 @@ const JPEG_QUALITY = 0.88;
 const MAX_STATIC_BYTES = 30 * 1024 * 1024;
 const MAX_ANIMATED_BYTES = 10 * 1024 * 1024;
 const WEBP_SNIFF_BYTES = 64;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -102,27 +103,72 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-async function isAnimated(file: File): Promise<boolean> {
-  const t = file.type.toLowerCase();
+async function isAnimatedPng(blob: Blob): Promise<boolean> {
+  const blockSize = 4096;
+  let start = 0;
+  let view = new DataView(await blob.slice(0, blockSize).arrayBuffer());
+  if (
+    view.byteLength < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, i) => view.getUint8(i) !== byte)
+  )
+    return false;
+  let offset = PNG_SIGNATURE.length;
+  while (offset + 12 <= blob.size) {
+    if (offset + 8 > start + view.byteLength) {
+      start = offset;
+      view = new DataView(
+        await blob.slice(start, start + blockSize).arrayBuffer(),
+      );
+    }
+    const index = offset - start;
+    const length = view.getUint32(index);
+    const end = offset + length + 12;
+    if (end > blob.size) return false;
+    const type = String.fromCharCode(
+      ...new Uint8Array(view.buffer, index + 4, 4),
+    );
+    if (type === "acTL") return length === 8;
+    if (type === "IDAT" || type === "IEND") return false;
+    offset = end;
+  }
+  return false;
+}
+
+async function isAnimated(blob: Blob): Promise<boolean> {
+  const t = blob.type.toLowerCase();
   if (t === "image/gif" || t === "image/apng") return true;
+  if (t === "image/png" && blob.size <= MAX_STATIC_BYTES)
+    return isAnimatedPng(blob);
   if (t !== "image/webp") return false;
   const head = new Uint8Array(
-    await file.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),
+    await blob.slice(0, WEBP_SNIFF_BYTES).arrayBuffer(),
   );
   if (
     head.length < 30 ||
-    head[0] !== 0x52 || head[1] !== 0x49 || head[2] !== 0x46 || head[3] !== 0x46 ||
-    head[8] !== 0x57 || head[9] !== 0x45 || head[10] !== 0x42 || head[11] !== 0x50
-  ) return false;
+    head[0] !== 0x52 ||
+    head[1] !== 0x49 ||
+    head[2] !== 0x46 ||
+    head[3] !== 0x46 ||
+    head[8] !== 0x57 ||
+    head[9] !== 0x45 ||
+    head[10] !== 0x42 ||
+    head[11] !== 0x50
+  )
+    return false;
   if (
-    head[12] === 0x56 && head[13] === 0x50 && head[14] === 0x38 && head[15] === 0x58
+    head[12] === 0x56 &&
+    head[13] === 0x50 &&
+    head[14] === 0x38 &&
+    head[15] === 0x58
   ) {
     return (head[20] & 0x02) !== 0;
   }
   return false;
 }
 
-export async function importBgImageFromFile(file: File): Promise<{ id: string; blob: Blob }> {
+export async function importBgImageFromFile(
+  file: File,
+): Promise<{ id: string; blob: Blob }> {
   if (!file.type.startsWith("image/")) {
     throw new Error("This file isn't an image.");
   }
@@ -138,16 +184,14 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
     );
   }
   if (animated) {
-    const blob = file.slice(0, file.size, file.type);
+    const type = file.type.toLowerCase();
+    const png = type === "image/png" || type === "image/apng";
+    if (png) (await decodeImage(file)).close();
+    const blob = file.slice(0, file.size, png ? "image/apng" : file.type);
     await putBgImage(id, blob);
     return { id, blob };
   }
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("This image couldn't be decoded. Try a different file.");
-  }
+  const bitmap = await decodeImage(file);
   const { width, height } = bitmap;
   const scale = Math.min(1, MAX_DIM / Math.max(width, height));
   const targetW = Math.max(1, Math.round(width * scale));
@@ -158,6 +202,14 @@ export async function importBgImageFromFile(file: File): Promise<{ id: string; b
     return { id, blob };
   } finally {
     bitmap.close();
+  }
+}
+
+async function decodeImage(file: Blob): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(file);
+  } catch {
+    throw new Error("This image couldn't be decoded. Try a different file.");
   }
 }
 

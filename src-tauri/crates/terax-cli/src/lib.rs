@@ -1,13 +1,14 @@
 use std::env;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use terax_control_protocol::channel::Channel;
 use terax_control_protocol::{
     CallerContext, ControlDescriptor, ControlRequest, ControlResponse, OpenParams,
     MAX_MESSAGE_BYTES, METHOD_CAPABILITIES, METHOD_IDENTIFY, METHOD_OPEN, METHOD_PING,
@@ -15,6 +16,7 @@ use terax_control_protocol::{
 };
 
 pub mod hook;
+mod mcp;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(7);
@@ -67,6 +69,12 @@ const DEFAULT_TIMEOUTS: Timeouts = Timeouts {
 
 pub fn main_entry() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if args.len() >= 2 && args[0] == "agent" && args[1] == "flag" {
+        return mcp::flag(&args[2..]);
+    }
+    if matches!(args.len(), 1 | 2) && args[0] == "mcp" {
+        return mcp::main(args.get(1).and_then(|a| a.to_str()));
+    }
     if args.first().is_some_and(|arg| arg == "hook") {
         return hook::main(&args[1..]);
     }
@@ -115,7 +123,7 @@ fn run(args: Vec<OsString>) -> Result<(), CliError> {
                 params,
                 caller: CallerContext { pane_id: caller },
             };
-            let response = send_request(&endpoint.address, &request, DEFAULT_TIMEOUTS)?;
+            let (response, _) = send_request(&endpoint.address, &request, DEFAULT_TIMEOUTS)?;
             if !response.ok {
                 let error = response.error.unwrap_or_else(|| {
                     terax_control_protocol::ControlError::new(
@@ -404,21 +412,22 @@ fn send_request(
     address: &str,
     request: &ControlRequest,
     timeouts: Timeouts,
-) -> Result<ControlResponse, CliError> {
+) -> Result<(ControlResponse, Box<dyn Channel>), CliError> {
     let address = parse_loopback_address(address)?;
-    let mut stream = TcpStream::connect_timeout(&address, timeouts.connect).map_err(|error| {
-        CliError::new(
-            "app_unavailable",
-            format!("could not connect to Terax: {error}"),
-            EXIT_UNAVAILABLE,
-        )
-    })?;
-    stream.set_read_timeout(Some(timeouts.io)).ok();
-    stream.set_write_timeout(Some(timeouts.io)).ok();
+    let mut stream =
+        terax_control_protocol::channel::connect(&address, timeouts.connect).map_err(|error| {
+            CliError::new(
+                "app_unavailable",
+                format!("could not connect to Terax: {error}"),
+                EXIT_UNAVAILABLE,
+            )
+        })?;
+    stream.read_timeout(Some(timeouts.io)).ok();
+    stream.write_timeout(Some(timeouts.io)).ok();
     write_request(&mut stream, request)?;
 
-    let mut reader = BufReader::new(stream);
-    read_response(&mut reader, request)
+    let response = read_response(&mut BufReader::new(&mut stream), request)?;
+    Ok((response, stream))
 }
 
 fn parse_loopback_address(address: &str) -> Result<SocketAddr, CliError> {
@@ -562,7 +571,7 @@ fn print_result(method: &str, result: Value, as_json: bool) {
 fn print_help() {
     println!(
         "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
+Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax agent flag <needs_you|ready> <sentence> | terax agent flag clear\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
 The app must be running. Commands launched in a Terax pane target that pane's space."
     );
 }

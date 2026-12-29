@@ -73,28 +73,73 @@ it("restores persisted view, collapse and width; saves only user width changes",
   expect(localStorage.getItem("terax.sidebar.width")).toBe("480");
 });
 
-it("reveals Files and restores the preceding focus on repeated explorer focus", async () => {
-  localStorage.setItem("terax.sidebar.collapsed", "1");
-  localStorage.setItem("terax.sidebar.view", "source-control");
-  let explorer!: HTMLButtonElement;
+const frame = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+function panels(leave?: () => void) {
   let controller!: ReturnType<typeof createSidebar>;
   const ui = render(() => {
-    controller = createSidebar(() => ({
-      focus: () => explorer.focus(),
-      isFocused: () => document.activeElement === explorer,
-    }));
+    controller = createSidebar(leave);
     return (
       <Sidebar
         controller={controller}
-        renderView={(view) =>
-          view === "explorer" ? (
-            <button ref={explorer} type="button">
-              Explorer
+        renderView={(view) => (
+          <div>
+            <button type="button">Refresh</button>
+            <button type="button" data-row="">
+              {view} list
             </button>
-          ) : (
-            <div>Git panel</div>
-          )
-        }
+          </div>
+        )}
+      >
+        <button type="button">Pane</button>
+      </Sidebar>
+    );
+  });
+  return { ui, controller, button: (name: string) => ui.getByText(name) };
+}
+
+it("goes to the list of a view, and the second time everything is as before", async () => {
+  localStorage.setItem("terax.sidebar.collapsed", "1");
+  localStorage.setItem("terax.sidebar.view", "agents");
+  const { controller, button } = panels();
+  await Promise.resolve();
+  flush();
+  button("Pane").focus();
+  for (const view of ["explorer", "source-control", "agents"] as const) {
+    controller.goTo(view);
+    flush();
+    await frame();
+    expect(document.activeElement).toBe(button(`${view} list`));
+    controller.goTo(view);
+    flush();
+    expect(document.activeElement).toBe(button("Pane"));
+    expect(controller.collapsed()).toBe(true);
+  }
+});
+
+it("stays open when it was open before", async () => {
+  const { controller, button } = panels();
+  await Promise.resolve();
+  flush();
+  button("Pane").focus();
+  controller.goTo("source-control");
+  flush();
+  await frame();
+  controller.goTo("source-control");
+  flush();
+  expect(document.activeElement).toBe(button("Pane"));
+  expect(controller.collapsed()).toBe(false);
+});
+
+it("waits for the rows of a list that still loads", async () => {
+  let controller!: ReturnType<typeof createSidebar>;
+  const ui = render(() => {
+    controller = createSidebar();
+    return (
+      <Sidebar
+        controller={controller}
+        renderView={() => <div role="tree" tabindex={0} />}
       >
         <button type="button">Pane</button>
       </Sidebar>
@@ -102,14 +147,54 @@ it("reveals Files and restores the preceding focus on repeated explorer focus", 
   });
   await Promise.resolve();
   flush();
-  const pane = ui.getByRole("button", { name: "Pane" });
+  const pane = ui.getByText("Pane");
+  const tree = ui.getByRole("tree");
   pane.focus();
-  controller.toggleExplorerFocus();
-  flush();
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  expect(document.activeElement).toBe(
-    ui.getByRole("button", { name: "Explorer" }),
-  );
-  controller.toggleExplorerFocus();
+  controller.goTo("explorer");
+  await frame();
   expect(document.activeElement).toBe(pane);
+  const row = document.createElement("div");
+  row.setAttribute("role", "treeitem");
+  tree.append(row);
+  await frame();
+  expect(document.activeElement).toBe(tree);
+});
+
+it("gives the keyboard back on Escape and when it closes", async () => {
+  const leave = vi.fn();
+  const { controller, button } = panels(leave);
+  await Promise.resolve();
+  flush();
+  button("Refresh").focus();
+  fireEvent.keyDown(button("Refresh"), { key: "Escape" });
+  expect(leave).toHaveBeenCalledTimes(1);
+
+  button("Pane").focus();
+  controller.goTo("explorer");
+  await frame();
+  fireEvent.keyDown(button("explorer list"), { key: "Escape" });
+  expect(document.activeElement).toBe(button("Pane"));
+
+  button("Refresh").focus();
+  controller.toggle();
+  flush();
+  expect(leave).toHaveBeenCalledTimes(2);
+});
+
+it("restores Agents, whose tab counts nothing because the bell does", async () => {
+  localStorage.setItem("terax.sidebar.view", "agents");
+  const ui = render(() => (
+    <Sidebar
+      controller={createSidebar()}
+      changedCount={120}
+      renderView={(view) => <div data-testid="view">{view}</div>}
+    >
+      <div>Workspace</div>
+    </Sidebar>
+  ));
+  await Promise.resolve();
+  flush();
+  expect(ui.getByTestId("view").textContent).toBe("agents");
+  expect(ui.getByRole("button", { name: "Agents" }).textContent).toBe("Agents");
+  expect(ui.getByRole("button", { name: "Git" }).textContent).toBe("Git99+");
 });
