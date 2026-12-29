@@ -462,7 +462,7 @@ fn private_launch_binds_before_command_returns_and_refuses_untrusted_folder() {
         cwd,
         r#"case "$1" in
 --version) echo '2.1.400 (Claude Code)';;
---bg) printf '%s\n' "$@" >args; while [ ! -e ready ]; do sleep 0.02; done; echo 'backgrounded · 01a282fb · test';;
+--bg) printf '%s\n' "$@" >args.new; mv args.new args; while [ ! -e ready ]; do sleep 0.02; done; echo 'backgrounded · 01a282fb · test';;
 esac"#,
     );
     assert_eq!(runner.version().unwrap(), "2.1.400");

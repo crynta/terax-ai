@@ -530,6 +530,7 @@ export class WebGlCellRenderer {
         const cellIndex = row * this.cols + column;
         const glyphIndex = cellIndex * GLYPH_FLOATS;
         const width = cells.width(cellIndex);
+        rowRectanglesChanged ||= this.widths[cellIndex] !== width;
         this.widths[cellIndex] = width;
         this.clearGlyph(glyphIndex);
         if (width === 0) {
@@ -783,6 +784,7 @@ export class WebGlCellRenderer {
       const flags = this.flags[index];
       const decoration = this.decorations[index];
       const underlineStyle = decoration & 7;
+      const span = decorationSpan(this.widths, index, this.cols - column);
       if (underlineStyle !== 0) {
         const pixelLine = 1 / this.profile.metrics.deviceCellHeight;
         const patterned = underlineStyle >= 2;
@@ -791,7 +793,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + (patterned ? 0.78 : 0.88),
-          1,
+          span,
           Math.max(pixelLine, patterned ? 0.2 : 0.05),
           this.underlineColors[index],
           1,
@@ -804,7 +806,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.5,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
@@ -816,7 +818,7 @@ export class WebGlCellRenderer {
           count++,
           column,
           row + 0.08,
-          1,
+          span,
           Math.max(1 / this.profile.metrics.deviceCellHeight, 0.05),
           this.foregrounds[index],
           1,
@@ -1324,6 +1326,16 @@ function cellIsSymbol(cells: TerminalCellReader, index: number): boolean {
     (cells.flags(index) & CellFlags.INVISIBLE) === 0 &&
     isNonGraphicsSymbol(cells.codepoint(index))
   );
+}
+
+export function decorationSpan(
+  widths: Uint8Array,
+  index: number,
+  remainingColumns: number,
+): 1 | 2 {
+  return widths[index] === 2 && remainingColumns > 1 && widths[index + 1] === 0
+    ? 2
+    : 1;
 }
 
 export function rendererProfileKey(profile: WebGlRendererProfile): string {

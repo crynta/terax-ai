@@ -1,11 +1,10 @@
 import type { WorkspaceEnv } from "@/core/commands";
 import { CwdBreadcrumb } from "@/features/statusbar/CwdBreadcrumb";
-import { WorkspaceEnvSelector } from "@/features/statusbar/WorkspaceEnvSelector";
 import { Icon } from "@/ui/Icon";
-import { Kbd } from "@/ui/kbd";
 import {
   Alert02Icon,
   AlertCircleIcon,
+  ArrowDown01Icon,
   CancelCircleIcon,
   Loading03Icon,
 } from "@hugeicons/core-free-icons";
@@ -14,6 +13,9 @@ import { ReviewButton, type ReviewButtonProps } from "./ReviewButton";
 import { type Element, lazy, Loading, Show } from "solid-js";
 
 const PrivateBadge = lazy(() => import("./PrivateBadge"));
+const WorkspaceEnvSelector = lazy(() => import("./WorkspaceEnvSelector"), {
+  export: "WorkspaceEnvSelector",
+});
 
 type Diagnostics = { errors: number; warnings: number };
 
@@ -46,10 +48,12 @@ export function StatusBar(props: {
         {IS_WINDOWS && (
           <Show when={props.onWorkspaceChange}>
             {(onSelect) => (
-              <WorkspaceEnvSelector
-                environment={props.environment}
-                onSelect={(env) => onSelect()(env)}
-              />
+              <Loading>
+                <WorkspaceEnvSelector
+                  environment={props.environment}
+                  onSelect={(env) => onSelect()(env)}
+                />
+              </Loading>
             )}
           </Show>
         )}
@@ -79,41 +83,89 @@ export function StatusBar(props: {
         <Show when={props.review}>
           {(review) => <ReviewButton {...review()} />}
         </Show>
-        <button
-          type="button"
-          onClick={() => props.onAsk()}
-          aria-expanded={props.asking ? "true" : "false"}
-          class={[
-            "ml-2 flex h-6 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:border-border hover:bg-accent hover:text-foreground",
-            props.asking
-              ? "border-border bg-accent text-foreground"
-              : "border-border/60 bg-card text-muted-foreground",
-          ]}
-        >
-          <Show when={props.askStatus}>
-            {(status) => (
-              <Icon
-                icon={status().error ? AlertCircleIcon : Loading03Icon}
-                size={12}
-                strokeWidth={2}
-                class={status().error ? "text-destructive" : "animate-spin"}
-              />
-            )}
-          </Show>
-          <span>Ask Terax</span>
-          <Show when={props.askStatus}>
-            {(status) => (
-              <span class="max-w-44 truncate text-muted-foreground">
-                {status().label}
-              </span>
-            )}
-          </Show>
-          <Show when={props.askShortcut}>
-            <Kbd class="h-4 min-w-4 px-1">{props.askShortcut}</Kbd>
-          </Show>
-        </button>
+        <AskButton
+          open={props.asking}
+          status={props.askStatus}
+          shortcut={props.askShortcut}
+          onAsk={props.onAsk}
+        />
       </div>
     </footer>
+  );
+}
+
+/**
+ * Opens the chat, and while it is open the same place puts it away. Both faces
+ * lie on each other, so the button keeps its width and nothing moves.
+ */
+function AskButton(props: {
+  open?: boolean;
+  status?: { label: string; error?: boolean };
+  shortcut?: string;
+  onAsk: () => void;
+}) {
+  const label = () => (props.open ? "Close Ask Terax" : "Ask Terax");
+  return (
+    <button
+      type="button"
+      onClick={() => props.onAsk()}
+      aria-expanded={props.open ? "true" : "false"}
+      aria-label={
+        !props.open && props.status
+          ? `Ask Terax, ${props.status.label}`
+          : label()
+      }
+      title={props.shortcut ? `${label()} (${props.shortcut})` : label()}
+      class={[
+        "ml-2 grid h-6 shrink-0 items-center rounded-md border px-2 text-xs outline-none transition-colors *:col-start-1 *:row-start-1 hover:border-border hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+        props.open
+          ? "border-border bg-accent text-foreground"
+          : "border-border/60 bg-card text-muted-foreground",
+      ]}
+    >
+      <span
+        class={[
+          "flex items-center gap-1.5 transition-opacity duration-150",
+          props.open && "opacity-0",
+        ]}
+      >
+        <Show
+          when={props.status}
+          fallback={
+            <img src="/logo.png" alt="" class="size-4" draggable={false} />
+          }
+        >
+          {(status) => (
+            <Icon
+              icon={status().error ? AlertCircleIcon : Loading03Icon}
+              size={14}
+              strokeWidth={2}
+              class={[
+                "mx-px",
+                status().error ? "text-destructive" : "animate-spin",
+              ]}
+            />
+          )}
+        </Show>
+        <span>Ask Terax</span>
+        <Show when={!props.open && props.status}>
+          {(status) => (
+            <span class="max-w-44 truncate text-muted-foreground">
+              {status().label}
+            </span>
+          )}
+        </Show>
+      </span>
+      <Icon
+        icon={ArrowDown01Icon}
+        size={14}
+        strokeWidth={2}
+        class={[
+          "justify-self-center transition-[opacity,transform] duration-150",
+          !props.open && "-translate-y-1 opacity-0",
+        ]}
+      />
+    </button>
   );
 }
 
