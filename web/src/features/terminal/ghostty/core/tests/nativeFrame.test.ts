@@ -136,6 +136,48 @@ describe("native terminal model", () => {
     }
   });
 
+  it("selects whole wide words and paths up to their delimiters", () => {
+    const cells = [
+      "日",
+      "",
+      "本",
+      "",
+      "語",
+      "",
+      " ",
+      "d",
+      "e\u0301",
+      "j",
+      "a",
+      ..." (src/my-file.ts:12:3)",
+    ];
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: cells.length, rows: 1 },
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    const frame = decodeNativeFrame(wireFrame(0, true, "日", 1, cells.length));
+    const glyphs = cells.map((text, i) => ({ id: i + 1, style: 0, text }));
+    for (const [i, text] of cells.entries()) {
+      if (!text) continue;
+      const wide = cells[i + 1] === "" ? 0x4000_0000 : 0;
+      frame.data.setUint32(frame.rowOffset + 8 + i * 16, wide | (i + 1), true);
+    }
+    model.apply({ ...frame, glyphs });
+    try {
+      const word = (column: number) => model.wordRangeAt({ line: 0, column });
+      for (let col = 0; col < 6; col++)
+        expect(word(col)).toEqual({ start: 0, end: 5 });
+      expect(word(8)).toEqual({ start: 7, end: 10 });
+      expect(word(12)).toEqual({ start: 12, end: 12 });
+      expect(word(20)).toEqual({ start: 13, end: 31 });
+    } finally {
+      model.dispose();
+    }
+  });
+
   it("only falls back to cached selection text if the whole range is visible", async () => {
     const read = vi.fn(async (): Promise<string | null> => null);
     const model = new NativeTerminalModel(
@@ -407,6 +449,10 @@ describe("native terminal model", () => {
       style: 0,
     }));
     model.apply({ ...frame, glyphs });
+    expect(model.wordRangeAt({ line: 0, column: 1 })).toEqual({
+      start: 0,
+      end: 2,
+    });
     const gpu = model.consumeGpuFrame().cells.slice();
     const range = {
       anchor: { line: 0, column: 0 },

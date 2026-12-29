@@ -11,9 +11,11 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
   GhosttyTerminalModelOptions,
+  TerminalBufferPoint,
   TerminalBufferSelection,
 } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import type { NativeInput } from "@/features/terminal/ghostty/input/nativeInput";
+import { wordRange } from "../selection/selectionRanges";
 import { NativeCellView } from "./nativeCells";
 import {
   type NativeFrame,
@@ -640,6 +642,15 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
     };
   }
 
+  wordRangeAt(point: TerminalBufferPoint): { start: number; end: number } {
+    return wordRange(this.readCellLine(point.line, true), point.column);
+  }
+  lineEndColumn(line: number): number {
+    const cells = this.readCellLine(line);
+    for (let col = cells.length - 1; col >= 0; col--)
+      if (cells[col].trim() !== "") return col;
+    return 0;
+  }
   readTextRange(
     startLine: number,
     endLine: number,
