@@ -50,13 +50,23 @@ impl Fetched {
 
 fn numbers(cached: &serde_json::Value, now: i64) -> Option<(StatusReport, i64)> {
     let at = cached["fetchedAtMs"].as_i64()?;
+    let report = report(&cached["utilization"])?;
+    (at > 0 && at <= now).then_some((report, at))
+}
+
+/// Claude names the windows the same way wherever it tells them.
+pub(super) fn report(windows: &serde_json::Value) -> Option<StatusReport> {
     let limit = |name: &str| {
-        let window = &cached["utilization"][name];
+        let window = &windows[name];
         let used = window["utilization"].as_f64()?;
-        let resets = chrono::DateTime::parse_from_rfc3339(window["resets_at"].as_str()?).ok()?;
+        // Nothing resets while nothing was used.
+        let resets_at = match &window["resets_at"] {
+            serde_json::Value::Null => None,
+            at => Some(chrono::DateTime::parse_from_rfc3339(at.as_str()?).ok()?),
+        };
         (used.is_finite() && used >= 0.0).then(|| StatusLimit {
             used_percentage: used,
-            resets_at: Some(resets.timestamp()),
+            resets_at: resets_at.map(|at| at.timestamp()),
         })
     };
     let report = StatusReport {
@@ -64,8 +74,7 @@ fn numbers(cached: &serde_json::Value, now: i64) -> Option<(StatusReport, i64)> 
         seven_day: limit("seven_day"),
         ..StatusReport::default()
     };
-    let any = report.five_hour.is_some() || report.seven_day.is_some();
-    (any && at > 0 && at <= now).then_some((report, at))
+    (report.five_hour.is_some() || report.seven_day.is_some()).then_some(report)
 }
 
 #[cfg(test)]

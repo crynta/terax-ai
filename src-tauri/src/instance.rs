@@ -125,7 +125,7 @@ pub(crate) fn enter(
     let Some(dir) = data_dir(context.config()) else {
         return Some((None, context));
     };
-    match decide(&dir, Duration::from_secs(3), || forward(&dir, target)) {
+    match decide(&dir, Duration::from_secs(3), launch_attempts(&dir, target)) {
         Decision::Owner(lock) => {
             OWNER.store(lock.is_some(), Ordering::Release);
             return Some((lock, context));
@@ -139,11 +139,16 @@ pub(crate) fn enter(
     None
 }
 
-fn forward(dir: &Path, target: &LaunchTarget) -> bool {
-    send(dir, target).unwrap_or(false)
+fn launch_attempts<'a>(dir: &'a Path, target: &'a LaunchTarget) -> impl FnMut() -> bool + 'a {
+    // A lost reply must not turn a retry into a second folder launch.
+    let id = crate::control::generate_token().ok();
+    move || {
+        id.as_deref()
+            .is_some_and(|id| send(dir, target, id).unwrap_or(false))
+    }
 }
 
-fn send(dir: &Path, target: &LaunchTarget) -> io::Result<bool> {
+fn send(dir: &Path, target: &LaunchTarget, id: &str) -> io::Result<bool> {
     let file = File::open(dir.join(ENDPOINT))?;
     let ticket: ControlDescriptor = serde_json::from_reader(file.take(4096))?;
     let Ok(SocketAddr::V4(address)) = ticket.address.parse() else {
@@ -156,10 +161,9 @@ fn send(dir: &Path, target: &LaunchTarget) -> io::Result<bool> {
     {
         return Ok(false);
     }
-    let id = crate::control::generate_token().map_err(io::Error::other)?;
     let (client, server) = ticket.token.split_at(32);
     let mut hello = serde_json::to_vec(&ControlRequest {
-        id: id.clone(),
+        id: id.to_owned(),
         protocol: PROTOCOL_VERSION,
         method: METHOD.into(),
         token: client.into(),
@@ -268,7 +272,7 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
         if documents || inbox.owner == LaunchOwner::Legacy {
             inbox.opened(&target);
         } else {
-            inbox.forwarded.push(target);
+            inbox.forwarded.push_back(target);
         }
         (
             inbox.owner == LaunchOwner::Native,
@@ -308,7 +312,7 @@ fn forward_opened(dir: PathBuf, mut context: tauri::Context<tauri::Wry>) {
                 dir: None,
                 files: std::mem::take(&mut files),
             };
-            if !target.files.is_empty() && !forward(&dir, &target) {
+            if !target.files.is_empty() && !launch_attempts(&dir, &target)() {
                 message(BUSY);
             }
             app.exit(0);
