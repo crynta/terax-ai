@@ -6,7 +6,8 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	aiVoiceStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceStatus>("ai_voice_status", undefined, options),
+	/**  Asked when the person starts to speak. */
+	aiVoiceStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceStatus_Serialize>("ai_voice_status", undefined, options),
 	aiTranscribeVoice: (provider: SttProvider, mime: string, audioBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_transcribe_voice", { provider, mime, audioBase64 }, options),
 	aiGenerateCommitMessage: (repoRoot: string, modelId: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_generate_commit_message", { repoRoot, modelId, workspace }, options),
 	aiCompleteInline: (request: InlineCompletionRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_complete_inline", { request }, options),
@@ -37,11 +38,20 @@ export type InlineCompletionRequest_Serialize = {
 	workspace: WorkspaceEnv | null,
 };
 
-export type SttProvider = "openai" | "groq" | "whispercpp";
+export type SttProvider = "openai" | "groq" | "whispercpp" | "apple";
 
-export type VoiceStatus = {
+export type VoiceStatus = VoiceStatus_Serialize | VoiceStatus_Deserialize;
+
+export type VoiceStatus_Deserialize = {
 	provider: SttProvider,
-	available: boolean,
+	/**  Why nobody can listen now, in words for the person. */
+	problem?: string | null,
+};
+
+export type VoiceStatus_Serialize = {
+	provider: SttProvider,
+	/**  Why nobody can listen now, in words for the person. */
+	problem: string | null,
 };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };

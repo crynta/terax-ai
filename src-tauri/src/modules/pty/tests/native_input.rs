@@ -6,8 +6,15 @@ fn paste_submit_and_reports_use_live_modes() {
     let mut terminal = Terminal::new(40, 4, 0).unwrap();
     let focus = || NativeInput::Focus { focused: true };
     assert!(encode(focus(), &mut terminal).unwrap().is_empty());
+    // An empty paste says that the clipboard holds something other than text.
+    let empty = || NativeInput::Paste { text: "".into() };
+    assert!(encode(empty(), &mut terminal).unwrap().is_empty());
     terminal.write(b"\x1b[?2004h\x1b[?1004h\x1b[?1002h\x1b[?1006h");
     assert_eq!(encode(focus(), &mut terminal).unwrap(), b"\x1b[I");
+    assert_eq!(
+        encode(empty(), &mut terminal).unwrap(),
+        b"\x1b[200~\x1b[201~"
+    );
     let text = "one\r\ntwo\x1b".to_string();
     assert_eq!(
         encode(NativeInput::Paste { text: text.clone() }, &mut terminal).unwrap(),

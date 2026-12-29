@@ -28,6 +28,7 @@ function harness(
   flags: number,
   target = new FakeElement(),
   onPaste?: () => boolean,
+  bracketedPaste = false,
 ) {
   const input = new FakeTextArea();
   const onData = vi.fn<(bytes: Uint8Array) => void>();
@@ -36,7 +37,7 @@ function harness(
     rows: 24,
     modes: () => ({
       alternateScreen: false,
-      bracketedPaste: false,
+      bracketedPaste,
       focusReporting: false,
       mouseTracking: false,
       synchronizedOutput: false,
@@ -672,11 +673,25 @@ describe("Ctrl+V forwarded as a key when the clipboard has no text", () => {
     const { controller, input, sent } = harness(0);
     try {
       const event = Object.assign(new Event("paste", { cancelable: true }), {
-        clipboardData: { getData: () => "" },
+        clipboardData: { getData: () => "", types: [] },
       });
       input.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(false);
       expect(sent()).toEqual([]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it("tells the program about a picture with an empty paste", () => {
+    const { controller, input, sent } = harness(0, undefined, undefined, true);
+    try {
+      const event = Object.assign(new Event("paste", { cancelable: true }), {
+        clipboardData: { getData: () => "", types: ["Files"] },
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(sent()).toEqual(["\x1b[200~\x1b[201~"]);
     } finally {
       controller.dispose();
     }

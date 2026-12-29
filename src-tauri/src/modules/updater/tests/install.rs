@@ -1,19 +1,28 @@
 use super::install_on_blocking_pool;
+use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 async fn native_installer_runs_off_the_async_worker_and_reports_errors() {
     let caller = std::thread::current().id();
-    let result = install_on_blocking_pool(move || {
-        assert_ne!(std::thread::current().id(), caller);
-        Err("installation failed".into())
-    })
+    let order = Arc::new(Mutex::new(vec![]));
+    let (saving, after) = (order.clone(), order.clone());
+    let result = install_on_blocking_pool(
+        move || saving.lock().unwrap().push("saved"),
+        move || {
+            after.lock().unwrap().push("installed");
+            assert_ne!(std::thread::current().id(), caller);
+            Err("installation failed".into())
+        },
+    )
     .await;
     assert_eq!(
         result.as_ref().map_err(String::as_str),
         Err("installation failed")
     );
 
-    let error = install_on_blocking_pool(|| panic!("installer panic"))
+    assert_eq!(*order.lock().unwrap(), ["saved", "installed"]);
+
+    let error = install_on_blocking_pool(|| {}, || panic!("installer panic"))
         .await
         .unwrap_err();
     assert!(error.starts_with("Installer task failed:"));

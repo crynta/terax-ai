@@ -96,3 +96,32 @@ it("bounds the work done for pathological input", () => {
   expect(links.length).toBeLessThanOrEqual(256);
   expect(performance.now() - started).toBeLessThan(500);
 });
+
+it("keeps spaces, parentheses and locations inside quoted paths", () => {
+  for (const quote of ["'", '"', "`"]) {
+    for (const path of [
+      "/tmp/My Folder/a (1).rs",
+      "C:\\Program Files\\Work\\a.rs",
+    ]) {
+      expect(found(`see ${quote}${path}:21:2${quote} here`)).toMatchObject([
+        { path, line: 21, column: 2 },
+      ]);
+    }
+  }
+});
+
+it("preserves separate absolute paths and prefers the complete file name to following prose", () => {
+  expect(found("src/foo.rs src/bar.rs /tmp")).toMatchObject([
+    { path: "src/foo.rs" },
+    { path: "src/bar.rs" },
+    { path: "/tmp" },
+  ]);
+  expect(found("open /tmp/my app/index.ts:24 then /tmp/b.txt")).toMatchObject([
+    { path: "/tmp/my app/index.ts", line: 24 },
+    { path: "/tmp/b.txt" },
+  ]);
+  expect(found("/tmp/one.txt\n/tmp/another file.txt finished")).toMatchObject([
+    { path: "/tmp/one.txt" },
+    { path: "/tmp/another file.txt" },
+  ]);
+});

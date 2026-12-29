@@ -39,6 +39,9 @@ pane.swapRight: Alt+Cmd+ArrowRight
 pane.swapUp: Alt+Cmd+ArrowUp
 pane.swapDown: Alt+Cmd+ArrowDown
 pane.source: Cmd+g
+voice.toggle: Shift+Cmd+m
+agents.focus: Cmd+l
+review.toggle: Shift+Cmd+r
 terminal.toggleInput: Cmd+u
 blocks.prev: Cmd+ArrowUp
 blocks.next: Cmd+ArrowDown
@@ -51,7 +54,6 @@ space.overview: Shift+Cmd+s
 explorer.search: Shift+Cmd+f
 search.focus: Cmd+f
 ai.toggle: Cmd+i
-ai.toggleMini: Shift+Cmd+i
 ai.askSelection: Cmd+j
 agent.focusAttention: Shift+Cmd+a
 sidebar.toggle: Cmd+b, Shift+Cmd+b
@@ -205,8 +207,11 @@ describe("Windows and Linux defaults", () => {
   /** Deliberately unbound: Ctrl+K is readline's kill-line. */
   const UNBOUND: ReadonlySet<ShortcutId> = new Set(["terminal.clear"]);
 
-  it("covers every shortcut", () => {
-    expect(Object.keys(table).sort()).toEqual([...ids].sort());
+  it("covers every shortcut, and gives the retired one no key", () => {
+    // Saved settings may still name it.
+    const retired = "ai.toggleMini";
+    expect(Object.keys(table).sort()).toEqual([...ids, retired].sort());
+    expect(table[retired]).toEqual([]);
   });
 
   it("gives every shortcut exactly one default (zoom in and redo have the shifted spelling too)", () => {
@@ -334,9 +339,6 @@ describe("Windows and Linux defaults", () => {
     expect(hit({ ...ctrl, key: "?", code: "Slash" }, "explorer.search")).toBe(
       true,
     );
-    expect(hit({ ...ctrl, key: "<", code: "Comma" }, "ai.toggleMini")).toBe(
-      true,
-    );
     expect(hit({ ...ctrl, key: "_", code: "Minus" }, "view.zoomOut")).toBe(
       true,
     );
@@ -379,7 +381,6 @@ describe.each([
 
 describe("Windows and Linux shifted punctuation layout audit", () => {
   it.each([
-    ["Dvorak comma", "<", "KeyW", "ai.toggleMini"],
     ["AZERTY period", "/", "Period", "explorer.toggleHidden"],
     ["AZERTY minus", "°", "Minus", "view.zoomOut"],
     ["US minus", "_", "Minus", "view.zoomOut"],

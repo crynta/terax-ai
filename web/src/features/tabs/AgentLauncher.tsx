@@ -1,4 +1,5 @@
 import { type AgentLaunchCommands, commands as native } from "@/core/commands";
+import { errorText } from "@/core/errorText";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
@@ -17,7 +18,15 @@ import {
   findAgentLauncher,
   validateAgentLaunchCommand,
 } from "@/features/agents";
-import { createSignal, createUniqueId, For, onCleanup } from "solid-js";
+import {
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { AgentGlyph } from "./tabPresentation";
 import { workspaceAction } from "./workspaceAction";
 
@@ -25,14 +34,18 @@ const counts = [1, 2, 3, 4] as const;
 
 export function AgentLauncher(props: {
   spaceId: string;
+  cardId?: number;
   cwd?: string | null;
+  instances?: AgentInstanceCount;
   commands?: AgentLaunchCommands;
-  onBack(): void;
+  onBack?(): void;
   onLaunched(tabId: number, request: AgentLaunchRequest, spaceId: string): void;
 }) {
   const inputId = createUniqueId();
   const [agent, setAgent] = createSignal<AgentLauncherId>("claude");
-  const [instances, setInstances] = createSignal<AgentInstanceCount>(2);
+  const [instances, setInstances] = createSignal<AgentInstanceCount>(
+    untrack(() => props.instances ?? 2),
+  );
   const [drafts, setDrafts] = createSignal<Partial<AgentLaunchCommands>>({});
   const [pending, setPending] = createSignal(false);
   let launching = false;
@@ -45,9 +58,25 @@ export function AgentLauncher(props: {
   const value = () =>
     drafts()[agent()] ?? props.commands?.[agent()] ?? launcher().defaultCommand;
   const validation = () => validateAgentLaunchCommand(value());
+  const [missing, setMissing] = createSignal<readonly AgentLauncherId[]>([]);
+  onSettled(() => {
+    for (const { id } of AGENT_LAUNCHERS)
+      void native
+        .lspDetect(id)
+        .then((path) => {
+          if (!path && !disposed) setMissing((ids) => [...ids, id]);
+        })
+        .catch(() => {});
+  });
+  // An alias or a full path of one's own is not looked up.
+  const notFound = () =>
+    missing().includes(agent()) && value() === launcher().defaultCommand;
   const hint = () => {
     const result = validation();
-    return result.ok ? "Aliases and flags are supported." : result.error;
+    if (!result.ok) return result.error;
+    return notFound()
+      ? `${launcher().label} was not found on this computer.`
+      : "Aliases and flags are supported.";
   };
   const changed: Partial<AgentLaunchCommands> = {};
 
@@ -76,7 +105,7 @@ export function AgentLauncher(props: {
       } catch (error) {
         if (changed[id] === verified.command) delete changed[id];
         toast.error("Could not save the agent command", {
-          description: String(error),
+          description: errorText(error),
         });
       }
     });
@@ -88,23 +117,23 @@ export function AgentLauncher(props: {
     if (launching || !props.commands || !verified.ok) return;
     const selected = launcher();
     const count = instances();
-    const { spaceId, cwd, onLaunched } = props;
+    const { spaceId, cwd, cardId, onLaunched } = props;
     commit(selected.id, value());
     launching = true;
     setPending(true);
     try {
       await writes;
-      const id = await workspaceAction({
-        kind: "openTab",
-        spaceId,
-        activate: true,
-        tab: {
-          kind: "agentGroup",
-          title: count === 1 ? selected.label : `${selected.label} × ${count}`,
-          instances: count,
-          cwd,
-        },
-      });
+      const tab = {
+        kind: "agentGroup" as const,
+        title: count === 1 ? selected.label : `${selected.label} × ${count}`,
+        instances: count,
+        cwd,
+      };
+      const id = await workspaceAction(
+        cardId === undefined
+          ? { kind: "openTab", spaceId, activate: true, tab }
+          : { kind: "openInCard", tabId: cardId, tab },
+      );
       if (id != null)
         onLaunched(
           id,
@@ -128,27 +157,24 @@ export function AgentLauncher(props: {
       class="animate-in fade-in-0 slide-in-from-right-2 duration-150"
       onSubmit={submit}
     >
-      <div class="flex h-9 items-center gap-2 px-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          class="rounded-md text-muted-foreground"
-          onClick={props.onBack}
-          aria-label="Back to new tab menu"
-        >
-          <Icon icon={ArrowLeft01Icon} size={14} strokeWidth={1.75} />
-        </Button>
-        <div class="min-w-0">
+      <Show when={props.onBack}>
+        <div class="mb-1.5 flex h-8 items-center gap-1.5 border-b border-border/60 px-1 pb-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            class="rounded-md text-muted-foreground"
+            onClick={props.onBack}
+            aria-label="Back to new tab menu"
+          >
+            <Icon icon={ArrowLeft01Icon} size={14} strokeWidth={1.75} />
+          </Button>
           <div class="text-[13px] font-medium text-foreground">
             Launch agents
           </div>
-          <div class="text-[10px] text-muted-foreground">
-            One workspace, up to four panes
-          </div>
         </div>
-      </div>
-      <div class="mt-1 grid grid-cols-2 gap-1 border-t border-border/60 pt-1.5">
+      </Show>
+      <div class="grid grid-cols-2 gap-1">
         <For each={AGENT_LAUNCHERS}>
           {(option) => (
             <button
@@ -175,7 +201,14 @@ export function AgentLauncher(props: {
                     : "text-muted-foreground"
                 }
               />
-              <span class="truncate text-xs font-medium">{option.label}</span>
+              <span
+                class={[
+                  "truncate text-xs font-medium",
+                  missing().includes(option.id) && "opacity-55",
+                ]}
+              >
+                {option.label}
+              </span>
             </button>
           )}
         </For>
@@ -183,7 +216,7 @@ export function AgentLauncher(props: {
 
       <fieldset class="mt-3" disabled={unavailable()}>
         <legend class="mb-1.5 text-[11px] font-medium text-muted-foreground">
-          Instances
+          How many
         </legend>
         <div class="grid grid-cols-4 gap-1">
           <For each={counts}>
@@ -220,7 +253,7 @@ export function AgentLauncher(props: {
             type="button"
             onClick={() => commit(agent(), launcher().defaultCommand)}
             disabled={unavailable() || value() === launcher().defaultCommand}
-            class="ml-auto flex items-center gap-1 rounded-md px-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+            class="ml-auto flex items-center gap-1 rounded-md px-1 text-[11px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
             title={`Reset to ${launcher().defaultCommand}`}
           >
             <Icon icon={Refresh01Icon} size={11} strokeWidth={1.75} />
@@ -242,8 +275,12 @@ export function AgentLauncher(props: {
         />
         <div
           class={[
-            "mt-1 min-h-4 text-[10px]",
-            validation().ok ? "text-muted-foreground" : "text-destructive",
+            "mt-1 min-h-4 text-[11px]",
+            !validation().ok
+              ? "text-destructive"
+              : notFound()
+                ? "text-amber-700 dark:text-amber-400"
+                : "text-muted-foreground",
           ]}
         >
           {hint()}
@@ -259,9 +296,6 @@ export function AgentLauncher(props: {
         <Icon icon={PlayIcon} size={13} strokeWidth={2} />
         Launch {instances()} {instances() === 1 ? "agent" : "agents"}
       </Button>
-      <p class="mt-1 text-[10px] text-muted-foreground">
-        Starts one agent in each pane.
-      </p>
     </form>
   );
 }

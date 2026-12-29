@@ -36,30 +36,47 @@
 
 ---
 
-Terax is a lightweight, OSS terminal-first AI-native development environment (ADE) built on Tauri 2 + Rust and Solid 2. It includes a native PTY backend, WebGPU rendering with a WebGL fallback, an agentic AI side-panel that runs against your own keys or fully local models, plus a code editor, file explorer, source control with a git graph, and a web preview pane built in. About 7-8 MB on disk. No telemetry. No account.
+Terax is an open-source terminal for working with several coding agents at once and still knowing what happens in your code. Claude Code and Codex run in it as they are, can hand each other work, and their changes are reviewed right beside the terminal. Around it: a code editor, file explorer, Git with a graph, pull requests, a web preview, and an assistant that runs on your own keys or local models. Built on Tauri 2, Rust and Solid 2, with a native Ghostty terminal drawn by WebGPU. About 25 MB on disk. No telemetry. No account.
 
-## Screenshots
+<p align="center">
+  <img src="docs/readme/agents.png" alt="Claude Code in the middle, the agents it started on the left, and its changes with a comment on a line on the right" />
+</p>
+<p align="center"><sub>Agents that work together, and their changes beside the terminal</sub></p>
 
 <table>
   <tr>
-    <td align="center"><img src="docs/web-preview.png" alt="Web preview" /><br/><sub>Web preview of local dev servers</sub></td>
-    <td align="center"><img src="docs/ai-workflow.png" alt="AI window" /><br/><sub>Agentic AI workflow with edit diffs in the code editor</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/themes.png" alt="Themes and background image" style="margin-top: 12px;"/><br/><sub>Custom themes, presets, and background images</sub></td>
-    <td align="center"><img src="docs/source-control.png" alt="Source control and git graph" style="margin-top: 12px;"/><br/><sub>Source control panel with git graph in history</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="docs/terminal.png" alt="Terminal" style="border-radius: 4px; margin-top: 12px;" /><br/><sub>Block-based WebGPU terminal with editor-like input panel</sub></td>
+    <td align="center" width="50%"><img src="docs/readme/editor.png" alt="File explorer, terminal and code editor side by side" /><br/><sub>Files, terminal and editor side by side</sub></td>
+    <td align="center" width="50%"><img src="docs/readme/preview.png" alt="Claude Code next to a web preview of a local site" /><br/><sub>Web preview of what the agent builds</sub></td>
   </tr>
 </table>
 
+<p align="center">
+  <img src="docs/readme/themes.png" alt="One Terax window in six of its themes" />
+</p>
+<p align="center"><sub>16 themes, or your own</sub></p>
+
 ## Features
+
+### Agents
+
+- All Claude Code and Codex sessions in one list, by project, with search. Also the ones started somewhere else. One click continues them.
+- Claude Code and Codex start each other as real sessions, hand over work and report back. You can open and take over any of them. A worker never gets more rights than the session that started it. (Not on native Windows yet.)
+- The bell collects what needs you and what happened while you were away.
+- Model, context and the limits of your plan at the bottom of the window.
+- One screen sets up both, shows every line it changes, and writes only when you press the button.
+
+### Review
+
+- See what changed since you last looked, in one turn, uncommitted or on the whole branch, next to the terminal.
+- Follow an agent while it works and read the code as it is written.
+- Comment on a line and send it to the agent, undo a piece, or go back to before a turn.
 
 ### Terminal
 
 - Native libghostty-vt with WebGPU rendering, a WebGL fallback and background streaming
-- GPU-accelerated block-based terminal with editor-like command input
+- Pictures in the terminal, through the Kitty graphics protocol
+- Dictation at the prompt. In Claude Code it is Claude's own voice.
+- Optional command blocks with an editor-like input
 - Native PTY backend via `portable-pty` (zsh, bash, pwsh, fish, cmd)
 - Split panels (horizontal and vertical)
 - Inline search, link detection, true-color
@@ -81,6 +98,8 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 
 - Stage / unstage hunks, commit (Cmd+Enter / Ctrl+Enter), push with upstream awareness
 - Branch display including detached HEAD state
+- Create, switch and remove branches and worktrees in one place. A worktree with work of its own is never removed silently.
+- Read, search, review and merge pull requests, and read issues, through your own `gh`
 - Git history pane with a real commit graph (lane rendering for merges and branches)
 - Commit search and filter, click through to the remote commit page
 
@@ -98,7 +117,7 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 
 ### Themes and customization
 
-- Custom themes built in-app, switch between bundled presets and your own
+- 16 built-in themes, or your own, built in the app
 - Create your own themes, share them or import from the community
 - Background images with adjustable opacity and blur
 - Editor theme is independent from the app theme
@@ -108,14 +127,13 @@ Terax is a lightweight, OSS terminal-first AI-native development environment (AD
 - **BYOK providers:** OpenAI, Anthropic, Google (Gemini), Groq, xAI (Grok), Cerebras, OpenRouter, DeepSeek, Mistral, plus any OpenAI-compatible endpoint
 - **Local / offline:** LM Studio, MLX, Ollama
 - **Agentic workflow:** plans, sub-agents, project memory via `TERAX.md`, file read / write / edit / multi-edit / grep / glob, bash with approval gating, background processes
-- **Coding-agent orchestration:** spawn Claude Code in a terminal, inspect its output, and send follow-up work through approval-gated tools
 - **Composer:** prompt snippets via `#handle`, files via `@path`, voice input, attach-to-agent from explorer or selection
 - **Custom agents** with their own system prompt and tool subset
 - **Plan mode** for multi-step work, generates and confirms before doing
 
 ## Install
 
-Latest installers are on the [Releases](https://github.com/crynta/terax-ai/releases/latest) page. Terax auto-updates from there.
+Get Terax for macOS, Windows and Linux on [terax.app](https://terax.app/#download), or take a file from the [latest release](https://github.com/crynta/terax-ai/releases/latest). Linux builds are for x86_64 and arm64. Terax finds updates by itself and installs them when you say so.
 
 ### Windows notes
 
@@ -130,9 +148,9 @@ Latest installers are on the [Releases](https://github.com/crynta/terax-ai/relea
 
 ## Configure AI
 
-1. Open **Settings -> AI**.
+1. Open **Settings > Models and keys**.
 2. Pick a provider and paste your API key. For local inference, point Terax at your LM Studio / MLX / Ollama endpoint.
-3. Keys are written to the OS keychain via `keyring`. They never touch disk or localStorage.
+3. Keys are kept in the macOS Keychain or the Windows Credential Manager. On Linux they are in a file that only your user can read.
 
 ## Build from source
 
