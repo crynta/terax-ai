@@ -147,7 +147,7 @@ export function FilePane(props: FilePaneProps) {
             setDirty(next);
             dirtyChange(next, id);
           },
-          saved: () => textRuntime()?.saved(),
+          saved: (snapshot) => textRuntime()?.saved(snapshot),
           error: reportError,
           autoSaveDelay: () => textRuntime()?.autoSaveDelay() ?? null,
         },

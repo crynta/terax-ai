@@ -278,7 +278,7 @@ export function createEditorLsp(
 
   return {
     extension: () => active()?.extension ?? null,
-    saved: () => active()?.saved(),
+    saved: (snapshot: string) => active()?.saved(snapshot),
     format: async (view: EditorView) =>
       runtime && active()
         ? (await runtime.load()).lspFormatDocument(view)

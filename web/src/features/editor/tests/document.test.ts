@@ -145,7 +145,7 @@ describe("file document", () => {
   });
 
   it("keeps typing during an in-flight write and saves only its captured snapshot", async () => {
-    const { doc, write, dirty } = fixture();
+    const { doc, write, dirty, saved } = fixture();
     await doc.load();
     doc.change("first edit\n");
     let complete: (() => void) | undefined;
@@ -165,6 +165,7 @@ describe("file document", () => {
     doc.change("second edit\n");
     complete?.();
     await saving;
+    expect(saved).toHaveBeenCalledExactlyOnceWith("first edit\n");
     expect(dirty).toHaveBeenCalledExactlyOnceWith(true);
     expect(await doc.save(true)).toBe(true);
     expect(write).toHaveBeenLastCalledWith("second edit\r\n", null);
