@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    Decoder, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode, resolve_model,
+    Decoder, MODELS, ModelSettings, Protocol, StepRequest, Usage, WireEvent, encode,
+    is_built_in_host, resolve_completion_model, resolve_model,
 };
 
 fn transcript(protocol: Protocol, frames: &[Value]) -> (Vec<WireEvent>, Vec<Value>) {
@@ -351,6 +352,43 @@ fn gemini_round_trips_signatures_with_correlated_tool_responses() {
         .unwrap();
     assert!(generated_id.starts_with("gemini_"));
     assert_eq!(model_parts[3]["functionCall"]["id"], generated_id);
+}
+
+#[test]
+fn blank_completion_model_falls_back_to_the_configured_server_model() {
+    let settings = ModelSettings {
+        lmstudio_model_id: Some("loaded-model".into()),
+        mlx_model_id: Some("mlx-model".into()),
+        ollama_model_id: Some("ollama-model".into()),
+        ..Default::default()
+    };
+    for (provider, model) in [
+        ("lmstudio", "loaded-model"),
+        ("mlx", "mlx-model"),
+        ("ollama", "ollama-model"),
+    ] {
+        for requested in ["", "  "] {
+            let target = resolve_completion_model(provider, requested, &settings).unwrap();
+            assert_eq!(target.model_id, model, "{provider} {requested:?}");
+        }
+    }
+    let explicit = resolve_completion_model("ollama", "explicit-model", &settings).unwrap();
+    assert_eq!(explicit.model_id, "explicit-model");
+}
+
+#[test]
+fn blank_completion_model_does_not_select_a_catalogue_or_compatible_model() {
+    let settings = ModelSettings {
+        openai_compatible_base_url: Some("https://example.invalid/v1".into()),
+        openai_compatible_model_id: Some("configured-model".into()),
+        ..Default::default()
+    };
+    for provider in ["mistral", "openai-compatible"] {
+        for requested in ["", "  "] {
+            let error = resolve_completion_model(provider, requested, &settings).unwrap_err();
+            assert!(error.0.contains("no model ID"), "{provider}: {error}");
+        }
+    }
 }
 
 #[test]
@@ -798,5 +836,24 @@ fn chat_route_transcripts_finish_once_and_preserve_provider_usage() {
                 "ciphertext"
             );
         }
+    }
+}
+
+#[test]
+fn only_the_hosts_written_into_terax_count_as_built_in() {
+    for model in MODELS {
+        let Ok(target) = resolve_model(model.id, &ModelSettings::default()) else {
+            continue;
+        };
+        let host = target.base_url.split('/').nth(2).unwrap();
+        let entered = matches!(
+            target.provider,
+            "openai-compatible" | "lmstudio" | "mlx" | "ollama"
+        );
+        assert_eq!(is_built_in_host(host), !entered, "{host}");
+    }
+    assert!(is_built_in_host("openrouter.ai"));
+    for host in ["localhost", "api.openai.com.example.test", "example.test"] {
+        assert!(!is_built_in_host(host));
     }
 }

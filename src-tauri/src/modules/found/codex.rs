@@ -1,4 +1,4 @@
-mod rollout;
+pub(super) mod rollout;
 
 use super::*;
 #[cfg(unix)]

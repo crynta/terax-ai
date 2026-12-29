@@ -11,7 +11,7 @@ use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitHistoryCursor, GitHistoryPage, GitLogEntry, GitOutput,
     GitPanelSnapshot, GitPushResult, GitRepoInfo, GitStatusSnapshot, TextSource,
-    DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
+    DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
 };
 use crate::modules::git::untracked;
 use crate::modules::git::utils::{
@@ -577,7 +577,8 @@ pub fn commit(
         &repo_root.workspace,
         Some(&repo_root.git_path),
         args,
-        DEFAULT_TIMEOUT_SECS,
+        // Its hooks may lint and test first.
+        MAX_TIMEOUT_SECS,
     )?;
     if output.exit_code != Some(0) && nothing_to_commit(&output) {
         return Err(GitError::command("git commit", "nothing staged"));

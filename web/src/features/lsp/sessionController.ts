@@ -1,10 +1,10 @@
 import type { LspCustomServer } from "@/core/commands";
 import { drivePathKey } from "@/core/desktopPaths";
+import { type LspPreset, serverForLanguage } from "@/core/lspPresets";
+import type { TeraxLspClient } from "@/features/lsp/lib/client";
+import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { TeraxLspClient } from "@/features/lsp/lib/client";
-import { type LspPreset, serverForLanguage } from "@/core/lspPresets";
-import { pathToFileUri } from "@/features/lsp/lib/uri";
 import type { Transport } from "codemirror-languageserver";
 
 export type LspSpawnConfig = {
@@ -152,14 +152,20 @@ export function createLspSessionController(platform: Platform) {
     const existing =
       project.find((s) => s.refs.get(uri)?.tabId === tabId) ??
       project.find((s) => !s.refs.has(uri));
-    let managed = await acquireSession(preset, rootPath, existing?.slot ?? 0);
-    for (let slot = 1; managed && !managed.closing; slot++) {
+    const readySession = async (slot: number) => {
+      const session = await acquireSession(preset, rootPath, slot);
+      if (!session || session.closing) return null;
+      await session.client.initializePromise;
+      return session.closing || !session.client.ready ? null : session;
+    };
+    let managed = await readySession(existing?.slot ?? 0);
+    for (let slot = 1; managed; slot++) {
       const owner = managed.refs.get(uri);
       if (!owner || owner.tabId === tabId) break;
       if (slot >= MAX_SESSIONS_PER_PRESET) return null;
-      managed = await acquireSession(preset, rootPath, slot);
+      managed = await readySession(slot);
     }
-    if (!managed || managed.closing) return null;
+    if (!managed) return null;
     const extension: Extension = [
       mod.lspInteractions({
         client: managed.client,
@@ -236,6 +242,7 @@ export function createLspSessionController(platform: Platform) {
       for (const m of sessions.values()) {
         if (
           m.preset.id === preset.id &&
+          m.client.ready &&
           m.refs.size === 0 &&
           !m.closing &&
           now - m.bornAt > EVICTION_MIN_AGE_MS

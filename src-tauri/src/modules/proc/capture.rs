@@ -169,7 +169,11 @@ pub(crate) fn run_with_cancellation(
     };
     let child = match &group {
         Some(group) => Arc::clone(&group.child),
-        None => Arc::new(SharedChild::spawn(cmd)?),
+        None => {
+            // A console window would also take the focus from ours.
+            super::hide_console(cmd);
+            Arc::new(SharedChild::spawn(cmd)?)
+        }
     };
     let terminate = || {
         if let Some(group) = &group {
@@ -479,3 +483,36 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "tests/cancellable_capture.rs"]
 mod cancellable_capture_tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::process::Stdio;
+
+    const CHILD: &str = "TERAX_TEST_CONSOLE_CHILD";
+    const NAME: &str = "modules::proc::capture::windows_tests::a_program_gets_no_console_window";
+
+    /// The window would flash, and take the focus from ours.
+    #[test]
+    fn a_program_gets_no_console_window() {
+        if std::env::var_os(CHILD).is_some() {
+            let window = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+            println!("window: {}", !window.is_null());
+            return;
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let limits = Limits {
+            stdout: 64 * 1024,
+            stderr: 64 * 1024,
+            stop_on_stdout_cap: false,
+        };
+        let out = run(&mut cmd, Duration::from_secs(60), limits).unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("window: false"), "{text}");
+    }
+}
