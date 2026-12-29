@@ -439,6 +439,29 @@ impl Workspace {
         self.active_id.as_deref()
     }
 
+    pub fn update_history_titles(
+        &mut self,
+        env: &WorkspaceEnv,
+        root: &str,
+        branch: Option<&str>,
+    ) -> Vec<SpaceId> {
+        let title = history_title(branch);
+        self.spaces
+            .iter_mut()
+            .filter(|space| &space.meta.env == env)
+            .filter_map(|space| {
+                let tab = space.tabs.iter_mut().find(|tab| {
+                    matches!(&tab.kind, TabKind::GitHistory { repo_root } if repo_root == root)
+                })?;
+                if tab.title == title {
+                    return None;
+                }
+                tab.title.clone_from(&title);
+                Some(space.meta.id.clone())
+            })
+            .collect()
+    }
+
     pub fn space_for_tab(&self, id: TabId) -> Option<&Space> {
         self.tab_location(id)
             .ok()
@@ -995,10 +1018,7 @@ impl Workspace {
             }
             OpenTab::GitHistory { repo_root, branch } => {
                 validate_name(&repo_root)?;
-                let title = branch.filter(|branch| !branch.is_empty()).map_or_else(
-                    || "Git History".to_owned(),
-                    |branch| format!("History · {branch}"),
-                );
+                let title = history_title(branch.as_deref());
                 existing = tabs.iter().position(|tab| {
                     matches!(&tab.kind, TabKind::GitHistory { repo_root: candidate } if *candidate == repo_root)
                 });
@@ -1660,6 +1680,13 @@ pub(crate) fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(path)
+}
+
+fn history_title(branch: Option<&str>) -> String {
+    match branch {
+        Some(name) if !name.is_empty() && name != "HEAD" => format!("History · {name}"),
+        _ => "Git History".to_owned(),
+    }
 }
 
 pub(crate) fn title_from_url(url: &str) -> String {

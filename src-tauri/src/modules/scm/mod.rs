@@ -698,6 +698,16 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
         .summary
         .clone()
         .expect("opened SCM repository has a summary");
+    let head = status
+        .as_ref()
+        .ok()
+        .filter(|snapshot| {
+            summary.is_loading
+                || summary.local_error.is_some()
+                || summary.branch != snapshot.branch
+                || summary.is_detached != snapshot.is_detached
+        })
+        .map(|snapshot| (snapshot.branch.clone(), snapshot.is_detached));
     summary.is_loading = false;
     if let Some((_, result)) = &live.remote_result {
         summary.last_remote_error = result.as_ref().err().cloned();
@@ -735,9 +745,17 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
                 false
             }
         };
-    if add_decorations {
-        let files = live.model.files().clone();
-        drop(live);
+    let files = add_decorations.then(|| live.model.files().clone());
+    drop(live);
+    if let Some((branch, detached)) = head {
+        super::workspace_state::update_history_titles(
+            app,
+            &repo.workspace,
+            root,
+            (!detached).then_some(branch.as_str()),
+        );
+    }
+    if let Some(files) = files {
         super::explorer::update_git(app, &repo.topics.repo_id, root, &repo.workspace, &files);
     }
 }

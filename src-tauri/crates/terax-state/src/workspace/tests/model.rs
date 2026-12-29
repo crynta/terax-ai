@@ -228,6 +228,41 @@ fn history_dedupes_by_space_and_repository_and_updates_title() {
 }
 
 #[test]
+fn history_follows_the_branch_in_the_matching_checkout_and_environment() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let b = create(&mut ws, "B");
+    let local = WorkspaceEnv::Local;
+    let linux = WorkspaceEnv::Wsl {
+        distro: "Debian".into(),
+    };
+    let one = open(&mut ws, &a, history("/repo", Some("main")), true);
+    let other = open(&mut ws, &a, history("/other", Some("main")), true);
+    let two = open(&mut ws, &b, history("/repo", Some("main")), true);
+    let detached = open(&mut ws, &b, history("/detached", Some("HEAD")), false);
+    assert_eq!(tab(&ws, detached).title, "Git History");
+    let before = ws.clone();
+
+    assert!(ws
+        .update_history_titles(&linux, "/repo", Some("docs"))
+        .is_empty());
+    assert_eq!(ws, before);
+    let changed = ws.update_history_titles(&local, "/repo", Some("docs"));
+    assert_eq!(changed, [a.clone(), b.clone()]);
+    assert_eq!(tab(&ws, one).title, "History · docs");
+    assert_eq!(tab(&ws, two).title, "History · docs");
+    assert_eq!(tab(&ws, other).title, "History · main");
+    assert_eq!(ws.active_id(), before.active_id());
+    assert!(ws
+        .update_history_titles(&local, "/repo", Some("docs"))
+        .is_empty());
+
+    assert_eq!(ws.update_history_titles(&local, "/repo", None), [a, b]);
+    assert_eq!(tab(&ws, one).title, "Git History");
+    assert_eq!(tab(&ws, two).title, "Git History");
+}
+
+#[test]
 fn scoped_index_and_left_first_neighbor_exclude_other_spaces() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");

@@ -598,6 +598,22 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn update_history_titles(
+    app: &AppHandle,
+    env: &WorkspaceEnv,
+    root: &str,
+    branch: Option<&str>,
+) {
+    let _ = app.state::<WorkspaceService>().with_session(|session| {
+        let ids = session.model.update_history_titles(env, root, branch);
+        if !ids.is_empty() {
+            // History tabs are live views and are not persisted.
+            session.publish(&app.state::<StateStream>(), &ids);
+        }
+        Ok(())
+    });
+}
+
 pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     service.with_session(|s| {
