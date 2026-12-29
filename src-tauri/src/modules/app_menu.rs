@@ -1,14 +1,13 @@
 use std::io;
 
 use tauri::{
-    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, WINDOW_SUBMENU_ID},
+    menu::{Menu, MenuEvent, MenuId, MenuItem},
     AppHandle, Emitter, Manager, Runtime,
 };
 
 const GUARDED_QUIT_MENU_ID: &str = "terax.quit";
 const QUIT_ACCELERATOR: &str = "Command+Q";
-const CLOSE_SHORTCUT: &str = "terax.close-shortcut";
-const CLOSE_WINDOW: &str = "terax.close-window";
+const CLOSE_MENU_ID: &str = "terax.close";
 
 fn invalid_default_menu(message: &'static str) -> tauri::Error {
     io::Error::new(io::ErrorKind::InvalidData, message).into()
@@ -55,14 +54,10 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
-// A focused preview can keep Command+W from the window. Keep one accelerator
-// for the shortcut and leave the Window menu's close action independent.
+/// A page inside a web preview keeps Command+W from the window, so the menu
+/// gets it. The default items would then close Terax instead of the tab.
 fn replace_close<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
-    let close_title = PredefinedMenuItem::close_window(app, None)?
-        .text()?
-        .replace('&', "");
-    let mut shortcuts = 0;
-    let mut windows = 0;
+    let mut replaced = false;
     for item in menu.items()? {
         let Some(submenu) = item.as_submenu() else {
             continue;
@@ -71,39 +66,27 @@ fn replace_close<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Resul
             let Some(native) = item.as_predefined_menuitem() else {
                 continue;
             };
-            if close_title.is_empty() || native.text()?.replace('&', "") != close_title {
+            if !native.text()?.starts_with("Close") {
                 continue;
             }
-            let (id, label, accelerator) = if submenu.id() == WINDOW_SUBMENU_ID {
-                windows += 1;
-                (CLOSE_WINDOW, close_title.as_str(), None)
-            } else {
-                shortcuts += 1;
-                (CLOSE_SHORTCUT, "Close Tab or Pane", Some("Command+W"))
-            };
-            let replacement = MenuItem::with_id(app, id, label, true, accelerator)?;
             submenu.remove_at(index)?;
-            submenu.insert(&replacement, index)?;
+            if !std::mem::replace(&mut replaced, true) {
+                let close =
+                    MenuItem::with_id(app, CLOSE_MENU_ID, "Close", true, Some("Command+W"))?;
+                submenu.insert(&close, index)?;
+            }
+            break;
         }
-    }
-    if (shortcuts, windows) != (1, 1) {
-        log::warn!(
-            "unexpected macOS close actions: {shortcuts} tab shortcuts, {windows} window items"
-        );
     }
     Ok(())
 }
 
-fn routes_to_shortcuts(id: &MenuId, label: &str) -> bool {
-    id == CLOSE_SHORTCUT && label == "main"
-}
-
-fn close_focused<R: Runtime>(app: &AppHandle<R>, id: &MenuId) {
+fn close_focused<R: Runtime>(app: &AppHandle<R>) {
     let windows = app.webview_windows();
     let Some(window) = windows.values().find(|w| w.is_focused().unwrap_or(false)) else {
         return;
     };
-    let result = if routes_to_shortcuts(id, window.label()) {
+    let result = if window.label() == "main" {
         window.emit_to("main", "terax:close-tab", ())
     } else {
         window.close()
@@ -114,8 +97,8 @@ fn close_focused<R: Runtime>(app: &AppHandle<R>, id: &MenuId) {
 }
 
 pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
-    if event.id() == CLOSE_SHORTCUT || event.id() == CLOSE_WINDOW {
-        close_focused(app, event.id());
+    if event.id() == CLOSE_MENU_ID {
+        close_focused(app);
         return;
     }
     if !is_guarded_quit(event.id()) {
@@ -137,25 +120,11 @@ pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        is_guarded_quit, routes_to_shortcuts, CLOSE_SHORTCUT, CLOSE_WINDOW, GUARDED_QUIT_MENU_ID,
-    };
+    use super::{is_guarded_quit, GUARDED_QUIT_MENU_ID};
     use tauri::menu::MenuId;
 
     #[test]
-    fn only_the_main_windows_close_shortcut_targets_the_active_tab() {
-        let shortcut = MenuId::new(CLOSE_SHORTCUT);
-        assert!(routes_to_shortcuts(&shortcut, "main"));
-        assert!(!routes_to_shortcuts(&shortcut, "settings"));
-        assert!(!routes_to_shortcuts(&MenuId::new(CLOSE_WINDOW), "main"));
-        assert!(!routes_to_shortcuts(
-            &MenuId::new(GUARDED_QUIT_MENU_ID),
-            "main"
-        ));
-    }
-
-    #[test]
-    fn only_guarded_quit_id_requests_app_quit() {
+    fn only_guarded_quit_id_requests_window_close() {
         assert!(is_guarded_quit(&MenuId::new(GUARDED_QUIT_MENU_ID)));
         assert!(!is_guarded_quit(&MenuId::new("unrelated")));
     }
