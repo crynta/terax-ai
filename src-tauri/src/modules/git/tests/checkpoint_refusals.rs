@@ -274,6 +274,35 @@ fn a_forced_restore_never_deletes_what_the_checkpoint_left_out() {
 }
 
 #[test]
+fn restoring_a_renamed_directory_keeps_an_ignored_file_at_its_old_name() {
+    let repo = TestRepo::new();
+    repo.write("notes/one.txt", "first\n");
+    repo.commit_all("notes");
+    repo.write(".gitignore", "/notes\n");
+    let first = first_turn(&repo);
+    repo.git(&["mv", "notes", "archive"]);
+    repo.write("notes", "local output\n");
+    assert_eq!(repo.git(&["check-ignore", "notes"]).trim(), "notes");
+    let second = checkpoint::create(&repo.registry, &repo.path(), "notes", 2, &repo.ws).unwrap();
+
+    let restore =
+        |to: &str| checkpoint::restore(&repo.registry, &repo.path(), to, false, &repo.ws).unwrap();
+    let report = restore(&first);
+    assert!(report.restored && report.index_synced, "{report:?}");
+    assert!(
+        repo.root.join("notes").is_file(),
+        "restore replaced the ignored file"
+    );
+    assert_eq!(repo.read("notes"), "local output\n");
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].path, "notes/one.txt");
+    assert_eq!(report.skipped[0].reason, "ignored-file-in-the-way");
+    assert!(restore(&second.info.ref_name).restored);
+    assert_eq!(repo.read("archive/one.txt"), "first\n");
+    assert_eq!(repo.read("notes"), "local output\n");
+}
+
+#[test]
 fn a_restore_that_left_paths_alone_does_not_count_them_as_changes() {
     let repo = TestRepo::new();
     repo.write("lib/work.txt", "work\n");
