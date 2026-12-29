@@ -20,6 +20,7 @@ const TERMINAL_AGE: Duration = Duration::from_secs(30);
 
 type Env = Arc<HashMap<String, String>>;
 static ENV: Mutex<Option<Env>> = Mutex::new(None);
+static LAST_PATH_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Empty on Windows (full user env is inherited there) or if capture failed.
 pub fn server_env_overlay() -> Env {
@@ -125,8 +126,9 @@ fn find(command: &str) -> Option<PathBuf> {
 /// than `fresh` ago. Only its PATH is taken: other variables of an interactive
 /// shell, such as keys, are not for programs that Terax starts.
 fn look_further(fresh: Duration) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = LAST_PATH_CHECK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if last.is_some_and(|at| at.elapsed() < fresh) {
         return;
     }
@@ -402,5 +404,69 @@ mod tests {
         let missing = Path::new("/nowhere/shell");
         assert!(capture(missing, &["-l", "-c"], |_| {}).is_none());
         assert!(capture(Path::new("/usr/bin/true"), &["-l", "-c"], |_| {}).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recheck_picks_up_an_installed_directory_without_refreshing_every_row() {
+        use super::super::{resolve_binary_path, LspState};
+        use serde_json::json;
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        // Use a child so neither PATH nor process-wide caches touch other tests.
+        const CHILD: &str = "TERAX_TEST_LSP_RECHECK";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let shell = home.path().join("shell");
+            fs::write(
+                &shell,
+                r#"#!/bin/sh
+if [ "$2" = "-i" ]; then
+    printf x >> "$HOME/lookups"
+    if [ -d "$HOME/new tools" ]; then PATH="$HOME/new tools:$PATH"; fi
+fi
+printf '__TERAX_ENV__PATH=%s\0__TERAX_ENV__' "$PATH"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("recheck_picks_up_an_installed_directory_without_refreshing_every_row")
+                .env_clear()
+                .envs(std::env::vars_os().filter(|(k, _)| k == "LD_LIBRARY_PATH"))
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .env("SHELL", shell)
+                .env("PATH", home.path())
+                .current_dir(home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read(home.path().join("lookups")).unwrap(), b"xx");
+            return;
+        }
+
+        let state = LspState::default();
+        let detect = |request| state.detect_command(serde_json::from_value(request).unwrap());
+        let name = "fixture-language-server";
+        let probe = || state.probe(name, false, || resolve_binary_path(name));
+        assert!(detect(json!(name)).is_none());
+        let bin = PathBuf::from(std::env::var_os("HOME").unwrap()).join("new tools");
+        fs::create_dir(&bin).unwrap();
+        let server = bin.join(name);
+        fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(bin.join("fixture-note"), "plain text").unwrap();
+        // Move only this child process past the shared lookup window.
+        *LAST_PATH_CHECK.lock().unwrap() = Some(Instant::now() - AGAIN);
+        assert!(detect(json!("another-missing-server")).is_none());
+        assert!(detect(json!({"recheck": "shell"})).is_some());
+        assert!(probe().is_none());
+        assert_eq!(fs::read("lookups").unwrap(), b"x");
+        let found = detect(json!({"recheck": name}));
+        assert!(found.is_some(), "recheck missed the new directory");
+        assert_eq!(resolve_binary(name).as_ref(), Some(&server));
+        assert_eq!(probe(), found);
+        assert!(detect(json!({"recheck": "fixture-note"})).is_none());
     }
 }

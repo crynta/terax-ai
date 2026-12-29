@@ -1,4 +1,4 @@
-use super::{lsp_detect, lsp_probe, session, LspState};
+use super::{lsp_detect, lsp_probe, session, LspDetection, LspState};
 use crate::modules::proc::{capture, hide_console};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -106,7 +106,12 @@ fn exercise_probe(root: &Path) {
     for extension in ["cmd", "bat"] {
         let command = format!("fixture-{extension}");
         let probe = || block_on(lsp_probe(app.handle().clone(), command.clone(), false));
-        let detect = || block_on(lsp_detect(app.handle().clone(), command.clone()));
+        let detect = || {
+            block_on(lsp_detect(
+                app.handle().clone(),
+                LspDetection::Command(command.clone()),
+            ))
+        };
         if extension == "cmd" {
             assert!(probe().is_none());
         } else {
@@ -118,7 +123,13 @@ fn exercise_probe(root: &Path) {
             .write_all(SHIM.as_bytes())
             .unwrap();
         let found = if extension == "cmd" {
-            detect().expect("fresh Settings detection")
+            block_on(lsp_detect(
+                app.handle().clone(),
+                LspDetection::Recheck {
+                    recheck: command.clone(),
+                },
+            ))
+            .expect("fresh Settings detection")
         } else {
             probe().expect("Settings seeded a miss before the editor first asked")
         };

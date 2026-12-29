@@ -149,16 +149,21 @@ pub fn lsp_host_pid() -> u32 {
     std::process::id()
 }
 
+/// Listing servers uses the current search path. Only a manual retry may refresh it.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum LspDetection {
+    Command(String),
+    Recheck { recheck: String },
+}
+
 #[tauri::command]
 #[specta::specta]
-pub async fn lsp_detect(app: tauri::AppHandle, command: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<LspState>()
-            .detect(&command, || resolve_binary_path(&command))
-    })
-    .await
-    .ok()
-    .flatten()
+pub async fn lsp_detect(app: tauri::AppHandle, command: LspDetection) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<LspState>().detect_command(command))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn resolve_binary_path(command: &str) -> Option<String> {
@@ -178,6 +183,15 @@ pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) ->
 }
 
 impl LspState {
+    fn detect_command(&self, command: LspDetection) -> Option<String> {
+        match command {
+            LspDetection::Command(name) => self.detect(&name, || resolve_binary_path(&name)),
+            LspDetection::Recheck { recheck: name } => self.detect(&name, || {
+                env::resolve_new_binary(&name).map(|path| path.to_string_lossy().into_owned())
+            }),
+        }
+    }
+
     fn detect(&self, command: &str, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
         let path = resolve();
         self.binary_probes.lock().unwrap().remove(command);

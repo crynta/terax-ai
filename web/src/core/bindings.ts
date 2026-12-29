@@ -183,7 +183,7 @@ export const commands = {
 	terminalDropPaths: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("terminal_drop_paths", { paths }, options),
 	fsWatchAdd: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_add", { paths, files, workspace }, options),
 	fsWatchRemove: (paths: string[], files: string[] | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_watch_remove", { paths, files, workspace }, options),
-	lspDetect: (command: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("lsp_detect", { command }, options),
+	lspDetect: (command: LspDetection, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("lsp_detect", { command }, options),
 	lspHostPid: (options?: InvokeOptions) => __TAURI_INVOKE<number>("lsp_host_pid", undefined, options),
 	lspResolveRoot: (path: string, markers: string[], options?: InvokeOptions) => __TAURI_INVOKE<string | null>("lsp_resolve_root", { path, markers }, options),
 	lspSend: (id: number, message: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("lsp_send", { id, message }, options),
@@ -2305,6 +2305,9 @@ export type LspCustomServer = {
 	languages: { [key in string]: string },
 	rootMarkers: string[],
 };
+
+/**  Listing servers uses the current search path. Only a manual retry may refresh it. */
+export type LspDetection = string | { recheck: string };
 
 export type MacOptionAsAlt = "off" | "left" | "right" | "both";
 

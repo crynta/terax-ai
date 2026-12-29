@@ -32,8 +32,11 @@ vi.mock("@/core/commands", () => ({
   commands: {
     settingsUpdate: vi.fn(async () => null),
     settingsSetLspActivation: vi.fn(async () => null),
-    lspDetect: vi.fn(async (command: string) =>
-      command === "rust-analyzer" ? "/opt/bin/rust-analyzer" : null,
+    lspDetect: vi.fn(
+      async (target: Parameters<typeof commands.lspDetect>[0]) => {
+        const command = typeof target === "string" ? target : target.recheck;
+        return command === "rust-analyzer" ? "/opt/bin/rust-analyzer" : null;
+      },
     ),
   },
 }));
@@ -172,6 +175,9 @@ it("offers installation for an undetected preset and enables it when rediscovere
   ).toBeDefined();
   dialog.getByRole("button", { name: "Check again" }).click();
   await dialog.findByText(/Still not found/);
+  expect(commands.lspDetect).toHaveBeenLastCalledWith({
+    recheck: "typescript-language-server",
+  });
 
   vi.mocked(commands.lspDetect).mockResolvedValueOnce(
     "/opt/bin/typescript-language-server",

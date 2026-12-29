@@ -53,7 +53,7 @@ function detect(command: string, again = false): Promise<string | null> {
     });
   }
   const next = commands
-    .lspDetect(command)
+    .lspDetect(again ? { recheck: command } : command)
     .catch(() => null)
     .then((path) => {
       if (pending.get(command) !== next) return null;
