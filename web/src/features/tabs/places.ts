@@ -14,7 +14,7 @@ const homes =
   /^(?:\/|[A-Za-z]:\/?|\/Users\/[^/]+|\/home\/[^/]+|\/root|[A-Za-z]:\/Users\/[^/]+)$/;
 
 export const tidy = (path: string) =>
-  path.replaceAll("\\", "/").replace(/(?<=[^/:])\/+$/, "");
+  path.replaceAll("\\", "/").replace(/([^/:])\/+$/, "$1");
 const inside = (path: string, root: string) =>
   path === root || path.startsWith(`${root}/`);
 

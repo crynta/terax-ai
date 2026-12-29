@@ -49,6 +49,7 @@ export const commands = {
 	workspaceProjectIcon: (root: string, options?: InvokeOptions) => __TAURI_INVOKE<[string, string] | null>("workspace_project_icon", { root }, options),
 	agentSessionsWatch: (open: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_watch", { open }, options),
 	agentSessionsMore: (options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_more", undefined, options),
+	agentUsageAsk: (provider: string, options?: InvokeOptions) => __TAURI_INVOKE<FoundLimits_Serialize[]>("agent_usage_ask", { provider }, options),
 	agentSessionsSearch: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<FoundSearch_Serialize>("agent_sessions_search", { query }, options),
 	agentSessionsMoreFor: (projectRoot: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_sessions_more_for", { projectRoot }, options),
 	agentSessionOpen: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("agent_session_open", { key }, options),

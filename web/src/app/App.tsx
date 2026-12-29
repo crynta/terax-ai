@@ -93,6 +93,7 @@ import { loadUpdaterNotice } from "@/features/updater";
 import { loadWelcome } from "@/features/welcome";
 import { Dialog } from "@/ui/dialog";
 import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import {
   createEffect,
@@ -101,6 +102,7 @@ import {
   For,
   Loading,
   lazy,
+  onSettled,
   Show,
 } from "solid-js";
 
@@ -741,21 +743,29 @@ export function App(props: {
     void commands.openSettingsWindow(section).catch(reportError);
   };
   let dictate: (() => void) | undefined;
+  const closeTab = () => {
+    const tab = active();
+    if (tab)
+      void close.request(
+        tab.kind === "terminal" && tab.tree.kind === "split"
+          ? { kind: "leaf", leafId: tab.activeLeafId }
+          : { kind: "tab", tabId: tab.id },
+      );
+  };
+  if (native)
+    onSettled(() => {
+      const listening = listen("terax:close-tab", () => {
+        if (!close.pending()) closeTab();
+      });
+      return () => void listening.then((stop) => stop()).catch(console.error);
+    });
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
     "tab.newPrivate": () => terminal(false, true),
     "tab.newPreview": () => open({ kind: "preview", url: "" }),
     "tab.newEditor": () => setDialog({ kind: "editor" }),
-    "tab.close": () => {
-      const tab = active();
-      if (tab)
-        void close.request(
-          tab.kind === "terminal" && tab.tree.kind === "split"
-            ? { kind: "leaf", leafId: tab.activeLeafId }
-            : { kind: "tab", tabId: tab.id },
-        );
-    },
+    "tab.close": closeTab,
     "tab.next": () => switcher.step(1),
     "tab.prev": () => switcher.step(-1),
     "tab.selectByIndex": (event) => {

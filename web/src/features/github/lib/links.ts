@@ -32,12 +32,12 @@ export const sameItem = (a?: ItemRef, b?: ItemRef) =>
   (!!a && !!b && a.number === b.number && nameOf(a.repo) === nameOf(b.repo));
 
 // No leading zero, and nothing that is part of a word, a path or a colour.
-const NUMBER = /(?<![\w#&/.-])#([1-9]\d{0,5})(?![\w-])/g;
+const NUMBER = /(^|[^\w#&/.-])#([1-9]\d{0,5})(?![\w-])/g;
 
 /** Where `#123` stands in a text. */
 export const numbersIn = (text: string) =>
   [...text.matchAll(NUMBER)].map((match) => ({
-    start: match.index,
+    start: match.index + match[1].length,
     end: match.index + match[0].length,
-    number: Number(match[1]),
+    number: Number(match[2]),
   }));

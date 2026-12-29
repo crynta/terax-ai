@@ -71,6 +71,25 @@ export default defineConfig(async () => ({
         settings: resolve(root, "settings.html"),
       },
       output: {
+        // Group icons used by several lazy panes. Keep eager icons split by
+        // entry so opening one window never pulls in the other window’s icons.
+        codeSplitting: {
+          groups: [
+            {
+              name: "startup-icons",
+              test: /[\\/]@hugeicons[\\/]core-free-icons[\\/]/,
+              tags: ["$initial" as const],
+              priority: 2,
+              minShareCount: 3,
+              entriesAware: true,
+            },
+            {
+              name: "shared-icons",
+              test: /[\\/]@hugeicons[\\/]core-free-icons[\\/]/,
+              minShareCount: 3,
+            },
+          ],
+        },
         chunkFileNames(chunk: { moduleIds: readonly string[] }) {
           return chunk.moduleIds.some((id) =>
             id.endsWith("/ghostty/ghosttySession.ts"),
