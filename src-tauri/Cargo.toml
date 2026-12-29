@@ -171,8 +171,10 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Already in the tree via tauri; used directly for the file clipboard.
+# Both already come through Tauri. The clipboard uses GTK and the terminal
+# needs WebKit's input method context for inline composition.
 gtk = "0.18"
+webkit2gtk = { version = "2", features = ["v2_28"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"

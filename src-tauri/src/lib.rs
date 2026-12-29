@@ -674,6 +674,18 @@ pub fn run() {
                     let _ = main.restore_state(window_state_flags);
                 }
             }
+            #[cfg(target_os = "linux")]
+            if let Some(main) = _app.get_webview_window("main") {
+                // Wry disables inline preedit on Linux. Without it WebKit only
+                // sends the final text, so the terminal cannot show composition.
+                let _ = main.with_webview(|webview| {
+                    use webkit2gtk::{InputMethodContextExt, WebViewExt};
+
+                    if let Some(context) = webview.inner().input_method_context() {
+                        context.set_enable_preedit(true);
+                    }
+                });
+            }
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
             modules::updater::initialize(_app.handle());
