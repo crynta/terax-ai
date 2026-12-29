@@ -68,6 +68,31 @@ describe("crystal stream mode", () => {
     expect(state.frames).toEqual([]);
   });
 
+  it("interpolates in %W but not in %w", () => {
+    const upper = read("a = %W(b#{c} d)\nputs 1");
+    expect(upper.styles.c).toBe("variable");
+    expect(upper.styles.puts).toBe("variable");
+    expect(upper.state.frames).toEqual([]);
+    expect(read("a = %w(b#{c} d)").out.at(-1)).toEqual(["b#{c} d)", "string"]);
+  });
+
+  it("escapes delimiters in %w and %i but not in %q", () => {
+    for (const code of ["%w(a\\(b c)", "%w(a\\) b)", "%i(a\\(b c)", "%q(a\\)"])
+      expect(read(code).state.frames).toEqual([]);
+    expect(read("%w(a\\#{b})").out.at(-1)).toEqual(["a\\#{b})", "string"]);
+  });
+
+  it("ends heredocs only on a line that holds nothing but the name", () => {
+    for (const line of ["TEXT: example", "TEXT.", "TEXT ", "TEXTS"]) {
+      const { state, styles } = read(
+        `a = <<-TEXT\n  ${line}\n  b\n  TEXT\nputs 1`,
+      );
+      expect(styles["  b"]).toBe("string");
+      expect(styles.puts).toBe("variable");
+      expect(state.frames).toEqual([]);
+    }
+  });
+
   it("allows keywords as names", () => {
     expect(read("getter end : Time").styles.end).toBe("variable");
     expect(read("range.end").styles.end).toBe("property");

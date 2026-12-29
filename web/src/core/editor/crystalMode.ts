@@ -14,8 +14,14 @@ type Frame =
       depth: number;
       style: string;
       escapes: boolean;
+      interpolates: boolean;
     }
-  | { kind: "heredoc"; word: string; escapes: boolean };
+  | {
+      kind: "heredoc";
+      word: string;
+      escapes: boolean;
+      interpolates: boolean;
+    };
 
 type Text = Extract<Frame, { kind: "quote" | "heredoc" }>;
 
@@ -61,7 +67,7 @@ const SYMBOL =
   /^:(?:[A-Za-z_\u00a0-\uffff][\w\u00a0-\uffff]*(?:[?!]|=(?![=>~]))?|\[\][?=]?|<=>|===?|=~|![=~]?|\*\*|<<|>>|<=|>=|\/\/|[-+*/%<>&|^~](?=[\s,)\]}]|$))/;
 const OPERATOR = /^(?:->|=>|\.{1,3}|::|&\.|[-+*/%<>=!&|^~]+|[?:])/;
 const HEREDOC = /^<<-(?:'([^'\n]+)'|([A-Za-z_]\w*))/;
-const PERCENT = /^%([wiqQrx]?)([([{<|])/;
+const PERCENT = /^%([wWiqQrx]?)([([{<|])/;
 const PAIRS: Record<string, string> = {
   "(": ")",
   "[": "]",
@@ -115,9 +121,18 @@ function openQuote(
   open: string,
   style = "string",
   escapes = true,
+  interpolates = escapes,
 ) {
   const close = PAIRS[open] ?? open;
-  state.frames.push({ kind: "quote", open, close, depth: 0, style, escapes });
+  state.frames.push({
+    kind: "quote",
+    open,
+    close,
+    depth: 0,
+    style,
+    escapes,
+    interpolates,
+  });
   return style;
 }
 
@@ -137,11 +152,7 @@ function readText(
 ): string | null {
   const style = frame.kind === "quote" ? frame.style : "string";
   if (frame.kind === "heredoc" && stream.sol()) {
-    const line = stream.string.trimStart();
-    if (
-      line.startsWith(frame.word) &&
-      !/^\w/.test(line.slice(frame.word.length))
-    ) {
+    if (stream.string.trimStart() === frame.word) {
       stream.eatSpace();
       stream.match(frame.word);
       state.frames.pop();
@@ -152,7 +163,7 @@ function readText(
   const tags = state.frames.some((f) => f.kind === "block" && f.macro);
   const start = stream.pos;
   while (!stream.eol()) {
-    if (frame.escapes && stream.match("#{", false)) {
+    if (frame.interpolates && stream.match("#{", false)) {
       if (stream.pos > start) return style;
       stream.match("#{");
       state.frames.push({
@@ -385,10 +396,12 @@ function readCode(stream: StringStream, state: CrystalState): string | null {
 
   const heredoc = stream.match(HEREDOC) as RegExpMatchArray | null;
   if (heredoc) {
+    const raw = heredoc[1] !== undefined;
     state.heredocs.push({
       kind: "heredoc",
       word: heredoc[1] ?? heredoc[2],
-      escapes: heredoc[1] === undefined,
+      escapes: !raw,
+      interpolates: !raw,
     });
     return "string";
   }
@@ -400,6 +413,7 @@ function readCode(stream: StringStream, state: CrystalState): string | null {
         state,
         open,
         type === "r" ? "string-2" : "string",
+        type !== "q",
         !/[wiq]/.test(type),
       );
     }
