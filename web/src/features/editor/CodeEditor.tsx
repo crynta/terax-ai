@@ -1,12 +1,14 @@
 import { acceptCompletion } from "@codemirror/autocomplete";
-import { indentWithTab } from "@codemirror/commands";
+import { indentWithTab, isolateHistory, undoDepth } from "@codemirror/commands";
 import { gotoLine } from "@codemirror/search";
 import {
   Annotation,
   Compartment,
+  EditorSelection,
   EditorState,
   type Extension,
   Prec,
+  type StateEffect,
   Transaction,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -83,6 +85,57 @@ function fallbackLanguage(path: string) {
   const name = path.split(/[\\/]/).at(-1) ?? "";
   const dot = name.lastIndexOf(".");
   return dot >= 0 ? name.slice(dot + 1).toLowerCase() || null : null;
+}
+
+/** Replaces only what differs, so a format on save keeps the cursor and undo. */
+function applySnapshot(
+  view: EditorView,
+  content: string,
+  effects: StateEffect<unknown>,
+) {
+  const { doc, selection } = view.state;
+  const next = view.state.toText(content);
+  const before = doc.toString();
+  const after = next.toString();
+  const shorter = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < shorter && before[from] === after[from]) from++;
+  let same = 0;
+  while (
+    same < shorter - from &&
+    before[before.length - 1 - same] === after[after.length - 1 - same]
+  )
+    same++;
+  const to = before.length - same;
+  const changes = view.state.changes({
+    from,
+    to,
+    insert: next.slice(from, after.length - same),
+  });
+  // A cursor inside the replaced part stays on its line and column.
+  const place = (pos: number) => {
+    if (pos <= from || pos >= to) return changes.mapPos(pos);
+    const line = doc.lineAt(pos);
+    const target = next.line(Math.min(line.number, next.lines));
+    return Math.min(target.from + pos - line.from, target.to);
+  };
+  view.dispatch({
+    changes,
+    selection: EditorSelection.create(
+      selection.ranges.map((range) =>
+        EditorSelection.range(place(range.anchor), place(range.head)),
+      ),
+      selection.mainIndex,
+    ),
+    annotations: [
+      externalContent.of(true),
+      isolateHistory.of("full"),
+      // Nothing was typed here yet. A draft that follows its renamed file must
+      // not be undone to the older text on disk.
+      Transaction.addToHistory.of(undoDepth(view.state) > 0),
+    ],
+    effects,
+  });
 }
 
 export function CodeEditor(props: CodeEditorProps) {
@@ -179,21 +232,17 @@ export function CodeEditor(props: CodeEditorProps) {
     ([editor, content]) => {
       // A renamed file can receive its retained draft as the new view mounts.
       if (!editor || editor !== current || content === viewContent) return;
-      const doc = editor.state.toText(content);
       viewContent = content;
-      if (editor.state.doc.eq(doc)) return;
-      editor.dispatch({
-        changes: { from: 0, to: editor.state.doc.length, insert: doc },
-        annotations: [
-          externalContent.of(true),
-          Transaction.addToHistory.of(false),
-        ],
-        effects: indentCompartment.reconfigure(
+      if (editor.state.doc.eq(editor.state.toText(content))) return;
+      applySnapshot(
+        editor,
+        content,
+        indentCompartment.reconfigure(
           editor.state.readOnly
             ? noExtension
             : indentExtension(detectIndentUnit(content)),
         ),
-      });
+      );
     },
   );
 

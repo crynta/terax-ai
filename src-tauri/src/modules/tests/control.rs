@@ -2,6 +2,63 @@ use super::*;
 use std::io::Cursor;
 
 #[test]
+fn retrying_a_launch_only_repeats_a_failed_activation() {
+    let state = ControlState::default();
+    assert!(!state.launch_once("a", || false));
+    assert!(state.launch_once("a", || {
+        assert!(!state.launch_once("a", || panic!("duplicate in flight")));
+        true
+    }));
+    assert!(state.launch_once("a", || panic!("already accepted")));
+    assert!(state.launch_once("b", || true));
+}
+
+#[test]
+fn a_concurrent_retry_receives_the_original_launch_result() {
+    for accepted in [true, false] {
+        let state = ControlState::default();
+        thread::scope(|scope| {
+            let mut retry = None;
+            let result = state.launch_once("a", || {
+                retry = Some(scope.spawn(|| state.launch_once("a", || panic!("duplicate launch"))));
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !matches!(
+                    state.0.launches.lock().unwrap().get("a"),
+                    Some(LaunchReceipt::Pending { waiters, .. }) if !waiters.is_empty()
+                ) {
+                    assert!(Instant::now() < deadline, "retry never joined the launch");
+                    thread::yield_now();
+                }
+                accepted
+            });
+            assert_eq!(result, accepted);
+            assert_eq!(retry.unwrap().join().unwrap(), accepted);
+        });
+    }
+}
+
+#[test]
+fn a_panicking_launch_releases_its_waiters_and_allows_a_retry() {
+    let state = ControlState::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        state.launch_once("a", || {
+            {
+                let mut launches = state.0.launches.lock().unwrap();
+                let Some(LaunchReceipt::Pending { waiters, .. }) = launches.get_mut("a") else {
+                    panic!("expected a pending launch");
+                };
+                waiters.push(tx);
+            }
+            panic!("activation failed");
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(rx.try_recv(), Ok(false));
+    assert!(state.launch_once("a", || true));
+}
+
+#[test]
 fn launch_requires_its_own_ticket_and_stops_before_restart() {
     let state = ControlState::default();
     let mut request = ControlRequest {
