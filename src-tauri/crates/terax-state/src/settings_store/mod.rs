@@ -11,7 +11,7 @@ use specta::Type;
 use tempfile::NamedTempFile;
 
 use crate::settings::{
-    CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, SCHEMA_VERSION,
+    CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, Welcome, SCHEMA_VERSION,
 };
 use crate::themes::{validate_theme, Theme};
 use crate::Change;
@@ -98,7 +98,13 @@ impl SettingsStore {
                 .unwrap_or_default()
                 < SCHEMA_VERSION
         });
-        let settings = Settings::from_store(raw_settings.unwrap_or_default());
+        // Without a file this is the first start, and the next one must know it.
+        let first = raw_settings.is_none() && !settings_unavailable;
+        let mut settings = Settings::from_store(raw_settings.unwrap_or_default());
+        // 0.9.0 kept no settings of somebody who never changed one, but their tabs.
+        if first && directory.join("terax-spaces.json").exists() {
+            settings.welcome = Welcome::Updated;
+        }
         let (themes, themes_unavailable) = load_document(directory, Document::Themes);
         let themes = themes.unwrap_or_default();
         let settings_snapshot = settings_snapshot(&settings, 0);
@@ -111,7 +117,7 @@ impl SettingsStore {
                 themes,
                 settings_unavailable,
                 themes_unavailable,
-                settings_due: needs_migration.then(|| Instant::now() + DEBOUNCE),
+                settings_due: (needs_migration || first).then(|| Instant::now() + DEBOUNCE),
                 themes_due: None,
                 stopping: false,
             }),

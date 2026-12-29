@@ -8,10 +8,7 @@ import { expect, it } from "vitest";
 
 const open = { min: 0, max: 100 };
 const free = [open, open, open];
-const collapsible = [
-  { min: 40, max: 100, collapsed: 0 },
-  open,
-];
+const collapsible = [{ min: 40, max: 100, collapsed: 0 }, open];
 
 it("converts panel lengths against the group size", () => {
   expect(percentage(50, 1000)).toBe(5);
@@ -58,10 +55,7 @@ it("lifts sizes below their minimum", () => {
 
 it("keeps a collapsed panel collapsed while the others fit", () => {
   expect(
-    normalize(
-      [0, 50, 50],
-      [{ min: 40, max: 100, collapsed: 0 }, open, open],
-    ),
+    normalize([0, 50, 50], [{ min: 40, max: 100, collapsed: 0 }, open, open]),
   ).toEqual([0, 50, 50]);
 });
 

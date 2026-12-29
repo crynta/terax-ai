@@ -5,7 +5,7 @@ import {
   builtinGlyphSpec,
   isBuiltinGlyph,
 } from "./BuiltinGlyphs";
-import { hasIntrinsicColor } from "./glyphColor";
+import { hasIntrinsicColor, readGlyph } from "./glyphColor";
 import {
   drawGlyph,
   isExtendedSymbol,
@@ -106,12 +106,12 @@ export class GlyphRasterizer {
     context.clearRect(0, 0, this.#dirtyWidth, this.#dirtyHeight);
     const layout = this.#layout(context, text, style, roomy);
     const { width, height } = layout;
-    drawGlyph(context, text, layout);
+    const draw = () => drawGlyph(context, text, layout);
+    draw();
     this.#dirtyWidth = Math.min(RASTER_SIZE, width + CLEAR_MARGIN);
     this.#dirtyHeight = Math.min(RASTER_SIZE, height + CLEAR_MARGIN);
 
-    const rgba = context.getImageData(0, 0, width, height).data;
-    const intrinsicColor = hasIntrinsicColor(rgba);
+    const { rgba, intrinsicColor } = readGlyph(context, width, height, draw);
     let pixels: Uint8Array;
     if (intrinsicColor) {
       pixels = new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);

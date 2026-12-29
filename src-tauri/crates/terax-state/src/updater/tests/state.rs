@@ -111,3 +111,52 @@ fn topic_wire_shape_matches_webview() {
         })
     );
 }
+
+fn working() -> Loss {
+    Loss {
+        kind: crate::workspace::close::LossKind::Working,
+        name: Some("Fix the login".into()),
+        agent: Some("claude".into()),
+        folder: None,
+        leaf_id: Some(1),
+        tab_id: None,
+    }
+}
+
+#[test]
+fn a_restart_waits_for_work_and_gives_notice_only_after_a_wait() {
+    assert!(Patience::default().may_restart(&[], 0));
+    let mut patience = Patience::default();
+    assert!(!patience.may_restart(&[working()], 0));
+    assert!(!patience.may_restart(&[], 1_000));
+    // New work began in the meantime, so the notice starts again.
+    assert!(!patience.may_restart(&[working()], 10_000));
+    assert!(!patience.may_restart(&[], 12_000));
+    assert!(!patience.may_restart(&[], 26_999));
+    assert!(patience.may_restart(&[], 27_000));
+}
+
+#[test]
+fn a_waiting_update_can_be_put_off_or_installed() {
+    let waiting = || {
+        let mut state = UpdaterSnapshot {
+            status: UpdaterStatus::Downloading {
+                downloaded: 1,
+                content_length: None,
+            },
+            last_check: None,
+        };
+        assert!(state.wait(vec![working()]));
+        assert!(!state.wait(vec![working()]));
+        // A check must not throw the download away.
+        assert!(!state.begin_check(u64::MAX, true));
+        state
+    };
+    let mut later = waiting();
+    assert!(later.dismiss());
+    assert_eq!(later.status, UpdaterStatus::Idle);
+    assert!(!later.wait(vec![]));
+    let mut now = waiting();
+    now.finish_download();
+    assert_eq!(now.status, UpdaterStatus::Ready);
+}
