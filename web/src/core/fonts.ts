@@ -52,9 +52,10 @@ export function ensureMonoFontsLoaded(): Promise<void> {
     monoReady = Promise.resolve();
     return monoReady;
   }
+  // Warm both subsets before the terminal caches cell metrics and glyphs.
   monoReady = Promise.allSettled([
-    document.fonts.load('400 14px "JetBrains Mono"'),
-    document.fonts.load('700 14px "JetBrains Mono"'),
+    document.fonts.load('400 14px "JetBrains Mono"', "MЖ"),
+    document.fonts.load('700 14px "JetBrains Mono"', "MЖ"),
     document.fonts.load(`400 14px "${SYMBOLS_FAMILY}"`, "\ue0a0\ue718"),
   ]).then(() => undefined);
   return monoReady;

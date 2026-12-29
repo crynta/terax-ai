@@ -14,11 +14,12 @@ export function SearchInline(props: {
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
   const expanded = () => !props.compact || open();
-  const label = () => {
-    const base =
-      props.target?.kind === "git-history" ? "Search commits" : "Search";
-    return props.shortcut ? `${base} (${props.shortcut})` : base;
-  };
+  const name = () =>
+    props.target?.kind === "git-history" ? "Search commits" : "Search";
+  const label = () =>
+    props.shortcut ? `${name()} (${props.shortcut})` : name();
+  /** ⌘F fits into the field, Ctrl+Shift+F would fill it. */
+  const short = () => (props.shortcut?.length ?? 9) <= 3;
   let input: HTMLInputElement | undefined;
   let pendingFocus = false;
 
@@ -91,8 +92,8 @@ export function SearchInline(props: {
             }}
             value={query()}
             disabled={!props.target}
-            title={props.target ? undefined : "Nothing to search in this tab"}
-            placeholder={label()}
+            title={props.target ? label() : "Nothing to search in this tab"}
+            placeholder={short() ? label() : name()}
             aria-label={label()}
             class="h-7 w-full bg-muted/80 pr-7 pl-7 text-[13px]! placeholder:text-muted-foreground focus-visible:ring-0"
             onInput={(event) => {

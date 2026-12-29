@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use terax_control_protocol::channel::Channel;
 
 use serde_json::{json, Value};
@@ -60,9 +60,18 @@ struct PaneCredential {
     order: VecDeque<String>,
 }
 
+enum LaunchReceipt {
+    Pending {
+        owner: thread::ThreadId,
+        waiters: Vec<SyncSender<bool>>,
+    },
+    Accepted(Instant),
+}
+
 struct ControlCore {
     runtime: OnceLock<RuntimeInfo>,
     launch: OnceLock<(PathBuf, String)>,
+    launches: Mutex<HashMap<String, LaunchReceipt>>,
     frontend_ready: AtomicBool,
     shutting_down: AtomicBool,
     active_connections: AtomicUsize,
@@ -81,6 +90,7 @@ impl Default for ControlState {
         Self(Arc::new(ControlCore {
             runtime: OnceLock::new(),
             launch: OnceLock::new(),
+            launches: Mutex::default(),
             frontend_ready: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             active_connections: AtomicUsize::new(0),
@@ -190,6 +200,61 @@ impl ControlState {
 
     pub fn hooks(&self) -> &HookState {
         &self.0.hooks
+    }
+
+    fn launch_once(&self, id: &str, activate: impl FnOnce() -> bool) -> bool {
+        use LaunchReceipt::{Accepted, Pending};
+
+        let mut launches = self.0.launches.lock().unwrap();
+        // Keep successful receipts beyond the three-second retry window.
+        launches.retain(
+            |_, receipt| !matches!(receipt, Accepted(at) if at.elapsed() >= Duration::from_secs(6)),
+        );
+        match launches.get_mut(id) {
+            Some(Accepted(_)) => return true,
+            Some(Pending { owner, waiters }) => {
+                if *owner == thread::current().id() || waiters.len() >= MAX_CONNECTIONS {
+                    return false;
+                }
+                let (tx, rx) = mpsc::sync_channel(1);
+                waiters.push(tx);
+                drop(launches);
+                // Leave time for the reply before the launcher's two-second read timeout.
+                return rx
+                    .recv_timeout(Duration::from_millis(1500))
+                    .unwrap_or(false);
+            }
+            None => {}
+        }
+        if launches.len() >= 256 {
+            return false;
+        }
+        launches.insert(
+            id.to_owned(),
+            Pending {
+                owner: thread::current().id(),
+                waiters: Vec::new(),
+            },
+        );
+        drop(launches);
+
+        // Finish the receipt before propagating a panic from the workspace.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(activate));
+        let accepted = matches!(result, Ok(true));
+        let mut launches = self.0.launches.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Pending { waiters, .. }) = launches.remove(id) {
+            for waiter in waiters {
+                let _ = waiter.try_send(accepted);
+            }
+        }
+        if accepted {
+            launches.insert(id.to_owned(), Accepted(Instant::now()));
+        }
+        drop(launches);
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+        accepted
     }
 
     fn launch_reply(&self, request: &ControlRequest) -> Option<&[u8]> {
@@ -503,7 +568,7 @@ fn handle_connection(mut stream: impl Channel, app: &tauri::AppHandle, state: &C
                     .and_then(|reply| crate::instance::receive(_stream, reply).ok())
                     .filter(|_| !state.0.shutting_down.load(Ordering::Acquire))
                 {
-                    if crate::instance::activate(app, target) {
+                    if state.launch_once(&request.id, || crate::instance::activate(app, target)) {
                         return ControlResponse::success(request.id, Value::Null);
                     }
                 }
