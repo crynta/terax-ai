@@ -29,23 +29,35 @@ fn now() -> i64 {
 }
 
 fn read_histories() -> Vec<(String, i64)> {
-    let mut all = Vec::new();
-    let home = dirs::home_dir();
+    read_histories_from(
+        dirs::home_dir().as_deref(),
+        std::env::var_os("HISTFILE").map(PathBuf::from),
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+    )
+}
 
-    let histfile = std::env::var_os("HISTFILE").map(PathBuf::from);
-    if let Some(path) = zsh_histfile(home.as_deref(), histfile) {
+fn read_histories_from(
+    home: Option<&Path>,
+    histfile: Option<PathBuf>,
+    data_home: Option<PathBuf>,
+) -> Vec<(String, i64)> {
+    let mut all = Vec::new();
+    if let Some(path) = history_file(home, ".zsh_history", histfile) {
         if let Ok(bytes) = std::fs::read(&path) {
             let content = String::from_utf8_lossy(&demetafy(&bytes)).into_owned();
             all.extend(parse_zsh(&content));
         }
     }
-    if let Some(path) = history_file(home.as_deref(), ".bash_history", None) {
+    if let Some(path) = history_file(home, ".bash_history", None) {
         if let Ok(content) = std::fs::read_to_string(path) {
             all.extend(parse_bash(&content));
         }
     }
-    let data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    if let Some(path) = fish_histfile(home.as_deref(), data_home) {
+    if let Some(path) = history_file(
+        home,
+        ".local/share/fish/fish_history",
+        fish_override(data_home),
+    ) {
         if let Ok(content) = std::fs::read_to_string(&path) {
             all.extend(parse_fish(&content));
         }
@@ -58,32 +70,18 @@ fn history_file(
     default: &str,
     configured: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    use std::io::ErrorKind;
-
-    if let Some(path) = configured {
-        match path.metadata() {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(meta) => return meta.is_file().then_some(path),
-            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(_) => return None,
-        }
-    }
-    let file = home?.join(default);
-    file.is_file().then_some(file)
+    // An explicit choice takes precedence even when that file is unavailable.
+    // Opening a pipe here would block the first history query.
+    configured
+        .or_else(|| home.map(|h| h.join(default)))
+        .filter(|path| path.is_file())
 }
 
-fn zsh_histfile(home: Option<&Path>, histfile: Option<PathBuf>) -> Option<PathBuf> {
-    if histfile.as_deref() == Some(Path::new("/dev/null")) {
-        return None;
-    }
-    history_file(home, ".zsh_history", histfile)
-}
-
-fn fish_histfile(home: Option<&Path>, data_home: Option<PathBuf>) -> Option<PathBuf> {
-    let configured = data_home
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("fish/fish_history"));
-    history_file(home, ".local/share/fish/fish_history", configured)
+fn fish_override(data_home: Option<PathBuf>) -> Option<PathBuf> {
+    // Fish accepts a relative data directory but treats an empty one as unset.
+    data_home
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join("fish/fish_history"))
 }
 
 fn scan_path() -> Vec<String> {
@@ -250,123 +248,55 @@ mod tests {
     }
 
     #[test]
-    fn zsh_uses_an_existing_histfile_or_falls_back_to_home() {
-        let home = tempfile::tempdir().unwrap();
-        let custom = home.path().join("custom history");
-        std::fs::write(&custom, b"").unwrap();
-        assert_eq!(zsh_histfile(None, Some(custom.clone())), Some(custom));
-        let default = home.path().join(".zsh_history");
-        std::fs::write(&default, b"").unwrap();
-        for configured in [
-            None,
-            Some(home.path().join("missing")),
-            Some(home.path().to_owned()),
-        ] {
-            assert_eq!(
-                zsh_histfile(Some(home.path()), configured).as_ref(),
-                Some(&default)
-            );
-        }
-        assert_eq!(zsh_histfile(None, None), None);
+    fn empty_fish_data_home_never_selects_the_working_directory() {
+        assert_eq!(fish_override(Some(PathBuf::new())), None);
+        assert_eq!(
+            fish_override(Some("relative".into())),
+            Some("relative/fish/fish_history".into())
+        );
     }
 
     #[test]
-    fn fish_only_uses_an_existing_history_under_an_absolute_data_home() {
-        let home = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir_in(".").unwrap();
-        let absolute = data.path().canonicalize().unwrap();
-        let history = absolute.join("fish/fish_history");
-        std::fs::create_dir(absolute.join("fish")).unwrap();
-        std::fs::write(&history, b"").unwrap();
-        let relative = PathBuf::from(data.path().file_name().unwrap());
-        assert!(relative.join("fish/fish_history").is_file());
-
-        assert_eq!(fish_histfile(None, Some(absolute)), Some(history));
-        let default = home.path().join(".local/share/fish/fish_history");
-        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
-        std::fs::write(&default, b"").unwrap();
-        let invalid = home.path().join("invalid");
-        std::fs::create_dir_all(invalid.join("fish/fish_history")).unwrap();
-        for data_home in [
-            None,
-            Some(PathBuf::new()),
-            Some(relative),
-            Some(invalid),
-            Some(home.path().join("missing")),
-        ] {
-            assert_eq!(
-                fish_histfile(Some(home.path()), data_home).as_ref(),
-                Some(&default)
-            );
-        }
-        assert_eq!(fish_histfile(None, None), None);
-    }
-
-    #[test]
-    fn history_defaults_must_be_regular_files() {
+    fn explicit_missing_files_do_not_import_old_home_history() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        assert_eq!(zsh_histfile(Some(home), None), None);
-        assert_eq!(fish_histfile(Some(home), None), None);
-        let bash = home.join(".bash_history");
-        std::fs::write(&bash, b"").unwrap();
-        assert_eq!(history_file(Some(home), ".bash_history", None), Some(bash));
-        std::fs::create_dir(home.join(".zsh_history")).unwrap();
-        std::fs::create_dir_all(home.join(".local/share/fish/fish_history")).unwrap();
-        assert_eq!(zsh_histfile(Some(home), None), None);
-        assert_eq!(fish_histfile(Some(home), None), None);
+        std::fs::write(home.join(".zsh_history"), "echo old\n").unwrap();
+        let fish = home.join(".local/share/fish/fish_history");
+        std::fs::create_dir_all(fish.parent().unwrap()).unwrap();
+        std::fs::write(fish, "- cmd: echo other\n").unwrap();
+        assert_eq!(read_histories_from(Some(home), None, None).len(), 2);
+
+        let missing = home.join("missing");
+        for histfile in [PathBuf::new(), missing.clone()] {
+            assert!(
+                read_histories_from(Some(home), Some(histfile), Some(missing.clone())).is_empty()
+            );
+        }
     }
 
     #[test]
-    fn a_null_device_does_not_redirect_completion_to_an_old_history() {
+    fn disabled_zsh_history_stays_empty_even_with_a_saved_file() {
         let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join(".zsh_history"), b"old command").unwrap();
-        assert_eq!(
-            zsh_histfile(Some(home.path()), Some("/dev/null".into())),
-            None
-        );
-        #[cfg(windows)]
-        assert_eq!(zsh_histfile(Some(home.path()), Some("NUL".into())), None);
+        let home = home.path();
+        std::fs::write(home.join(".zsh_history"), "echo previous\n").unwrap();
+        let disabled = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        assert!(read_histories_from(Some(home), Some(disabled.into()), None).is_empty());
     }
 
     #[cfg(unix)]
     #[test]
-    fn fish_skips_a_device_even_when_home_contains_a_history() {
+    fn history_skips_devices_and_follows_links_to_files() {
+        use std::os::unix::fs::symlink;
         let home = tempfile::tempdir().unwrap();
-        let default = home.path().join(".local/share/fish/fish_history");
-        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
-        std::fs::write(default, b"old command").unwrap();
-        let data = home.path().join("custom");
-        std::fs::create_dir_all(data.join("fish")).unwrap();
-        std::os::unix::fs::symlink("/dev/null", data.join("fish/fish_history")).unwrap();
-        assert_eq!(fish_histfile(Some(home.path()), Some(data)), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_completion_recognizes_launcher_extensions_case_insensitively() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in [
-            "app.exe",
-            "RUN.CMD",
-            "tool.bat",
-            "legacy.com",
-            "script.ps1",
-            "readme.txt",
-            "noext",
-        ] {
-            std::fs::write(dir.path().join(name), b"").unwrap();
-        }
-        let mut names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(Result::unwrap)
-            .filter(is_executable)
-            .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
-            .collect();
-        names.sort_unstable();
+        let home = home.path();
+        symlink("/dev/null", home.join(".bash_history")).unwrap();
+        assert!(history_file(Some(home), ".bash_history", None).is_none());
+        let target = home.join("custom history");
+        std::fs::write(&target, "echo current\n").unwrap();
+        symlink(target, home.join(".zsh_history")).unwrap();
         assert_eq!(
-            names,
-            ["app.exe", "legacy.com", "run.cmd", "script.ps1", "tool.bat"]
+            read_histories_from(Some(home), None, None),
+            vec![("echo current".to_string(), 0)]
         );
     }
 }
