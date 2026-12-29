@@ -661,7 +661,7 @@ pub(super) fn set_member(
         }
         Walk::Missing { .. } => Ok(text.into()),
         Walk::Found(node) if node.value(text) != *value => {
-            Err("A different terax MCP entry already exists. It will not be overwritten.".into())
+            Err("The entry has been changed. It will not be overwritten.".into())
         }
         Walk::Found(_) if !remove => Ok(text.into()),
         Walk::Found(_) => {
@@ -687,6 +687,20 @@ pub(super) fn set_member(
             }
         }
     }
+}
+
+/// Puts `value` in place of the one at `path` and leaves the rest as it is.
+pub(super) fn replace(text: &str, path: &[&str], value: &Value) -> Result<String, String> {
+    let root = parse(text)?;
+    let Walk::Found(node) = walk(&root, path)? else {
+        return Err("The entry is gone.".into());
+    };
+    let edit = Edit {
+        start: node.start,
+        end: node.end,
+        text: value.to_string(),
+    };
+    Ok(apply(text, edit))
 }
 
 /// The array at `path`, when present and an array, as plain values.
@@ -772,6 +786,7 @@ pub(super) fn additions(before: &str, after: &str) -> Result<Vec<String>, String
                     end = Some(item.end);
                 }
             }
+            _ if old.value(a) != new.value(b) => out.push(b[new.start..new.end].to_owned()),
             _ => {}
         }
     }

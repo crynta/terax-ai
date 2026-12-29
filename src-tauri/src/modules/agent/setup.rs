@@ -24,7 +24,42 @@ pub(crate) fn claude_mcp_tool(name: &str) -> bool {
 }
 
 const STALE: &str = "Configuration changed since the preview. Review the changes again.";
-const CONFLICT:&str="The terax MCP entry has been changed or belongs to another installation. It will not be overwritten.";
+const CONFLICT: &str =
+    "The terax entry has been changed by hand. Run codex mcp remove terax to remove it";
+const FOREIGN_CLAUDE: &str =
+    "Another MCP server is called terax. Run claude mcp remove terax -s user to remove it";
+const FOREIGN_CODEX: &str =
+    "Another MCP server is called terax. Run codex mcp remove terax to remove it";
+
+/// Whether Terax wrote this MCP entry, and for which program. The released
+/// app, a preview and a development build each have a folder of their own (see
+/// `control::bridge_dir`), so another one's entry differs in that path only.
+fn own_entry<'a>(entry: &'a Value, agent: &str) -> Option<&'a str> {
+    let command = entry.get("command")?.as_str()?;
+    let mut parts = Path::new(command).iter().rev().map(|part| part.to_str());
+    let named = parts.next()?? == "terax"
+        && parts.next()??.starts_with("app.crynta.terax")
+        && parts.next()?? == "bridges"
+        && parts.next()?? == "Terax";
+    (named && entry.get("args") == Some(&json!(["mcp", agent]))).then_some(command)
+}
+
+fn codex_command(text: &str) -> Result<std::ops::Range<usize>, String> {
+    #[derive(Deserialize)]
+    struct Config {
+        mcp_servers: Servers,
+    }
+    #[derive(Deserialize)]
+    struct Servers {
+        terax: Server,
+    }
+    #[derive(Deserialize)]
+    struct Server {
+        command: toml::Spanned<String>,
+    }
+    let config: Config = toml::from_str(text).map_err(|_| CONFLICT)?;
+    Ok(config.mcp_servers.terax.command.span())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum File {
@@ -146,8 +181,19 @@ fn codex(text: &str, cli: &str, remove: bool) -> Result<String, String> {
         block
     };
     let existing = toml_entry(text)?;
-    if existing.as_ref().is_some_and(|v| v != &entry) {
-        return Err(CONFLICT.into());
+    if let Some(found) = existing.as_ref().filter(|v| *v != &entry) {
+        let command = own_entry(found, "codex").ok_or(FOREIGN_CODEX)?;
+        // Another Terax set this up last. Removing this one leaves it alone.
+        if command != cli {
+            let mut text = text.to_owned();
+            if !remove {
+                text.replace_range(codex_command(&text)?, &json!(cli).to_string());
+            }
+            return Ok(text);
+        }
+        if !remove {
+            return Ok(text.into());
+        }
     }
     if remove {
         if existing.is_none() {
@@ -314,7 +360,17 @@ fn transform(
     agent_json::validate(text)?;
     let mut out = if file == File::Claude {
         let entry = json!({"type":"stdio","command":cli,"args":["mcp","claude"]});
-        agent_json::set_member(text, &["mcpServers", "terax"], &entry, remove, original)?
+        let path = ["mcpServers", "terax"];
+        match agent_json::member(text, &path)?.filter(|found| *found != entry) {
+            None => agent_json::set_member(text, &path, &entry, remove, original)?,
+            Some(found) => match own_entry(&found, "claude").ok_or(FOREIGN_CLAUDE)? {
+                command if command == cli && remove => {
+                    agent_json::set_member(text, &path, &found, true, original)?
+                }
+                command if command == cli || remove => text.into(),
+                _ => agent_json::replace(text, &[path[0], path[1], "command"], &json!(cli))?,
+            },
+        }
     } else {
         json_settings(
             text,
@@ -1469,6 +1525,79 @@ mod tests {
             apply(plan(true).unwrap());
             let result = fs::read_to_string(&path).unwrap();
             assert!(result.contains("manual") && !result.contains("terax"));
+        }
+    }
+
+    #[test]
+    fn an_entry_of_another_terax_is_taken_over_and_keeps_what_was_added() {
+        let home = tempfile::tempdir().unwrap();
+        let other =
+            "/Users/ada/Library/Application Support/Terax/bridges/app.crynta.terax.preview/terax";
+        for (file, agent, text) in [
+            (
+                File::Claude,
+                "claude",
+                format!(r#"{{"key":"PRIVATE","mcpServers":{{"terax":{{"type":"stdio","command":"{other}","args":["mcp","claude"],"env":{{}}}},"mine":{{"command":"x"}}}}}}"#),
+            ),
+            (
+                File::Codex,
+                "codex",
+                format!("model = \"o\"\n\n[mcp_servers.terax]\ncommand = '{other}' # note\nargs = [\"mcp\", \"codex\"]\n\n[mcp_servers.terax.tools.agent_list]\napproval_mode = \"approve\"\n"),
+            ),
+        ] {
+            let dir = home.path().join("Terax/bridges/app.crynta.terax");
+            fs::create_dir_all(&dir).unwrap();
+            let path = home.path().join(agent);
+            fs::write(&path, &text).unwrap();
+            let paths = [(file, path.clone())];
+
+            let plan = prepare(&dir, agent, &paths, false).unwrap();
+            assert!(plan.incomplete);
+            let shown = plan.preview.files[0].edits.concat();
+            assert!(shown.contains("app.crynta.terax/terax"), "{shown}");
+            assert!(!shown.contains("PRIVATE"), "{shown}");
+            apply(plan);
+
+            let cli = json!(dir.join("terax")).to_string();
+            let changed = fs::read_to_string(&path).unwrap();
+            let quoted = if file == File::Codex {
+                format!("'{other}'")
+            } else {
+                format!("\"{other}\"")
+            };
+            assert_eq!(changed, text.replace(&quoted, &cli));
+            let again = prepare(&dir, agent, &paths, false).unwrap();
+            assert!(!again.incomplete && again.preview.files.is_empty());
+
+            // The other one no longer owns the entry, so it must not remove it.
+            let theirs = home.path().join("Terax/bridges/app.crynta.terax.preview");
+            let left = transform(
+                file,
+                Some(&changed),
+                theirs.join("terax").to_str().unwrap(),
+                true,
+                None,
+            );
+            assert_eq!(left.unwrap(), changed);
+        }
+    }
+
+    #[test]
+    fn only_an_entry_terax_wrote_is_its_own() {
+        let entry = |command: &str, args: Value| json!({"command": command, "args": args});
+        let ours = "/x/Terax/bridges/app.crynta.terax-dev/terax";
+        assert_eq!(
+            own_entry(&entry(ours, json!(["mcp", "codex"])), "codex"),
+            Some(ours)
+        );
+        for (command, args) in [
+            (ours, json!(["mcp", "claude"])),
+            (ours, json!(["mcp", "codex", "--more"])),
+            ("/x/Terax/bridges/com.other/terax", json!(["mcp", "codex"])),
+            ("/usr/local/bin/terax", json!(["mcp", "codex"])),
+            ("terax", json!(["mcp", "codex"])),
+        ] {
+            assert_eq!(own_entry(&entry(command, args), "codex"), None, "{command}");
         }
     }
 
