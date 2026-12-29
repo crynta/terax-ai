@@ -170,18 +170,21 @@ pub fn serve<R: Runtime>(
 }
 
 fn response(status: u16, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
-    Response::builder()
+    let mut response = Response::builder()
         .status(status)
         .header("Content-Type", mime)
         .header("X-Content-Type-Options", "nosniff")
-        .header(
+        .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "no-referrer");
+    // WebKit shows a sandboxed PDF as an empty page. Its type is fixed above,
+    // so a PDF is never read as a page that could run a script.
+    if mime != "application/pdf" {
+        response = response.header(
             "Content-Security-Policy",
             "sandbox; default-src 'none'; style-src 'unsafe-inline'",
-        )
-        .header("Cache-Control", "no-store")
-        .header("Referrer-Policy", "no-referrer")
-        .body(body)
-        .expect("static asset response")
+        );
+    }
+    response.body(body).expect("static asset response")
 }
 
 fn respond_for_workspace(
@@ -668,6 +671,26 @@ mod tests {
             .contains("sandbox"));
         grants.revoke_owner("main");
         assert!(respond(&grants, "main", &request(&image, &token)).is_err());
+    }
+
+    #[test]
+    fn a_pdf_is_not_sandboxed_and_never_read_as_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.PDF");
+        std::fs::write(&path, "<html><script>test()</script></html>").unwrap();
+        let grants = AssetGrants::default();
+        let token = grants
+            .grant(
+                "main".into(),
+                &super::super::to_canon(&path),
+                WorkspaceEnv::Local,
+                0,
+            )
+            .unwrap();
+        let response = respond(&grants, "main", &request(&path, &token)).unwrap();
+        assert!(!response.headers().contains_key("Content-Security-Policy"));
+        assert_eq!(response.headers()["Content-Type"], "application/pdf");
+        assert_eq!(response.headers()["X-Content-Type-Options"], "nosniff");
     }
 
     #[test]
