@@ -18,7 +18,7 @@ export type TerminalLinkInteractionOptions = {
   }) => boolean;
   /** The grid cell under a client point, or null outside the grid. */
   readonly cellAt: (clientX: number, clientY: number) => LinkCell | null;
-  /** True when the pointer belongs to something else (scrollbar, mouse-tracking app). */
+  /** True when the pointer belongs to something else (scrollbar). */
   readonly blocked: (shift: boolean, target: EventTarget | null) => boolean;
   readonly hitAt: (cell: LinkCell) => TerminalLinkHit | null;
   readonly overlay: LinkOverlay;
@@ -35,7 +35,12 @@ type Pointer = {
   target: EventTarget | null;
 };
 
-type LinkPress = { hit: TerminalLinkHit; pointerId: number; x: number; y: number };
+type LinkPress = {
+  hit: TerminalLinkHit;
+  pointerId: number;
+  x: number;
+  y: number;
+};
 
 function movedPastClickSlop(press: LinkPress, event: PointerEvent): boolean {
   // Permit a little pointer jitter, but only a click may open the link.
@@ -155,6 +160,9 @@ export class TerminalLinkInteraction {
     if (!this.pointer?.modifier) return;
     this.evaluate();
     if (this.hit) {
+      // Suppress the compatibility mousedown that a mouse-tracking TUI
+      // would otherwise receive for the same click.
+      event.preventDefault();
       this.down = {
         hit: this.hit,
         pointerId: event.pointerId,

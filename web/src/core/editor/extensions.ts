@@ -52,6 +52,16 @@ export function wordWrapExtension(column: number | null): Extension {
 // Singleton: per-pane instances would inject duplicate style modules.
 const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
   search({ top: true }),
+  EditorState.phrases.of({
+    next: "Next",
+    previous: "Previous",
+    all: "Select all",
+    "match case": "Match case",
+    regexp: "Regex",
+    "by word": "Whole word",
+    replace: "Replace",
+    "replace all": "Replace all",
+  }),
   lintGutter(),
   chromeTheme(),
   EditorView.theme({
@@ -92,10 +102,14 @@ const SHARED_EXTENSIONS: readonly Extension[] = Object.freeze([
       borderBottomRightRadius: "5px",
       backgroundColor: "color-mix(in srgb, var(--foreground) 4%, transparent)",
     },
+    ".cm-gutter .cm-activeLineGutter": {
+      backgroundColor: "transparent",
+    },
     ".cm-lineNumbers .cm-activeLineGutter": {
       borderTopLeftRadius: "5px",
       borderBottomLeftRadius: "5px",
       userSelect: "none",
+      backgroundColor: "color-mix(in srgb, var(--foreground) 4%, transparent)",
     },
     ".cm-cursor, .cm-dropCursor": {
       borderLeftColor: "var(--foreground)",

@@ -57,6 +57,49 @@ function space(id: string, name: string): SpaceMeta_Serialize {
 
 const sample = [space("a", "First"), space("b", "Second")];
 
+it("does not copy the private shell folder into a saved space", async () => {
+  const [open, setOpen] = createSignal(false);
+  const ui = render(() => (
+    <SpaceSwitcher
+      open={open()}
+      onOpenChange={setOpen}
+      spaces={sample}
+      activeId="a"
+      onClose={vi.fn()}
+      activeView={{
+        tabs: [
+          {
+            id: 2,
+            kind: "terminal",
+            private: true,
+            cwd: "/private/location",
+            cold: false,
+            customTitle: null,
+            blocks: false,
+            title: "Private",
+            activeLeafId: 2,
+            tree: {
+              kind: "leaf",
+              id: 2,
+              slotId: null,
+              cwd: "/private/location",
+            },
+          },
+        ],
+        activeTabId: 2,
+        tabMru: [2],
+      }}
+    />
+  ));
+  fireEvent.click(ui.getByTitle("Spaces"));
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  fireEvent.click(dialog.getByRole("button", { name: "New space" }));
+  expect(commands.workspaceCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({ kind: "createSpace", root: "/work" }),
+  );
+});
+
 it("subscribes while open, dispatches create, rename, switch and close, and displays the topic update", async () => {
   const [open, setOpen] = createSignal(false);
   const [spaces, setSpaces] = createSignal(sample);
@@ -217,4 +260,38 @@ it("renders inactive topic tabs on expansion and dispatches cross-space drops", 
     tabId: 3,
     targetSpaceId: "a",
   });
+});
+
+it("starts on the open space, moves with the arrows and gives the keyboard back", async () => {
+  const [open, setOpen] = createSignal(false);
+  const ui = render(() => (
+    <>
+      <button type="button">Terminal</button>
+      <SpaceSwitcher
+        open={open()}
+        onOpenChange={setOpen}
+        spaces={sample}
+        activeId="b"
+        onClose={vi.fn()}
+      />
+    </>
+  ));
+  const terminal = ui.getByRole("button", { name: "Terminal" });
+  terminal.focus();
+  setOpen(true);
+  flush();
+  const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+  const spot = (name: string) => dialog.getByRole("button", { name });
+  expect(document.activeElement).toBe(spot("Second"));
+  fireEvent.keyDown(spot("Second"), { key: "ArrowUp" });
+  expect(document.activeElement).toBe(spot("First"));
+  expect(dialog.getAllByRole("button", { name: "Expand" })).toHaveLength(1);
+  fireEvent.keyDown(spot("First"), { key: "ArrowRight" });
+  flush();
+  expect(dialog.queryByRole("button", { name: "Expand" })).toBeNull();
+  fireEvent.keyDown(spot("First"), { key: "End" });
+  expect(document.activeElement).toBe(spot("New space"));
+  setOpen(false);
+  flush();
+  await vi.waitFor(() => expect(document.activeElement).toBe(terminal));
 });

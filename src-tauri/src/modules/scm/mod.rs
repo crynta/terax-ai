@@ -238,6 +238,8 @@ pub(super) fn summary_from_info(info: GitRepoInfo) -> ScmSummary {
         is_loading: true,
         truncated: false,
         changed_count: 0,
+        added: 0,
+        removed: 0,
         staged_count: 0,
         unstaged_count: 0,
         local_error: None,
@@ -356,6 +358,8 @@ fn change_interest(
             .expect("opened SCM repository has a summary");
         summary.is_loading = true;
         summary.changed_count = 0;
+        summary.added = 0;
+        summary.removed = 0;
         summary.staged_count = 0;
         summary.unstaged_count = 0;
         live.model = ScmModel::opened(summary);
@@ -654,6 +658,11 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
         }
     }
 
+    let (added, removed) = status
+        .as_ref()
+        .map(|snapshot| operations::changed_lines(&registry, root, &repo.workspace, snapshot))
+        .unwrap_or_default();
+
     let mut live = lock(&repo.live);
     if live.generation != generation {
         return;
@@ -672,6 +681,7 @@ fn refresh(app: &AppHandle, repo: &Repository, generation: u64, mode: RefreshMod
     let add_decorations =
         match status {
             Ok(snapshot) => {
+                (summary.added, summary.removed) = (added, removed);
                 let (changed, entities) = reconcile_status(&mut live.model, summary, snapshot);
                 let files_changed = !entities.upsert.is_empty() || !entities.remove.is_empty();
                 stream.publish_batch(

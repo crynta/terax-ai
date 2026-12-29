@@ -54,11 +54,6 @@ impl Run {
         )
     }
 
-    fn acknowledge(&mut self) -> bool {
-        self.at += 10;
-        reduce_agent(&mut self.entry, ModelEvent::Acknowledge { at: self.at })
-    }
-
     fn tool(&mut self, kind: Hook, name: &str, input: &str, id: Option<&str>) {
         self.hook_with(kind, |facts| {
             facts.tool = Some(ToolInfo {
@@ -108,6 +103,7 @@ impl Run {
             facts.subagent = Some(SubagentInfo {
                 id: id.into(),
                 agent_type: agent_type.into(),
+                name: None,
                 state: if kind == Hook::SubagentStart {
                     terax_control_protocol::hook::SubagentState::Running
                 } else {
@@ -122,6 +118,130 @@ fn working() -> Run {
     let mut run = Run::default();
     run.hook(Hook::Prompt);
     run
+}
+
+impl Run {
+    fn claude(&mut self, event: &str, mut payload: serde_json::Value) {
+        use terax_control_protocol::hook::{normalize, trim_payload, MAX_PAYLOAD_BYTES};
+        payload["hook_event_name"] = event.into();
+        if payload["session_id"].is_null() {
+            payload["session_id"] = "fixture".into();
+        }
+        let trimmed = trim_payload(&payload, MAX_PAYLOAD_BYTES);
+        let facts = normalize(AgentName::Claude, event, &trimmed).unwrap();
+        self.hook_with(facts.kind, |f| *f = facts);
+    }
+}
+
+#[test]
+fn background_helper_survives_parent_stop_without_changing_the_answer() {
+    use serde_json::json;
+    let mut run = Run::default();
+    let helper = json!({"agent_id":"a", "agent_type":"general-purpose"});
+    let running = json!({"type":"subagent","id":"a","status":"running",
+        "description":"Count files","agent_type":"general-purpose"});
+    run.claude("UserPromptSubmit", json!({"prompt":"go"}));
+    run.claude("SubagentStart", helper.clone());
+    let started = run.at;
+    run.claude(
+        "PostToolUse",
+        json!({"tool_name":"Agent",
+        "tool_input":{"description":"Count files","prompt":"PRIVATE"},
+        "tool_response":{"agentId":"a","prompt":"PRIVATE"}}),
+    );
+    assert_eq!(
+        run.agent().subagents["a"].name.as_deref(),
+        Some("Count files")
+    );
+    run.claude(
+        "Stop",
+        json!({"last_assistant_message":"STARTED","background_tasks":[running]}),
+    );
+    assert_eq!(run.agent().subagents["a"].started_at, started);
+    let parent = run.agent().clone();
+    run.claude(
+        "SubagentStop",
+        json!({"agent_id":"a","agent_type":"general-purpose",
+        "last_assistant_message":"PRIVATE", "background_tasks":[running],"cwd":"/helper"}),
+    );
+    assert_eq!(run.agent().subagents["a"].state, SubagentState::Done);
+    assert_eq!(run.agent().state, State::Done);
+    let mut after = run.agent().clone();
+    after.subagents = parent.subagents.clone();
+    assert_eq!(after, parent);
+    assert!(!serde_json::to_string(run.agent())
+        .unwrap()
+        .contains("PRIVATE"));
+    run.claude(
+        "UserPromptSubmit",
+        json!({"prompt":"<task-notification>completed</task-notification>"}),
+    );
+    assert!(run.agent().subagents.is_empty());
+    run.claude("Stop", json!({"background_tasks":[]}));
+    assert_eq!(run.agent().turn, 2);
+}
+
+#[test]
+fn stop_snapshot_and_new_prompt_keep_only_running_helpers() {
+    use serde_json::json;
+    let mut run = Run::default();
+    run.claude("UserPromptSubmit", json!({}));
+    run.claude("SubagentStart", json!({"agent_id":"foreground"}));
+    let tasks = json!({"background_tasks":[
+        {"type":"subagent","status":"running","id":"one","description":"  First  "},
+        {"type":"subagent","status":"running","id":"two","agent_type":"Explore"},
+        {"type":"subagent","status":"completed","id":"foreground"},
+        {"type":"bash","status":"running","id":"shell"}]});
+    run.claude("Stop", tasks.clone());
+    assert_eq!(run.agent().subagents.len(), 2);
+    assert_eq!(run.agent().subagents["one"].name.as_deref(), Some("First"));
+    run.claude("SubagentStop", json!({"agent_id":"one"}));
+    run.claude("UserPromptSubmit", json!({}));
+    assert_eq!(run.agent().subagents.len(), 1);
+    assert_eq!(run.agent().subagents["two"].agent_type, "Explore");
+    run.claude("SessionStart", json!({"source":"compact"}));
+    assert_eq!(run.agent().subagents.len(), 1);
+    for (event, payload) in [
+        ("Interrupt", json!({"reason":"stop"})),
+        ("Stop", json!({})),
+        ("Stop", json!({"background_tasks":[]})),
+        ("SessionStart", json!({"source":"startup"})),
+        ("SessionEnd", json!({})),
+    ] {
+        run.claude(event, payload);
+        assert!(run.agent().subagents.is_empty(), "{event}");
+        run.claude("Stop", tasks.clone());
+        assert_eq!(run.agent().subagents.len(), 2);
+    }
+}
+
+#[test]
+fn late_names_and_starts_never_resurrect_a_finished_helper_or_cross_sessions() {
+    use serde_json::json;
+    let mut run = Run::default();
+    run.claude("UserPromptSubmit", json!({}));
+    let name = json!({"tool_name":"Agent", "tool_response":{"agentId":"a"},
+        "tool_input":{"description":"A"}, "cwd":"/elsewhere"});
+    let helper = json!({"agent_id":"a","agent_type":"Explore"});
+    run.claude("PostToolUse", name.clone());
+    assert!(run.agent().subagents.is_empty());
+    run.claude("SubagentStart", helper.clone());
+    run.claude("SubagentStop", helper.clone());
+    run.claude("PostToolUse", name.clone());
+    run.claude("SubagentStart", helper.clone());
+    assert_eq!(run.agent().subagents["a"].state, SubagentState::Done);
+    assert_eq!(run.agent().state, State::Working);
+    run.claude("Stop", json!({"background_tasks":[]}));
+    run.claude("PostToolUse", name);
+    assert!(run.agent().subagents.is_empty());
+    run.claude(
+        "SessionStart",
+        json!({"session_id":"other","source":"startup"}),
+    );
+    run.claude("UserPromptSubmit", json!({"session_id":"other"}));
+    let other = run.agent().clone();
+    run.claude("SubagentStart", helper);
+    assert_eq!(run.agent(), &other);
 }
 
 fn pending() -> Run {
@@ -175,10 +295,8 @@ fn hook_turn_lifecycle() {
     assert_eq!(run.agent().last_message.as_deref(), Some("All done"));
     assert_eq!(run.agent().current_tool, None);
     assert_eq!(run.agent().attention_since, Some(run.at));
-    assert!(run.acknowledge());
-    assert_eq!(run.agent().state, State::Idle);
-    assert_eq!(run.agent().attention_since, None);
     run.hook(Hook::Prompt);
+    assert_eq!(run.agent().attention_since, None);
     assert_eq!(run.agent().turn, 2);
 }
 
@@ -238,7 +356,7 @@ fn interrupt_aborted_stop_and_session_end_are_idle() {
 }
 
 #[test]
-fn failures_raise_attention_until_acknowledged() {
+fn failures_raise_attention_until_the_next_prompt() {
     let mut run = working();
     run.hook_with(Hook::StopFailure, |facts| {
         facts.reason = Some("rate_limit".into());
@@ -247,8 +365,8 @@ fn failures_raise_attention_until_acknowledged() {
     assert_eq!(run.agent().state, State::Error);
     assert_eq!(run.agent().waiting_reason, Some(Reason::Error));
     assert_eq!(run.agent().last_message.as_deref(), Some("Rate limited"));
-    assert!(run.acknowledge());
-    assert_eq!(run.agent().state, State::Idle);
+    run.hook(Hook::Prompt);
+    assert_eq!(run.agent().state, State::Working);
 }
 
 #[test]
@@ -438,6 +556,7 @@ fn notifications_have_the_same_states_and_waiting_reasons() {
         let state = match reason {
             None => State::Working,
             Some(Reason::Permission) => State::NeedsApproval,
+            Some(Reason::Idle) => State::Idle,
             _ => State::NeedsInput,
         };
         assert_eq!(run.agent().state, state, "{kind:?}");
@@ -470,10 +589,10 @@ fn idle_notifications_keep_finished_and_approval_states() {
 #[test]
 fn continued_attention_preserves_when_it_began() {
     let mut run = working();
-    run.notify(Some("idle_prompt"), "Waiting");
+    run.notify(Some("agent_needs_input"), "Waiting");
     let since = run.agent().attention_since;
     let state_since = run.agent().state_since;
-    run.notify(Some("idle_prompt"), "Still waiting");
+    run.notify(Some("agent_needs_input"), "Still waiting");
     assert_eq!(run.agent().state_since, state_since);
     run.permission(None, "npm test", None);
     assert_eq!(run.agent().attention_since, since);
@@ -482,7 +601,7 @@ fn continued_attention_preserves_when_it_began() {
 }
 
 #[test]
-fn subagent_summaries_clear_at_next_turn_and_allow_stop_without_start() {
+fn prompts_drop_only_finished_helpers_and_allow_stop_without_start() {
     let mut run = working();
     run.subagent(Hook::SubagentStart, "a1", "reviewer", None);
     let started_at = run.at;
@@ -491,13 +610,14 @@ fn subagent_summaries_clear_at_next_turn_and_allow_stop_without_start() {
     let entries = &run.agent().subagents;
     assert_eq!(entries.len(), 2);
     assert_eq!(entries["a1"].state, SubagentState::Done);
-    assert_eq!(entries["a1"].message.as_deref(), Some("No issues"));
+    assert_eq!(entries["a1"].name, None);
     assert_eq!(entries["a1"].started_at, started_at);
     assert_eq!(entries["a1"].ended_at, Some(run.at));
     assert_eq!(entries["a2"].state, SubagentState::Running);
     assert_eq!(entries["a2"].ended_at, None);
     run.hook(Hook::Prompt);
-    assert!(run.agent().subagents.is_empty());
+    assert_eq!(run.agent().subagents.len(), 1);
+    assert!(run.agent().subagents.contains_key("a2"));
     run.subagent(Hook::SubagentStop, "z", "x", None);
     assert_eq!(run.agent().subagents["z"].state, SubagentState::Done);
 }
@@ -611,11 +731,6 @@ fn pty_entries_are_independent_and_ignored_events_do_not_mutate_them() {
     assert!(reduce_agent(&mut run.entry, ModelEvent::Remove));
     assert!(run.entry.is_none());
     assert!(!reduce_agent(&mut run.entry, ModelEvent::Remove));
-    assert!(!run.acknowledge());
-    assert!(!reduce_agent(
-        &mut other,
-        ModelEvent::Acknowledge { at: 50 }
-    ));
     assert_eq!(other, before);
 }
 
@@ -828,4 +943,15 @@ fn a_new_provider_session_drops_metadata_from_the_previous_session() {
     assert_eq!(agent.last_message, None);
     assert_eq!(agent.transcript_path, None);
     assert_eq!(agent.cwd, None);
+}
+
+#[test]
+fn first_tool_is_evidence_even_without_a_prompt_hook() {
+    let mut run = Run::default();
+    run.hook(Hook::SessionStart);
+    run.tool(Hook::ToolStart, "Read", "file", None);
+    assert_eq!(run.agent().state, State::Working);
+    run.notify(Some("idle_prompt"), "Waiting");
+    assert_eq!(run.agent().state, State::Idle);
+    assert_eq!(run.agent().attention_since, None);
 }
