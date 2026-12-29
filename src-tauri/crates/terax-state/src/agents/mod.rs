@@ -3,7 +3,6 @@ pub mod policy;
 pub mod reducer;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
 use policy::{
@@ -15,7 +14,7 @@ use reducer::{
 };
 use serde::Serialize;
 use specta::Type;
-use terax_control_protocol::hook::{AgentName, HookKind};
+use terax_control_protocol::hook::HookKind;
 
 use crate::Entities;
 
@@ -33,7 +32,6 @@ pub enum Activity {
 struct Terminal {
     leaf_id: Option<u32>,
     tab_id: Option<u32>,
-    generation: u64,
     agent: Option<Agent>,
     title: Option<String>,
     provider_title: Option<(String, String)>,
@@ -70,43 +68,6 @@ pub struct AgentEntity<'a> {
     pub title: Option<&'a str>,
     pub session: Option<&'a Agent>,
     pub managed: Option<&'a ManagedAgent>,
-}
-
-/// Native read identity only. Capture alongside the snapshot, before dispatch, because
-/// a later lookup from the wire's wall-clock start alone cannot distinguish ties.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct SessionRun {
-    pty: u32,
-    generation: u64,
-}
-
-/// A read of one window's current pane. No messages, tool inputs or managed task text.
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub struct SessionFacts<'a> {
-    pub provider: Option<AgentName>,
-    pub session_id: Option<&'a str>,
-    pub provenance: reducer::Provenance,
-    pub reported_cwd: Option<&'a str>,
-    pub state: AgentState,
-    pub waiting_reason: Option<reducer::WaitingReason>,
-    /// Badge activity can be idle while a request still needs an answer.
-    pub activity: Activity,
-    /// Time of the latest accepted state transition.
-    pub state_updated_at: u64,
-    /// Host receipt time, with no assertion about the provider's own clock or liveness.
-    pub last_hook: Option<(HookKind, u64)>,
-    /// State reported by the last stop in this session. Idle means aborted.
-    pub last_stop: Option<(AgentState, u64)>,
-    pub current_tool: Option<&'a str>,
-    pub workers: Vec<(&'a str, reducer::SubagentState)>,
-    pub pending_permissions: Vec<PendingRequest<'a>>,
-}
-
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub struct PendingRequest<'a> {
-    pub request_id: Option<&'a str>,
-    pub tool: &'a str,
-    pub at: u64,
 }
 
 #[derive(Default)]
@@ -194,111 +155,36 @@ impl WindowAgents {
         update
     }
 
-    fn entity(&self, id: u32) -> Option<AgentEntity<'_>> {
-        let terminal = self.terminals.get(&id)?;
+    fn project(&self, id: u32, update: &mut Update) {
+        let terminal = &self.terminals[&id];
         let session = terminal.live();
         let managed = terminal
             .leaf_id
             .filter(|&leaf| self.managed.contains_key(&leaf) && self.pty_for_leaf(leaf) == Some(id))
             .and_then(|leaf| self.managed.get(&leaf));
         if session.is_none() && managed.is_none() {
-            return None;
-        }
-        Some(AgentEntity {
-            pty_id: Some(id),
-            leaf_id: terminal.leaf_id,
-            tab_id: terminal.tab_id.or_else(|| managed.map(|m| m.tab_id)),
-            activity: terminal.activity(),
-            title: terminal
-                .provider_title
-                .as_ref()
-                .map(|(_, title)| title.as_str())
-                .or(terminal.title.as_deref()),
-            session,
-            managed,
-        })
-    }
-
-    fn project(&self, id: u32, update: &mut Update) {
-        if let Some(view) = self.entity(id) {
-            let unattributed = view.session.and_then(Agent::unattributed_approvals);
+            update.entities.remove.insert(id.to_string());
+        } else {
+            let unattributed = session.and_then(Agent::unattributed_approvals);
             let view = AgentEntity {
-                title: view.title.filter(|_| unattributed.is_none()),
-                session: unattributed.as_ref().or(view.session),
-                ..view
+                pty_id: Some(id),
+                leaf_id: terminal.leaf_id,
+                tab_id: terminal.tab_id.or_else(|| managed.map(|m| m.tab_id)),
+                activity: terminal.activity(),
+                title: terminal
+                    .provider_title
+                    .as_ref()
+                    .map(|(_, title)| title.as_str())
+                    .or(terminal.title.as_deref())
+                    .filter(|_| unattributed.is_none()),
+                session: unattributed.as_ref().or(session),
+                managed,
             };
             update
                 .entities
                 .upsert
                 .insert(id.to_string(), serde_json::json!(view));
-        } else {
-            update.entities.remove.insert(id.to_string());
         }
-    }
-
-    pub fn session_run(&self, pty: u32, started_at: u64) -> Option<SessionRun> {
-        let terminal = self.terminals.get(&pty)?;
-        (terminal.live()?.started_at == started_at).then_some(SessionRun {
-            pty,
-            generation: terminal.generation,
-        })
-    }
-
-    /// Resolve against the owning window again at consumption time. Missing values match
-    /// only missing values. The managed supervisor's ID never identifies a provider session.
-    pub fn selected_session(
-        &self,
-        run: SessionRun,
-        leaf: u32,
-        tab: u32,
-        expected_provider: Option<AgentName>,
-        expected_session: Option<&str>,
-    ) -> Option<SessionFacts<'_>> {
-        let pty = run.pty;
-        if self.terminals.get(&pty)?.generation != run.generation || !self.owns_pane(pty, leaf, tab)
-        {
-            return None;
-        }
-        let view = self.entity(pty)?;
-        let agent = view.session?;
-        let provider = AgentName::parse(&agent.agent);
-        if provider != expected_provider
-            || agent.session_id.as_deref() != expected_session
-            || agent.fact_scope == reducer::FactScope::Mixed
-            || (agent.provenance == reducer::Provenance::Hook && agent.last_hook.is_none())
-        {
-            return None;
-        }
-        Some(SessionFacts {
-            provider,
-            session_id: agent.session_id.as_deref(),
-            provenance: agent.provenance,
-            reported_cwd: agent
-                .cwd
-                .as_deref()
-                .filter(|_| agent.fact_scope == reducer::FactScope::Current),
-            state: agent.state,
-            waiting_reason: agent.waiting_reason,
-            activity: view.activity?,
-            state_updated_at: agent.updated_at,
-            last_hook: agent.last_hook,
-            last_stop: agent.last_stop,
-            current_tool: agent.current_tool.as_ref().map(|tool| tool.name.as_str()),
-            workers: agent
-                .subagents
-                .values()
-                .map(|worker| (worker.id.as_str(), worker.state))
-                .collect(),
-            pending_permissions: agent
-                .pending_permissions
-                .iter()
-                .map(|request| PendingRequest {
-                    request_id: request.request_id.as_deref(),
-                    tool: &request.tool,
-                    at: request.at,
-                })
-                .collect(),
-        })
     }
 
     // A hidden finder cannot keep its projection current. Hand the title
@@ -402,9 +288,9 @@ impl WindowAgents {
                                 .map_or(AgentState::Idle, |agent| agent.state),
                         )
                         .is_some()
-                            || terminal.live().is_some_and(|agent| {
-                                agent.alerts_for_conflict(e)
-                            }) =>
+                            || terminal
+                                .live()
+                                .is_some_and(|agent| agent.alerts_for_conflict(e)) =>
                     {
                         Some(NotificationKind::Attention)
                     }
@@ -418,11 +304,6 @@ impl WindowAgents {
             _ => return update,
         };
         let admitted_hook = matches!(event, ModelEvent::Hook(_));
-        let new_run = match (&event, terminal.live()) {
-            (_, None) => true,
-            (ModelEvent::Hook(e), Some(agent)) => agent.starts_new_session(e),
-            _ => false,
-        };
         let codex_done = matches!(
             event,
             ModelEvent::Signal {
@@ -433,11 +314,6 @@ impl WindowAgents {
         let before = terminal.live().map(|a| (a.state, a.attention_since));
         if !reduce_agent(&mut terminal.agent, event) {
             return update;
-        }
-        if new_run {
-            // A token must also expire when its owning window is recreated.
-            static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
-            terminal.generation = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(agent) = &mut terminal.agent {
             agent.pane_id = terminal.leaf_id;
@@ -483,7 +359,7 @@ impl WindowAgents {
         }
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
             update.notification = Some(NotificationIntent::terminal(
-                if agent.has_conflicting_request() {
+                if agent.conflicting_notice_at.is_some() {
                     "agent"
                 } else {
                     &agent.agent
@@ -562,7 +438,6 @@ impl WindowAgents {
             let name = match activity {
                 Activity::Working | Activity::Idle => terminal
                     .live()
-                    .filter(|agent| !agent.has_conflicting_request())
                     .map(|a| a.agent.as_str())
                     .filter(|name| !name.is_empty() && *name != "agent"),
                 _ => None,
