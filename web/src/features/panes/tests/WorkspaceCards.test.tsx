@@ -1,8 +1,8 @@
 import { commands, type WorkspaceLayout } from "@/core/commands";
-import { CardHeaders, createCardLayout, projectCards } from "../WorkspaceCards";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { CardHeaders, createCardLayout, projectCards } from "../WorkspaceCards";
 
 vi.mock("@/core/commands", () => ({
   commands: { workspaceCommand: vi.fn(async () => null) },
@@ -90,6 +90,36 @@ it("resizes only the addressed split by keyboard and restores the same maximize 
   fireEvent.click(zoom);
   flush();
   expect(view.getAllByRole("separator")).toHaveLength(2);
+});
+
+it("ends a running split at once when a card is maximized", () => {
+  const cancel = vi.fn();
+  const animate = vi.fn(() => ({ cancel }) as unknown as Animation);
+  const before = HTMLElement.prototype.animate;
+  HTMLElement.prototype.animate = animate;
+  const [layout, setLayout] = createSignal<WorkspaceLayout>(card(1));
+  const view = render(() => (
+    <CardHeaders
+      model={createCardLayout(layout, () => 1)}
+      active={1}
+      focus={() => {}}
+      render={(c) => <span>{c().activeTabId}</span>}
+    />
+  ));
+  setLayout({
+    kind: "split",
+    id: 9,
+    dir: "row",
+    children: [card(1), card(2)],
+    ratios: [0.5, 0.5],
+  });
+  flush();
+  expect(animate).toHaveBeenCalledTimes(2);
+  expect(cancel).not.toHaveBeenCalled();
+  fireEvent.click(view.getAllByRole("button", { name: "Maximize pane" })[0]);
+  flush();
+  expect(cancel).toHaveBeenCalledTimes(2);
+  HTMLElement.prototype.animate = before;
 });
 
 it("shows every card again after a tab leaves the maximized one", () => {

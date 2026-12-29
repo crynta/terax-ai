@@ -4,8 +4,8 @@ import {
   createSignal,
   createUniqueId,
   type Element,
-  lazy,
   Loading,
+  lazy,
   onCleanup,
   Show,
 } from "solid-js";
@@ -33,7 +33,10 @@ type MenuPopupProps = {
   onClose(): void;
   onExit?: () => void;
   restoreFocus?: () => void;
-  children: (close: () => void, anchor: () => MenuAnchor) => Element;
+  children: (
+    close: (focus?: boolean) => void,
+    anchor: () => MenuAnchor,
+  ) => Element;
 };
 
 const Surface = lazy(() => import("@/ui/menu-surface"), {
@@ -180,6 +183,8 @@ export function DropdownMenu(
       id: string;
       triggerId: string;
       open: () => boolean;
+      /** For a menu that first has to know what is in it. */
+      show: (button: HTMLButtonElement, focus?: "first" | "last") => void;
       toggle: (event: TriggerEvent<MouseEvent>) => void;
       onKeyDown: (event: TriggerEvent<KeyboardEvent>) => void;
     }) => Element;
@@ -201,6 +206,7 @@ export function DropdownMenu(
         id,
         triggerId: `${id}-trigger`,
         open,
+        show: start,
         toggle: (event) => {
           if (open()) setAnchor(undefined);
           else start(event.currentTarget);

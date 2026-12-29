@@ -146,6 +146,7 @@ fn headless_commands_strip_the_terminal_override() {
 }
 
 pub(super) fn output(cmd: &mut Command) -> Result<Output> {
+    crate::modules::proc::hide_console(cmd);
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
