@@ -183,21 +183,20 @@ fn wider_path() -> Option<String> {
 #[cfg(windows)]
 fn wider_path() -> Option<String> {
     use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ,
-        RRF_RT_REG_SZ,
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
     };
     fn read(root: HKEY, key: &str) -> Option<String> {
         let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (key, name) = (wide(key), wide("Path"));
         let mut buffer = vec![0u16; 32 * 1024];
         let mut bytes = (buffer.len() * 2) as u32;
-        // Expands variables such as %USERPROFILE%.
+        // REG_SZ also accepts expanded values. Asking for REG_EXPAND_SZ requires RRF_NOEXPAND.
         let status = unsafe {
             RegGetValueW(
                 root,
                 key.as_ptr(),
                 name.as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                RRF_RT_REG_SZ,
                 std::ptr::null_mut(),
                 buffer.as_mut_ptr().cast(),
                 &mut bytes,
@@ -332,6 +331,12 @@ mod tests {
             path(&["/c", "/a", "/b"])
         );
         assert_eq!(join("", &path(&["/a"])), path(&["/a"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_windows_path_outside_the_process_environment() {
+        assert!(wider_path().is_some());
     }
 
     #[cfg(unix)]
