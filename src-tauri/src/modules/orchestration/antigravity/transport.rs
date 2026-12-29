@@ -2,7 +2,7 @@
 use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
@@ -43,9 +43,10 @@ pub(super) fn acp_command(binary: &Path, read_only: bool, cwd: Option<&str>) -> 
 pub(super) struct Process {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout: ChildStdout,
     next_id: u64,
-    line: String,
+    // Retained across cancelled select! polls so partial frames are never dropped.
+    buf: Vec<u8>,
 }
 
 impl Process {
@@ -64,9 +65,9 @@ impl Process {
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout,
             next_id: 1,
-            line: String::new(),
+            buf: Vec::new(),
         })
     }
 
@@ -99,24 +100,47 @@ impl Process {
     }
 
     pub(super) async fn read(&mut self) -> Result<Option<Value>> {
-        self.line.clear();
-        let n = self
-            .stdout
-            .read_line(&mut self.line)
-            .await
-            .map_err(|e| error(Code::ConnectorDown, format!("agy acp read failed: {e}")))?;
-        if n == 0 {
-            return Ok(None);
+        loop {
+            if let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = self.buf.drain(..=pos).collect();
+                let line = std::str::from_utf8(&raw)
+                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
+                    .trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let parsed = serde_json::from_str::<Value>(line)
+                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
+                return Ok(Some(parsed));
+            }
+            if self.buf.len() > MAX_LINE_BYTES {
+                return Err(error(
+                    Code::ConnectorDown,
+                    "agy acp frame exceeded size limit",
+                ));
+            }
+            // read_buf appends in place and is cancellation-safe under tokio::select!.
+            let n = self
+                .stdout
+                .read_buf(&mut self.buf)
+                .await
+                .map_err(|e| error(Code::ConnectorDown, format!("agy acp read failed: {e}")))?;
+            if n == 0 {
+                if self.buf.is_empty() {
+                    return Ok(None);
+                }
+                let raw = std::mem::take(&mut self.buf);
+                let line = std::str::from_utf8(&raw)
+                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
+                    .trim();
+                if line.is_empty() {
+                    return Ok(None);
+                }
+                let parsed = serde_json::from_str::<Value>(line)
+                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
+                return Ok(Some(parsed));
+            }
         }
-        if self.line.len() > MAX_LINE_BYTES {
-            return Err(error(
-                Code::ConnectorDown,
-                "agy acp frame exceeded size limit",
-            ));
-        }
-        let parsed = serde_json::from_str::<Value>(self.line.trim())
-            .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
-        Ok(Some(parsed))
     }
 
     pub(super) async fn initialize(&mut self) -> Result<String> {

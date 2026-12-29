@@ -33,7 +33,7 @@ fn tools(catalog: Option<Value>) -> Value {
         .filter(|s| !s.is_empty())
         .unwrap_or("unavailable");
     let start = format!(
-        "Delegate a task through Terax to a Claude Code (kind claude) or Codex (kind codex) worker in this project. \
+        "Delegate a task through Terax to a Claude Code (kind claude), Codex (kind codex), or Antigravity (kind antigravity) worker in this project. \
          Give a name and a complete task. The worker sees none of your conversation. \
          For parallel edits set worktree to a short new or existing task name. A new task starts at your commit without uncommitted changes. \
          Pass model and effort separately or omit them for CLI defaults. Claude accepts {} or a claude-* ID. \
@@ -43,7 +43,7 @@ fn tools(catalog: Option<Value>) -> Value {
         CLAUDE_MODELS.join(", ")
     );
     json!([
-        tool("agent_start",&start,json!({"kind":{"type":"string","enum":["claude","codex"]},"name":string,"task":string,"worktree":{"type":["string","null"]},"model":string,"effort":string,"read_only":{"type":"boolean"}}),&["kind","name","task"]),
+        tool("agent_start",&start,json!({"kind":{"type":"string","enum":["claude","codex","antigravity"]},"name":string,"task":string,"worktree":{"type":["string","null"]},"model":string,"effort":string,"read_only":{"type":"boolean"}}),&["kind","name","task"]),
         tool("agent_send","Send a follow-up to your worker or a message to your lead. Busy workers may receive it at the next turn boundary. Sending is not proof of receipt. Background Claude leads retrieve queued worker results with agent_read.",json!({"agent":agent,"text":string}),&["agent","text"]),
         tool("agent_wait","Wait only if you cannot continue without the result. Returns on a result, a prompt for the person, an ending or a failed message. At most 50 seconds. Pass the last cursor as after. Do not poll after timeout.",json!({"agent":agent,"after":{"type":"integer","minimum":0},"seconds":{"type":"integer","minimum":1,"maximum":50}}),&["agent"]),
         tool("agent_read","Read the latest result. For a queued earlier preview use the turn reported by agent_list or agent_read.",json!({"agent":agent,"turn":{"type":"integer","minimum":1,"maximum":u32::MAX}}),&["agent"]),

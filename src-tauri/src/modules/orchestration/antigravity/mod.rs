@@ -4,7 +4,7 @@ mod transport;
 
 use super::*;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -30,12 +30,90 @@ enum SessionCmd {
     Prompt {
         message: MessageId,
         text: String,
+        interrupt: bool,
     },
     Answer {
         key: PromptKey,
         answer: PromptAnswer,
     },
     Stop,
+}
+
+enum SetupReply {
+    Message(Value),
+    Stop,
+    Failed(OrchError),
+}
+
+async fn await_reply(
+    proc: &mut Process,
+    cmd_rx: &mut UnboundedReceiver<SessionCmd>,
+    expected_id: u64,
+    closed_msg: &str,
+) -> SetupReply {
+    loop {
+        tokio::select! {
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(SessionCmd::Stop) | None => return SetupReply::Stop,
+                    Some(SessionCmd::Prompt { message, .. }) => {
+                        return SetupReply::Failed(error(
+                            Code::ConnectorDown,
+                            format!("Antigravity session still starting (message {message})"),
+                        ));
+                    }
+                    Some(SessionCmd::Answer { .. }) => continue,
+                }
+            }
+            msg = proc.read() => {
+                match msg {
+                    Ok(Some(v)) if v.get("id").and_then(Value::as_u64) == Some(expected_id) => {
+                        return SetupReply::Message(v);
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) => return SetupReply::Failed(error(Code::ConnectorDown, closed_msg)),
+                    Err(err) => return SetupReply::Failed(err),
+                }
+            }
+        }
+    }
+}
+
+async fn send_prompt(
+    proc: &mut Process,
+    emit: &Emit,
+    agent_id: &AgentId,
+    session_id: &str,
+    message: MessageId,
+    text: String,
+) -> std::result::Result<u64, OrchError> {
+    let prompt_id = proc.alloc_id();
+    if let Err(err) = proc
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": prompt_id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": text }]
+            }
+        }))
+        .await
+    {
+        emit(Input::SendFailed {
+            agent: agent_id.clone(),
+            message,
+            error: err.clone(),
+        });
+        return Err(err);
+    }
+    // Acknowledge only after the complete frame has been written and flushed.
+    emit(Input::Acknowledged {
+        agent: agent_id.clone(),
+        message,
+    });
+    emit(Input::Working(agent_id.clone()));
+    Ok(prompt_id)
 }
 
 pub(super) fn failed(effect: Effect, err: OrchError) -> Input {
@@ -178,10 +256,17 @@ async fn drive(mut rx: UnboundedReceiver<Work>, emit: Emit, report: Report) {
                 agent,
                 message,
                 text,
-                ..
+                interrupt,
             }) => {
                 if let Some(tx) = sessions.get(&agent) {
-                    if tx.send(SessionCmd::Prompt { message: message.clone(), text }).is_err() {
+                    if tx
+                        .send(SessionCmd::Prompt {
+                            message: message.clone(),
+                            text,
+                            interrupt,
+                        })
+                        .is_err()
+                    {
                         sessions.remove(&agent);
                         emit(Input::SendFailed {
                             agent,
@@ -368,53 +453,170 @@ async fn run_session(
         return;
     }
 
-    let session_id = loop {
-        match proc.read().await {
-            Ok(Some(msg)) if msg.get("id").and_then(Value::as_u64) == Some(new_id) => {
-                if let Some(err) = msg.get("error") {
-                    let message = err["message"]
-                        .as_str()
-                        .unwrap_or("Failed to start Antigravity session")
-                        .to_owned();
-                    let code = if err["code"].as_i64() == Some(-32000) {
-                        Code::AgentUnavailable
-                    } else {
-                        Code::ConnectorDown
-                    };
-                    proc.kill().await;
-                    emit(Input::Ended {
-                        agent: agent.id,
-                        error: Some(error(code, message)),
-                    });
-                    return;
-                }
-                match msg["result"]["sessionId"].as_str() {
-                    Some(id) if !id.is_empty() => break id.to_owned(),
-                    _ => {
-                        proc.kill().await;
-                        emit(Input::Ended {
-                            agent: agent.id,
-                            error: Some(error(
-                                Code::ConnectorDown,
-                                "Antigravity did not return a sessionId",
-                            )),
-                        });
-                        return;
-                    }
-                }
-            }
-            Ok(Some(_)) => continue,
-            Ok(None) => {
+    let session_id = match await_reply(
+        &mut proc,
+        &mut cmd_rx,
+        new_id,
+        "Antigravity closed before creating a session",
+    )
+    .await
+    {
+        SetupReply::Message(msg) => {
+            if let Some(err) = msg.get("error") {
+                let message = err["message"]
+                    .as_str()
+                    .unwrap_or("Failed to start Antigravity session")
+                    .to_owned();
+                let code = if err["code"].as_i64() == Some(-32000) {
+                    Code::AgentUnavailable
+                } else {
+                    Code::ConnectorDown
+                };
+                proc.kill().await;
                 emit(Input::Ended {
                     agent: agent.id,
-                    error: Some(error(
-                        Code::ConnectorDown,
-                        "Antigravity closed before creating a session",
-                    )),
+                    error: Some(error(code, message)),
                 });
                 return;
             }
-            Err(err) => {
+            match msg["result"]["sessionId"].as_str() {
+                Some(id) if !id.is_empty() => id.to_owned(),
+                _ => {
+                    proc.kill().await;
+                    emit(Input::Ended {
+                        agent: agent.id,
+                        error: Some(error(
+                            Code::ConnectorDown,
+                            "Antigravity did not return a sessionId",
+                        )),
+                    });
+                    return;
+                }
+            }
+        }
+        SetupReply::Stop => {
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: None,
+            });
+            return;
+        }
+        SetupReply::Failed(err) => {
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: Some(err),
+            });
+            return;
+        }
+    };
+
+    let mode_id = acp_mode_for(agent.access);
+    let set_mode_id = proc.alloc_id();
+    if let Err(err) = proc
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": set_mode_id,
+            "method": "session/set_mode",
+            "params": { "sessionId": session_id, "modeId": mode_id }
+        }))
+        .await
+    {
+        proc.kill().await;
+        emit(Input::Ended {
+            agent: agent.id,
+            error: Some(err),
+        });
+        return;
+    }
+    match await_reply(
+        &mut proc,
+        &mut cmd_rx,
+        set_mode_id,
+        "Antigravity closed before applying mode",
+    )
+    .await
+    {
+        SetupReply::Message(msg) if msg.get("error").is_none() => {}
+        SetupReply::Message(msg) => {
+            let message = msg["error"]["message"]
+                .as_str()
+                .unwrap_or("Antigravity rejected session mode")
+                .to_owned();
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: Some(error(Code::ConnectorDown, message)),
+            });
+            return;
+        }
+        SetupReply::Stop => {
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: None,
+            });
+            return;
+        }
+        SetupReply::Failed(err) => {
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: Some(err),
+            });
+            return;
+        }
+    }
+
+    if let Some(model) = agent.model.as_deref().filter(|m| !m.is_empty()) {
+        let model_id = proc.alloc_id();
+        if let Err(err) = proc
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "id": model_id,
+                "method": "session/set_model",
+                "params": { "sessionId": session_id, "modelId": model }
+            }))
+            .await
+        {
+            proc.kill().await;
+            emit(Input::Ended {
+                agent: agent.id,
+                error: Some(err),
+            });
+            return;
+        }
+        match await_reply(
+            &mut proc,
+            &mut cmd_rx,
+            model_id,
+            "Antigravity closed before applying model",
+        )
+        .await
+        {
+            SetupReply::Message(msg) if msg.get("error").is_none() => {}
+            SetupReply::Message(msg) => {
+                let message = msg["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Antigravity rejected requested model")
+                    .to_owned();
+                proc.kill().await;
+                emit(Input::Ended {
+                    agent: agent.id,
+                    error: Some(error(Code::ConnectorDown, message)),
+                });
+                return;
+            }
+            SetupReply::Stop => {
+                proc.kill().await;
+                emit(Input::Ended {
+                    agent: agent.id,
+                    error: None,
+                });
+                return;
+            }
+            SetupReply::Failed(err) => {
                 proc.kill().await;
                 emit(Input::Ended {
                     agent: agent.id,
@@ -423,28 +625,6 @@ async fn run_session(
                 return;
             }
         }
-    };
-
-    let mode_id = acp_mode_for(agent.access);
-    let set_mode_id = proc.alloc_id();
-    let _ = proc
-        .send(&json!({
-            "jsonrpc": "2.0",
-            "id": set_mode_id,
-            "method": "session/set_mode",
-            "params": { "sessionId": session_id, "modeId": mode_id }
-        }))
-        .await;
-    if let Some(model) = agent.model.as_deref().filter(|m| !m.is_empty()) {
-        let id = proc.alloc_id();
-        let _ = proc
-            .send(&json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "session/set_model",
-                "params": { "sessionId": session_id, "modelId": model }
-            }))
-            .await;
     }
 
     let _ = reg_tx.send((session_id.clone(), agent.id.clone()));
@@ -460,14 +640,17 @@ async fn run_session(
         },
     });
 
-    let mut prompt_id = proc.alloc_id();
+    let initial_id = proc.alloc_id();
+    let mut active_prompt = Some(initial_id);
+    let mut cancelling_active = false;
+    let mut queued_prompts: VecDeque<(MessageId, String)> = VecDeque::new();
     let mut turn_counter: u64 = 1;
     let mut turn_text = String::new();
     let mut pending_permissions: BTreeMap<PromptKey, PendingPermission> = BTreeMap::new();
     if let Err(err) = proc
         .send(&json!({
             "jsonrpc": "2.0",
-            "id": prompt_id,
+            "id": initial_id,
             "method": "session/prompt",
             "params": {
                 "sessionId": session_id,
@@ -484,36 +667,51 @@ async fn run_session(
         return;
     }
 
+    let mut exit_error: Option<OrchError> = None;
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 match cmd {
-                    Some(SessionCmd::Prompt { message, text }) => {
-                        emit(Input::Acknowledged { agent: agent.id.clone(), message: message.clone() });
-                        turn_text.clear();
-                        prompt_id = proc.alloc_id();
-                        emit(Input::Working(agent.id.clone()));
-                        if let Err(err) = proc.send(&json!({
-                            "jsonrpc": "2.0",
-                            "id": prompt_id,
-                            "method": "session/prompt",
-                            "params": {
-                                "sessionId": session_id,
-                                "prompt": [{ "type": "text", "text": text }]
+                    Some(SessionCmd::Prompt { message, text, interrupt }) => {
+                        if active_prompt.is_some() {
+                            if interrupt {
+                                queued_prompts.push_front((message, text));
+                                if !cancelling_active {
+                                    cancelling_active = true;
+                                    if let Err(err) = proc.notify("session/cancel", json!({ "sessionId": session_id })).await {
+                                        exit_error = Some(err);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                queued_prompts.push_back((message, text));
                             }
-                        })).await {
-                            emit(Input::SendFailed { agent: agent.id.clone(), message, error: err });
-                            break;
+                            continue;
+                        }
+                        turn_text.clear();
+                        match send_prompt(&mut proc, &emit, &agent.id, &session_id, message, text).await {
+                            Ok(id) => {
+                                active_prompt = Some(id);
+                                cancelling_active = false;
+                            }
+                            Err(err) => {
+                                exit_error = Some(err);
+                                break;
+                            }
                         }
                     }
                     Some(SessionCmd::Answer { key, answer }) => {
                         if let Some(pending) = pending_permissions.remove(&key) {
                             let outcome = select_option(&pending.options, &answer);
-                            let _ = proc.send(&json!({
+                            if let Err(err) = proc.send(&json!({
                                 "jsonrpc": "2.0",
                                 "id": pending.rpc_id,
                                 "result": outcome,
-                            })).await;
+                            })).await {
+                                emit(Input::AnswerFailed { key, error: err.clone() });
+                                exit_error = Some(err);
+                                break;
+                            }
                             emit(Input::Resolved(key));
                         } else {
                             emit(Input::AnswerFailed {
@@ -524,9 +722,7 @@ async fn run_session(
                     }
                     Some(SessionCmd::Stop) | None => {
                         let _ = proc.notify("session/cancel", json!({ "sessionId": session_id })).await;
-                        proc.kill().await;
-                        emit(Input::Ended { agent: agent.id, error: None });
-                        return;
+                        break;
                     }
                 }
             }
@@ -556,11 +752,16 @@ async fn run_session(
                             }
                             continue;
                         }
-                        if v.get("id").and_then(Value::as_u64) == Some(prompt_id) {
+                        if active_prompt.is_some()
+                            && v.get("id").and_then(Value::as_u64) == active_prompt
+                        {
+                            active_prompt = None;
+                            cancelling_active = false;
                             let native_turn = format!("agy-turn-{turn_counter}");
                             turn_counter += 1;
                             if let Some(err) = v.get("error") {
                                 let msg = err["message"].as_str().unwrap_or("Antigravity turn failed").to_owned();
+                                turn_text.clear();
                                 emit(Input::CompletedTurn {
                                     agent: agent.id.clone(),
                                     native_turn,
@@ -581,22 +782,24 @@ async fn run_session(
                                     text: std::mem::take(&mut turn_text),
                                 });
                             }
+                            if let Some((message, text)) = queued_prompts.pop_front() {
+                                match send_prompt(&mut proc, &emit, &agent.id, &session_id, message, text).await {
+                                    Ok(id) => active_prompt = Some(id),
+                                    Err(err) => {
+                                        exit_error = Some(err);
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     Ok(None) => {
-                        emit(Input::Ended {
-                            agent: agent.id,
-                            error: Some(error(Code::ConnectorDown, "Antigravity process exited")),
-                        });
-                        return;
+                        exit_error = Some(error(Code::ConnectorDown, "Antigravity process exited"));
+                        break;
                     }
                     Err(err) => {
-                        proc.kill().await;
-                        emit(Input::Ended {
-                            agent: agent.id,
-                            error: Some(err),
-                        });
-                        return;
+                        exit_error = Some(err);
+                        break;
                     }
                 }
             }
@@ -605,6 +808,6 @@ async fn run_session(
     proc.kill().await;
     emit(Input::Ended {
         agent: agent.id,
-        error: None,
+        error: exit_error,
     });
 }

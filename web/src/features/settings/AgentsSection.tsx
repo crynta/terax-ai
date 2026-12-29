@@ -121,6 +121,9 @@ function AntigravityRow(props: {
     }
     if (props.path === null) return "Not installed";
     if (c?.reason?.message) return c.reason.message;
+    if (props.path && !c) {
+      return alerts() ? "Installed. Alerts on" : "Installed";
+    }
     return "Checking";
   };
   const tone = () => {

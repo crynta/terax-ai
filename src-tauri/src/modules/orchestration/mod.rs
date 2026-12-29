@@ -100,8 +100,9 @@ impl Connector for Host {
                     self.antigravity_agents.insert(agent.id.clone());
                     true
                 }
-                Effect::Send { agent, .. } => self.antigravity_agents.contains(agent),
-                Effect::Stop(agent) => self.antigravity_agents.remove(agent),
+                Effect::Send { agent, .. } | Effect::Stop(agent) => {
+                    self.antigravity_agents.contains(agent)
+                }
                 Effect::Answer(key, _) => key.endpoint == "agy:acp",
                 _ => false,
             };
@@ -341,6 +342,15 @@ impl Runtime {
         if let Some(b) = &mut self.engine.connector.claude {
             b.prune(state);
         }
+        #[cfg(unix)]
+        self.engine.connector.antigravity_agents.retain(|id| {
+            state.agent(id).is_ok_and(|agent| {
+                !matches!(
+                    agent.phase,
+                    AgentPhase::Stopped | AgentPhase::Failed | AgentPhase::Lost
+                )
+            })
+        });
         let agents = state
             .sidebar_agents()
             .map(|a| {
