@@ -20,6 +20,23 @@ pub(crate) trait TopicDemand {
     fn close_ai(&self, _label: &str) {}
 }
 
+pub(crate) fn allows_orchestration_topic(label: &str, topic: &str) -> bool {
+    label == "main" || (label == "settings" && topic == "orchestration:summary")
+}
+
+#[cfg(test)]
+#[test]
+fn settings_window_may_subscribe_only_to_orchestration_summary() {
+    assert!(allows_orchestration_topic("main", "orchestration:summary"));
+    assert!(allows_orchestration_topic("main", "orchestration:agents"));
+    assert!(allows_orchestration_topic("main", "orchestration:prompts"));
+    assert!(allows_orchestration_topic("settings", "orchestration:summary"));
+    assert!(!allows_orchestration_topic("settings", "orchestration:agents"));
+    assert!(!allows_orchestration_topic("settings", "orchestration:prompts"));
+    assert!(!allows_orchestration_topic("settings", "attention"));
+    assert!(!allows_orchestration_topic("other", "orchestration:summary"));
+}
+
 impl TopicDemand for tauri::AppHandle {
     fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool {
         if topic == super::attention::TOPIC {
@@ -31,7 +48,7 @@ impl TopicDemand for tauri::AppHandle {
         } else if matches!(topic, "agents:found" | "agents:checkouts" | super::turns::TOPIC) {
             label == "main"
         } else if topic.starts_with("orchestration:") {
-            (label == "main" || (label == "settings" && topic == "orchestration:summary"))
+            allows_orchestration_topic(label, topic)
                 && super::orchestration::subscribe(self, label, topic, subscribed)
         } else if topic.starts_with("explorer:") {
             explorer::set_subscribed(self, topic, label, subscribed)

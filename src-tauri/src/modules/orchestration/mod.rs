@@ -289,9 +289,7 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // The attention snapshot alone must not arm a background reconnect timer.
-            let demanded = topics
-                .iter()
-                .any(|(_, topic)| topic != super::attention::TOPIC);
+            let demanded = has_orchestration_demand(&topics);
             let _ = worker.send(codex::Work::Demand(demanded));
         }
     }
@@ -582,6 +580,41 @@ fn run<T>(app: &AppHandle, action: impl FnOnce(&mut Runtime) -> Result<T>) -> Re
     result
 }
 
+fn has_orchestration_demand(topics: &BTreeSet<(String, String)>) -> bool {
+    topics
+        .iter()
+        .any(|(_, topic)| topic != super::attention::TOPIC)
+}
+
+fn update_demand(
+    topics: &mut BTreeSet<(String, String)>,
+    label: &str,
+    topic: &str,
+    subscribed: bool,
+) -> bool {
+    let key = (label.into(), topic.into());
+    if subscribed {
+        topics.insert(key);
+    } else {
+        topics.remove(&key);
+    }
+    has_orchestration_demand(topics)
+}
+
+#[cfg(test)]
+#[test]
+fn closing_settings_keeps_main_orchestration_demand_and_attention_alone_does_not() {
+    let mut topics = BTreeSet::new();
+    assert!(update_demand(&mut topics, "main", SUMMARY, true));
+    assert!(update_demand(&mut topics, "settings", SUMMARY, true));
+    assert!(update_demand(&mut topics, "main", super::attention::TOPIC, true));
+    // Unsubscribing settings must not clear main's summary demand.
+    assert!(update_demand(&mut topics, "settings", SUMMARY, false));
+    // Removing the final non-attention subscription drops demand even if attention stays.
+    assert!(!update_demand(&mut topics, "main", SUMMARY, false));
+    assert!(topics.contains(&("main".into(), super::attention::TOPIC.into())));
+}
+
 pub(super) fn subscribe(app: &AppHandle, label: &str, topic: &str, subscribed: bool) -> bool {
     if !matches!(topic, AGENTS | PROMPTS | SUMMARY | super::attention::TOPIC) {
         return false;
@@ -592,12 +625,7 @@ pub(super) fn subscribe(app: &AppHandle, label: &str, topic: &str, subscribed: b
             .1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (label.into(), topic.into());
-        if subscribed {
-            topics.insert(key);
-        } else {
-            topics.remove(&key);
-        }
+        let _ = update_demand(&mut topics, label, topic, subscribed);
     }
     #[cfg(unix)]
     if !subscribed {
