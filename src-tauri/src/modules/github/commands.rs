@@ -70,6 +70,44 @@ pub async fn github_search(
     blocking(app, move |github, _| github.search(&repo, &words)).await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn github_checks(
+    repo: GithubRepo,
+    number: u32,
+    head: String,
+    app: AppHandle,
+) -> Result<Option<GithubChecks>> {
+    let ticket = app.state::<Github>().ask("checks");
+    blocking(app, move |github, _| {
+        github.pull_checks(&repo, number, &head, Some(&ticket))
+    })
+    .await
+}
+
+/// Only an explicit user action can open a pull request.
+#[tauri::command]
+#[specta::specta]
+pub async fn github_create(
+    folder: String,
+    workspace: Option<WorkspaceEnv>,
+    repo: GithubRepo,
+    request: GithubCreate,
+    app: AppHandle,
+) -> Result<GithubCreated> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    blocking(app, move |github, app| {
+        github.create(
+            &app.state::<WorkspaceRegistry>(),
+            &folder,
+            &workspace,
+            &repo,
+            &request,
+        )
+    })
+    .await
+}
+
 /// Only the person's click in the panel calls this. Agents have no tool for it.
 #[tauri::command]
 #[specta::specta]

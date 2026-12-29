@@ -455,20 +455,9 @@ pub(crate) fn inherited_git_env_to_strip(
 }
 
 fn build_git_command(
-    workspace: &WorkspaceEnv,
-    cwd: Option<&str>,
-    args: &[OsString],
-) -> Result<Command> {
-    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &[])?;
-    cmd.args(args);
-    Ok(cmd)
-}
-
-pub(crate) fn workspace_command(
     _workspace: &WorkspaceEnv,
     cwd: Option<&str>,
-    program: &OsStr,
-    env: &[(&str, &str)],
+    args: &[OsString],
 ) -> Result<Command> {
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
@@ -479,17 +468,13 @@ pub(crate) fn workspace_command(
         if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
             cmd.arg("--cd").arg(cwd);
         }
-        cmd.arg("--exec");
-        if !env.is_empty() {
-            cmd.arg("/usr/bin/env");
-            cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
-        }
-        cmd.arg(program);
+        cmd.arg("--exec").arg("git");
+        cmd.args(args);
         return Ok(cmd);
     }
 
-    let mut cmd = Command::new(program);
-    cmd.envs(env.iter().copied());
+    let mut cmd = Command::new("git");
+    cmd.args(args);
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }

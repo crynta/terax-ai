@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 
 use super::diff::read_diff;
-use super::repository::from_url;
+use super::repository::{from_remote, from_url};
 use super::*;
 use crate::modules::git::diff::FileStatus;
 
@@ -27,6 +27,23 @@ fn the_address_of_a_repository_names_its_host_and_owner() {
     assert_eq!(own.name, "app");
     for bad in ["https://github.com/", "https://github.com/-x/y", "nothing"] {
         assert_eq!(from_url(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn only_a_repository_address_identifies_a_published_branch() {
+    let remote = from_remote("git@github.com:team/demo.git").unwrap();
+    assert_eq!(remote, from_remote("https://github.com/team/demo").unwrap());
+    assert_eq!(
+        remote,
+        from_remote("ssh://git@ssh.github.com:443/team/demo.git").unwrap()
+    );
+    for bad in [
+        "https://github.com/team/demo/pull/1",
+        "https://github.com/team/demo?query",
+        "local",
+    ] {
+        assert!(from_remote(bad).is_none());
     }
 }
 
@@ -335,6 +352,254 @@ mod with_gh {
         let checks = item(&fake).pull.unwrap().checks.unwrap();
         assert_eq!(checks.list.len(), 2);
         assert!(!checks.cut);
+    }
+
+    #[test]
+    fn refreshing_checks_reads_only_the_requested_head_on_every_page() {
+        let response = |head: &str, next| {
+            json!({"data":{"repository":{"pullRequest":{
+                "headRefOid": head,
+                "commits": page("SUCCESS",vec![run("test","SUCCESS","1","","")],next)
+            }}}})
+        };
+        let fake = Fake::new("case \"$*\" in *after=NEXT*) cat more;; *) cat first;; esac")
+            .answer("first", &response(HEAD, Some("NEXT")))
+            .answer("more", &response(HEAD, None));
+        let refresh = |fake: &Fake, head: &str| fake.github.pull_checks(&repo(), 2, head, None);
+        assert_eq!(refresh(&fake, "bad").unwrap_err(), GithubProblem::NotFound);
+        assert!(fake.asked().is_empty());
+        let checks = refresh(&fake, HEAD).unwrap().unwrap();
+        assert_eq!(checks.list.len(), 2);
+        assert!(!checks.cut);
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2);
+        assert!(asked
+            .iter()
+            .all(|args| args.contains("headRefOid") && !args.contains("body")));
+        assert_eq!(refresh(&fake, BASE).unwrap_err(), GithubProblem::Moved);
+        let fake = fake.answer("more", &response(BASE, None));
+        assert_eq!(refresh(&fake, HEAD).unwrap_err(), GithubProblem::Moved);
+    }
+
+    fn published() -> (TestRepo, GithubCreate) {
+        let folder = TestRepo::new();
+        folder.git(&["branch", "-m", "local"]);
+        folder.git(&["remote", "add", "origin", "alias:team/demo.git"]);
+        folder.git(&["config", "url.https://github.com/.insteadOf", "alias:"]);
+        folder.git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/published/*",
+        ]);
+        folder.git(&["update-ref", "refs/remotes/published/feature/work", "HEAD"]);
+        folder.git(&["config", "branch.local.remote", "origin"]);
+        folder.git(&["config", "branch.local.merge", "refs/heads/feature/work"]);
+        let request = GithubCreate {
+            branch: "local".into(),
+            head_sha: folder.git(&["rev-parse", "HEAD"]).trim().into(),
+            base: "main".into(),
+            title: "--title is text".into(),
+            body: "@file\nSecond line".into(),
+            draft: true,
+        };
+        (folder, request)
+    }
+
+    fn preparing(request: &GithubCreate, rows: Vec<Value>) -> Value {
+        json!({"data":{
+            "repository":{"id":"BASE","nameWithOwner":format!("{}/{}",repo().owner,repo().name),
+                "pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":rows}},
+            "source":{"id":"FORK","nameWithOwner":"team/demo","ref":{"target":{"oid":request.head_sha}}}
+        }})
+    }
+
+    fn creating(request: &GithubCreate) -> Fake {
+        Fake::new(
+            "case \"$*\" in \
+            'repo view --json url') cat view;; \
+            *'--input -') cat > submitted; cat result;; \
+            *'number=7'*) cat checks;; \
+            *) cat prepare;; esac",
+        )
+        .answer(
+            "view",
+            &json!({"url":format!("https://{}",gh::full_name(&repo()))}),
+        )
+        .answer("prepare", &preparing(request, vec![]))
+    }
+
+    fn created(request: &GithubCreate) -> Value {
+        json!({"number":7,"url":format!("https://{}/pull/7",gh::full_name(&repo())),
+            "isDraft":true,"headRepository":{"id":"FORK"},"headRefOid":request.head_sha,
+            "headRefName":"feature/work","baseRefName":"main"})
+    }
+
+    fn submit(fake: &Fake, folder: &TestRepo, request: &GithubCreate) -> Result<GithubCreated> {
+        fake.github.create(
+            &folder.registry,
+            &folder.path(),
+            &folder.ws,
+            &repo(),
+            request,
+        )
+    }
+
+    #[test]
+    fn create_uses_the_published_fork_and_keeps_user_text_off_the_command_line() {
+        let (folder, request) = published();
+        let fake = creating(&request).answer(
+            "result",
+            &json!({"data":{"createPullRequest":{
+                "pullRequest":created(&request)
+            }}}),
+        );
+        let result = submit(&fake, &folder, &request).unwrap();
+        assert_eq!(result.number, 7);
+        assert!(!result.existing);
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[1].contains("ref=refs/heads/feature/work"));
+        assert_eq!(asked[2], "api graphql --hostname github.com --input -");
+        let input: Value =
+            serde_json::from_slice(&std::fs::read(fake.dir.path().join("submitted")).unwrap())
+                .unwrap();
+        assert_eq!(
+            input["variables"]["input"],
+            json!({
+                "title":request.title,"body":request.body,"draft":true,"maintainerCanModify":false,
+                "repositoryId":"BASE","headRepositoryId":"FORK",
+                "headRefName":"team:feature/work","baseRefName":"main"
+            })
+        );
+    }
+
+    #[test]
+    fn a_created_pull_can_report_a_failed_check_for_the_submitted_commit() {
+        let (folder, request) = published();
+        let mut commits = page("FAILURE", vec![run("test", "FAILURE", "1", "", "")], None);
+        commits["nodes"][0]["commit"]["oid"] = request.head_sha.clone().into();
+        let fake = creating(&request)
+            .answer(
+                "result",
+                &json!({"data":{"createPullRequest":{"pullRequest":created(&request)}}}),
+            )
+            .answer(
+                "checks",
+                &json!({"data":{"repository":{"pullRequest":{
+                    "headRefOid":request.head_sha,"commits":commits
+                }}}}),
+            );
+        let pull = submit(&fake, &folder, &request).unwrap();
+        let checks = fake
+            .github
+            .pull_checks(&repo(), pull.number, &request.head_sha, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(checks.state, GithubCheckState::Failed);
+        assert_eq!(checks.list[0].name, "test");
+        assert_eq!(checks.list[0].state, GithubCheckState::Failed);
+        assert!(!checks.cut);
+    }
+
+    #[test]
+    fn a_lost_reply_is_reconciled_without_a_second_write() {
+        let (folder, request) = published();
+        let fake = creating(&request);
+        assert!(submit(&fake, &folder, &request).is_err());
+        let fake = fake.answer("prepare", &preparing(&request, vec![created(&request)]));
+        let result = submit(&fake, &folder, &request).unwrap();
+        assert!(result.existing);
+        assert_eq!(result.number, 7);
+        assert_eq!(
+            fake.asked()
+                .iter()
+                .filter(|s| s.contains("--input"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_unknown_destination_or_a_moved_head_stops_before_creation() {
+        let (folder, request) = published();
+        let mut prepare = preparing(&request, vec![]);
+        prepare["data"]["source"]["ref"]["target"]["oid"] = BASE.into();
+        let fake = creating(&request).answer("prepare", &prepare);
+        let other = GithubRepo {
+            name: "other".into(),
+            ..repo()
+        };
+        let unknown = crate::modules::workspace::WorkspaceRegistry::default();
+        assert!(fake
+            .github
+            .create(&unknown, &folder.path(), &folder.ws, &repo(), &request)
+            .is_err());
+        assert!(fake.asked().is_empty());
+        assert!(fake
+            .github
+            .create(
+                &folder.registry,
+                &folder.path(),
+                &folder.ws,
+                &other,
+                &request
+            )
+            .is_err());
+        assert_eq!(fake.asked().len(), 1);
+        assert_eq!(
+            submit(&fake, &folder, &request).unwrap_err(),
+            GithubProblem::Moved
+        );
+        assert_eq!(fake.asked().len(), 2);
+        let mut incomplete = preparing(&request, vec![]);
+        incomplete["data"]["repository"]["pullRequests"]["pageInfo"]["hasNextPage"] = true.into();
+        let fake = fake.answer("prepare", &incomplete);
+        assert!(submit(&fake, &folder, &request).is_err());
+        assert!(!fake.dir.path().join("submitted").exists());
+    }
+
+    #[test]
+    fn a_published_branch_cannot_target_itself_in_the_same_repository() {
+        let (folder, mut request) = published();
+        let url = format!("https://{}", gh::full_name(&repo()));
+        folder.git(&["config", "remote.origin.url", &url]);
+        request.base = "feature/work".into();
+        let mut prepare = preparing(&request, vec![]);
+        prepare["data"]["source"]["id"] = "BASE".into();
+        prepare["data"]["source"]["nameWithOwner"] =
+            prepare["data"]["repository"]["nameWithOwner"].clone();
+        let fake = creating(&request).answer("prepare", &prepare);
+        assert!(submit(&fake, &folder, &request).is_err());
+        assert!(!fake.dir.path().join("submitted").exists());
+    }
+
+    #[test]
+    fn creation_rejects_ambiguous_remotes_and_unpublished_changes() {
+        let (folder, mut request) = published();
+        let fake = creating(&request);
+        folder.git(&[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "https://github.com/other/demo.git",
+        ]);
+        assert!(submit(&fake, &folder, &request).is_err());
+        folder.git(&["config", "--unset-all", "remote.origin.url"]);
+        folder.git(&[
+            "config",
+            "remote.origin.url",
+            "git@elsewhere.example:team/demo.git",
+        ]);
+        assert!(submit(&fake, &folder, &request).is_err());
+        folder.git(&[
+            "config",
+            "remote.origin.url",
+            "git@github.com:team/demo.git",
+        ]);
+        folder.write("change", "local");
+        request.head_sha = folder.commit_all("local");
+        assert!(submit(&fake, &folder, &request).is_err());
+        assert!(fake.asked().is_empty());
     }
 
     #[test]

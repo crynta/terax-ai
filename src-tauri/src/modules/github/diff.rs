@@ -18,10 +18,6 @@ const PAGES: usize = 3;
 const ALL_LINES: usize = 60_000;
 const NONE: &str = "0000000";
 
-fn is_object(id: &str) -> bool {
-    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// `diff --git a/x b/x`. Only a rename has two names here, and it also says
 /// them on lines of their own.
 fn first_line_path(header: &[u8]) -> Option<String> {
