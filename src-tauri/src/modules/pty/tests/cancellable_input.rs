@@ -1,10 +1,5 @@
 use super::*;
 
-#[cfg(any(windows, target_os = "macos"))]
-mod pane_lifetime {
-    include!("pane_lifetime.rs");
-}
-
 #[test]
 fn stop_skips_input_that_is_still_queued() {
     let (stop, cancel) = watch::channel(false);
