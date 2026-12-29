@@ -1,14 +1,28 @@
 import { cn } from "@/core/utils";
 import { Button } from "@/ui/button";
-import { Popover } from "@/ui/Popover";
 import { Icon } from "@/ui/Icon";
+import { Popover } from "@/ui/Popover";
 import {
   ArrowDown01Icon,
+  Clock01Icon,
   FavouriteIcon,
+  Key01Icon,
+  LayoutGridIcon,
   Search01Icon,
+  Settings01Icon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  type Element,
+  For,
+  flush,
+  onSettled,
+  Show,
+} from "solid-js";
 import { type ProviderId, providerNeedsKey } from "./config";
+import { ProviderIcon } from "./ProviderIcon";
 
 export interface ModelChoice {
   id: string;
@@ -20,7 +34,43 @@ export interface ModelChoice {
   keywords?: string;
 }
 
-const tabs = ["All", "Favorites", "Recent"] as const;
+const lists = [
+  { name: "All", icon: LayoutGridIcon },
+  { name: "Favorites", icon: FavouriteIcon },
+  { name: "Recent", icon: Clock01Icon },
+] as const;
+
+type Provider = { name: string; id?: ProviderId; locked: boolean };
+
+/** One place on the left: a list of its own, or the models of a provider. */
+function Place(props: {
+  name: string;
+  hint?: string;
+  active: boolean;
+  dim?: boolean;
+  choose(): void;
+  children: Element;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={props.name}
+      aria-pressed={props.active ? "true" : "false"}
+      title={props.hint ?? props.name}
+      onClick={() => props.choose()}
+      class={[
+        "flex size-8 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+        props.active
+          ? "bg-accent text-foreground"
+          : "hover:bg-accent/50 hover:text-foreground",
+        !props.active &&
+          (props.dim ? "text-muted-foreground/45" : "text-muted-foreground"),
+      ]}
+    >
+      {props.children}
+    </button>
+  );
+}
 
 export function ModelPicker(props: {
   models: ModelChoice[];
@@ -33,31 +83,40 @@ export function ModelPicker(props: {
   providerAvailable?: (provider: ProviderId) => boolean;
 }) {
   const [query, setQuery] = createSignal("");
-  const [tab, setTab] = createSignal<(typeof tabs)[number]>("All");
-  const [provider, setProvider] = createSignal("");
+  const [place, setPlace] = createSignal("All");
   const [index, setIndex] = createSignal(0);
   const catalogue = createMemo(
     () => new Map(props.models.map((model) => [model.id, model])),
   );
-  const missingKey = (model: ModelChoice | undefined) => {
-    const id = model?.providerId;
-    return (
-      id !== undefined &&
-      providerNeedsKey(id) &&
-      props.providerAvailable?.(id) === false
-    );
+  const locked = (id?: ProviderId) =>
+    id !== undefined &&
+    providerNeedsKey(id) &&
+    props.providerAvailable?.(id) === false;
+  const missingKey = (model?: ModelChoice) => locked(model?.providerId);
+  const current = () => catalogue().get(props.selected);
+  /** What is in use, then what has a key, then what runs here, then the rest. */
+  const rank = (id?: ProviderId) => {
+    if (locked(id)) return 3;
+    if (id && id === current()?.providerId) return 0;
+    return id && providerNeedsKey(id) ? 1 : 2;
   };
-  const providers = createMemo(() => [
-    ...new Set(props.models.flatMap((model) => model.provider ?? [])),
-  ]);
+  const usableFirst = <T,>(
+    items: T[],
+    id: (item: T) => ProviderId | undefined,
+  ) => [...items].sort((a, b) => rank(id(a)) - rank(id(b)));
+  const providers = createMemo(() => {
+    const all = new Map<string, Provider>();
+    for (const { provider: name, providerId: id } of props.models)
+      if (name && !all.has(name))
+        all.set(name, { name, id, locked: locked(id) });
+    return usableFirst([...all.values()], (provider) => provider.id);
+  });
+  const provider = () => providers().find(({ name }) => name === place());
   const matches = createMemo(() => {
     const source =
-      tab() === "Recent"
-        ? props.recent.flatMap((id) => {
-            const model = catalogue().get(id);
-            return model ? [model] : [];
-          })
-        : props.models;
+      place() === "Recent"
+        ? props.recent.flatMap((id) => catalogue().get(id) ?? [])
+        : usableFirst(props.models, (model) => model.providerId);
     const terms = query()
       .toLocaleLowerCase()
       .trim()
@@ -66,8 +125,8 @@ export function ModelPicker(props: {
     return source.filter(
       (model) =>
         !model.legacy &&
-        (!provider() || model.provider === provider()) &&
-        (tab() !== "Favorites" || props.favorites.includes(model.id)) &&
+        (!provider() || model.provider === place()) &&
+        (place() !== "Favorites" || props.favorites.includes(model.id)) &&
         terms.every((term) =>
           `${model.name} ${model.id} ${model.provider ?? ""} ${model.description ?? ""} ${model.keywords ?? ""}`
             .toLocaleLowerCase()
@@ -75,16 +134,28 @@ export function ModelPicker(props: {
         ),
     );
   });
+  const at = () => Math.min(index(), matches().length - 1);
+  const go = (name: string) => {
+    setPlace(name);
+    setIndex(0);
+  };
 
   return (
     <Popover
       label="Choose model"
       side="top"
       align="end"
-      class="w-[28rem] gap-0 overflow-hidden rounded-xl border border-border/70 p-0 shadow-xl"
+      class="w-[25rem] gap-0 overflow-hidden rounded-2xl p-0"
       onOpen={() => {
         setQuery("");
-        setIndex(0);
+        go("All");
+        flush();
+        setIndex(
+          Math.max(
+            0,
+            matches().findIndex(({ id }) => id === props.selected),
+          ),
+        );
       }}
       initialFocus='[aria-label="Search models"]'
       trigger={({ id, open, toggle }) => (
@@ -92,55 +163,69 @@ export function ModelPicker(props: {
           type="button"
           size="xs"
           variant="ghost"
-          class={cn(
-            "ml-auto min-w-0 max-w-36 gap-1 px-1 text-[11px]",
-            missingKey(catalogue().get(props.selected))
-              ? "text-amber-700 dark:text-amber-400"
-              : "text-muted-foreground",
-          )}
-          title={
-            missingKey(catalogue().get(props.selected))
-              ? "No API key"
-              : undefined
-          }
+          class="ml-auto min-w-0 max-w-44 gap-1.5 rounded-lg px-1.5 text-[11px] text-muted-foreground"
+          title={missingKey(current()) ? "No API key" : undefined}
           aria-label="Model"
           aria-haspopup="dialog"
           aria-controls={id}
           aria-expanded={open() ? "true" : "false"}
           onClick={toggle}
         >
-          <span class="truncate">
-            {catalogue().get(props.selected)?.name ??
-              (props.selected || "Default model")}
-          </span>
-          <Show when={missingKey(catalogue().get(props.selected))}>
-            <span class="shrink-0">No key</span>
+          <Show when={current()?.providerId}>
+            {(id) => <ProviderIcon provider={id()} size={13} />}
           </Show>
-          <Icon icon={ArrowDown01Icon} size={11} strokeWidth={2} />
+          <span class="truncate">
+            {current()?.name ?? (props.selected || "Default model")}
+          </span>
+          <Show when={missingKey(current())}>
+            <Icon
+              icon={Key01Icon}
+              size={12}
+              strokeWidth={1.75}
+              role="img"
+              aria-label="No API key"
+              class="text-amber-600 dark:text-amber-400"
+            />
+          </Show>
+          <Icon
+            icon={ArrowDown01Icon}
+            size={11}
+            strokeWidth={2}
+            class="shrink-0"
+          />
         </Button>
       )}
     >
       {(close) => {
         let list!: HTMLDivElement;
-        const choose = (id: string) => {
+        onSettled(() => {
+          list
+            .querySelector('[aria-current="true"]')
+            ?.scrollIntoView?.({ block: "nearest" });
+        });
+        const settings = () => {
           close();
-          if (missingKey(catalogue().get(id))) props.onSettings();
-          else props.onSelect(id);
+          props.onSettings();
+        };
+        const choose = (id: string) => {
+          if (missingKey(catalogue().get(id))) return settings();
+          close();
+          props.onSelect(id);
         };
         return (
           <>
-            <div class="flex items-center gap-2 border-b border-border/70 px-3 py-2.5">
+            <div class="flex items-center gap-2 border-b border-border/70 py-1.5 pr-1.5 pl-3.5">
               <Icon
                 icon={Search01Icon}
-                size={16}
+                size={14}
                 strokeWidth={1.75}
-                class="text-muted-foreground"
+                class="shrink-0 text-muted-foreground"
               />
               <input
                 type="search"
                 aria-label="Search models"
-                class="w-full bg-transparent text-xs outline-none"
-                placeholder="Search models, providers, capabilities…"
+                class="h-7 w-full min-w-0 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+                placeholder="Search models"
                 value={query()}
                 onInput={(event) => {
                   setQuery(event.currentTarget.value);
@@ -150,20 +235,16 @@ export function ModelPicker(props: {
                   if (event.isComposing || !matches().length) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
-                    const model =
-                      matches()[Math.min(index(), matches().length - 1)];
+                    const model = matches()[at()];
                     if (model) choose(model.id);
                   } else if (
                     event.key === "ArrowDown" ||
                     event.key === "ArrowUp"
                   ) {
                     event.preventDefault();
+                    const count = matches().length;
                     const offset = event.key === "ArrowDown" ? 1 : -1;
-                    const next =
-                      (Math.min(index(), matches().length - 1) +
-                        offset +
-                        matches().length) %
-                      matches().length;
+                    const next = (at() + offset + count) % count;
                     setIndex(next);
                     list
                       .querySelectorAll("[data-model-row]")
@@ -171,152 +252,163 @@ export function ModelPicker(props: {
                   }
                 }}
               />
-            </div>
-            <div class="flex items-center gap-1 border-b border-border/70 px-2 py-1.5">
-              <For each={tabs}>
-                {(item) => (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={tab() === item ? "secondary" : "ghost"}
-                    aria-pressed={tab() === item ? "true" : "false"}
-                    onClick={() => {
-                      setTab(item);
-                      setIndex(0);
-                    }}
-                  >
-                    {item}
-                  </Button>
-                )}
-              </For>
               <Button
                 type="button"
-                size="xs"
+                size="icon-xs"
                 variant="ghost"
-                class="ml-auto"
-                onClick={() => {
-                  close();
-                  props.onSettings();
-                }}
+                class="size-7 rounded-lg text-muted-foreground"
+                aria-label="Configure models"
+                title="Configure models"
+                onClick={settings}
               >
-                Configure models
+                <Icon icon={Settings01Icon} size={14} strokeWidth={1.75} />
               </Button>
             </div>
-            <div class="flex max-h-80 min-h-0">
-              <Show when={providers().length}>
-                <div class="flex w-28 shrink-0 flex-col gap-0.5 overflow-auto border-r border-border/70 bg-muted/20 p-1.5">
-                  <For each={["", ...providers()]}>
-                    {(name) => (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant={provider() === name ? "secondary" : "ghost"}
-                        class="min-w-0 justify-start rounded-md px-1.5"
-                        aria-pressed={provider() === name ? "true" : "false"}
-                        onClick={() => {
-                          setProvider(name);
-                          setIndex(0);
-                        }}
+            <div class="flex h-80 min-h-0">
+              <div class="no-scrollbar flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border/70 py-1.5">
+                <For each={lists}>
+                  {({ name, icon }) => (
+                    <Place
+                      name={name}
+                      active={place() === name}
+                      choose={() => go(name)}
+                    >
+                      <Icon icon={icon} size={16} strokeWidth={1.75} />
+                    </Place>
+                  )}
+                </For>
+                <Show when={providers().length}>
+                  <span
+                    aria-hidden="true"
+                    class="my-1 h-px w-5 shrink-0 bg-border"
+                  />
+                </Show>
+                <For each={providers()} keyed={(item) => item.name}>
+                  {(item) => (
+                    <Place
+                      name={item().name}
+                      hint={
+                        item().locked ? `${item().name}, no API key` : undefined
+                      }
+                      dim={item().locked}
+                      active={place() === item().name}
+                      choose={() => go(item().name)}
+                    >
+                      <Show
+                        when={item().id}
+                        fallback={item().name.slice(0, 1).toUpperCase()}
                       >
-                        <span class="truncate">{name || "All providers"}</span>
-                      </Button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <div ref={list} class="min-w-0 flex-1 overflow-auto py-1">
-                <Show
-                  when={matches().length}
+                        {(id) => <ProviderIcon provider={id()} size={16} />}
+                      </Show>
+                    </Place>
+                  )}
+                </For>
+              </div>
+              <div
+                ref={list}
+                class="flex min-w-0 flex-1 flex-col gap-px overflow-y-auto p-1.5"
+              >
+                <Show when={provider()?.locked}>
+                  <button
+                    type="button"
+                    class="mb-1 flex h-8 shrink-0 items-center gap-2 rounded-lg bg-muted/60 px-2 text-xs font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+                    onClick={settings}
+                  >
+                    <Icon icon={Key01Icon} size={14} strokeWidth={1.75} />
+                    Add {provider()?.name} key
+                  </button>
+                </Show>
+                <For
+                  each={matches()}
+                  keyed={(model) => model.id}
                   fallback={
-                    <p class="p-5 text-center text-xs text-muted-foreground">
-                      {tab() === "Favorites" && !props.favorites.length
-                        ? "No favorites yet."
-                        : tab() === "Recent" && !props.recent.length
-                          ? "No recently-used models."
-                          : "No models match."}
+                    <p class="m-auto text-xs text-muted-foreground">
+                      {query()
+                        ? "No model found"
+                        : place() === "Favorites"
+                          ? "No favorites yet"
+                          : "Nothing used yet"}
                     </p>
                   }
                 >
-                  <Show when={provider() && matches().every(missingKey)}>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      class="mx-1 text-amber-700 dark:text-amber-400"
-                      onClick={() => {
-                        close();
-                        props.onSettings();
-                      }}
-                    >
-                      Configure {provider()}
-                    </Button>
-                  </Show>
-                  <For each={matches()} keyed={(model) => model.id}>
-                    {(model, row) => (
+                  {(model, row) => {
+                    const favorite = () => props.favorites.includes(model().id);
+                    const chosen = () => model().id === props.selected;
+                    return (
                       <div
                         data-model-row=""
                         class={cn(
-                          "mx-1 flex items-center rounded-md",
-                          row() === Math.min(index(), matches().length - 1) &&
-                            "bg-accent/60",
+                          "group/model flex h-8 shrink-0 items-center rounded-lg pr-1",
+                          row() === at() && "bg-accent",
                         )}
-                        onPointerEnter={() => setIndex(row())}
+                        onPointerMove={() => {
+                          if (index() !== row()) setIndex(row());
+                        }}
                       >
                         <button
                           type="button"
-                          class="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left text-xs focus-visible:ring-1 focus-visible:ring-ring"
+                          class={[
+                            "flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                            missingKey(model()) && "opacity-50",
+                          ]}
+                          title={model().description}
                           aria-label={
                             missingKey(model())
                               ? `Configure ${model().provider ?? model().name} for ${model().name}`
                               : model().name
                           }
-                          aria-current={
-                            model().id === props.selected ? "true" : undefined
-                          }
+                          aria-current={chosen() ? "true" : undefined}
                           onClick={() => choose(model().id)}
                         >
-                          <span class="block truncate font-medium">
+                          <Show when={!provider() && model().providerId}>
+                            {(id) => (
+                              <ProviderIcon
+                                provider={id()}
+                                size={14}
+                                className="shrink-0 text-muted-foreground"
+                              />
+                            )}
+                          </Show>
+                          <span class="max-w-full shrink-0 truncate font-medium">
                             {model().name}
                           </span>
-                          <Show when={missingKey(model())}>
-                            <span class="block text-[10px] text-amber-700 dark:text-amber-400">
-                              No API key
-                            </span>
-                          </Show>
-                          <Show when={model().description || model().provider}>
-                            <span class="block truncate text-[10px] text-muted-foreground">
-                              {model().description || model().provider}
-                            </span>
-                          </Show>
+                          <span class="min-w-0 truncate text-[11px] text-muted-foreground">
+                            {model().description}
+                          </span>
                         </button>
+                        <Show when={chosen()}>
+                          <Icon
+                            icon={Tick02Icon}
+                            size={14}
+                            strokeWidth={2}
+                            class="mx-1 shrink-0"
+                          />
+                        </Show>
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          class="mr-1 text-muted-foreground"
+                          class={cn(
+                            "rounded-md",
+                            favorite()
+                              ? "text-foreground"
+                              : "text-muted-foreground opacity-0 group-hover/model:opacity-100 focus-visible:opacity-100",
+                          )}
                           aria-label={`Favorite ${model().name}`}
-                          aria-pressed={
-                            props.favorites.includes(model().id)
-                              ? "true"
-                              : "false"
-                          }
+                          aria-pressed={favorite() ? "true" : "false"}
                           onClick={() => props.onFavorite(model().id)}
                         >
                           <Icon
                             icon={FavouriteIcon}
                             size={13}
                             strokeWidth={1.75}
-                            class={
-                              props.favorites.includes(model().id)
-                                ? "fill-current"
-                                : undefined
-                            }
+                            class={favorite() ? "fill-current" : undefined}
                           />
                         </Button>
                       </div>
-                    )}
-                  </For>
-                </Show>
+                    );
+                  }}
+                </For>
               </div>
             </div>
           </>

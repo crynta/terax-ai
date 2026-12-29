@@ -1,6 +1,5 @@
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeElement, FakeTextArea } from "../../../ghostty/input/fakeTextArea";
 import {
   GhosttyInputController,
   type GhosttyInputControllerOptions,
@@ -20,9 +19,13 @@ type Step =
 function harness(
   over: Pick<GhosttyInputControllerOptions, "isMac" | "onPaste"> = {},
 ) {
-  const input = new FakeTextArea();
+  const pointerTarget = document.createElement("div");
+  const input = document.createElement("textarea");
+  pointerTarget.append(input);
   const sent: string[] = [];
   const cursor = { x: 4, y: 2 };
+  const cell = { width: 10, height: 20 };
+  const font = { css: "14px monospace" };
   const model = {
     cols: 80,
     rows: 24,
@@ -49,9 +52,10 @@ function harness(
   } as unknown as GhosttyTerminalModelApi;
   const controller = new GhosttyInputController({
     model,
-    input: input as unknown as HTMLTextAreaElement,
-    pointerTarget: new FakeElement() as unknown as HTMLElement,
-    cellSize: () => ({ width: 10, height: 20 }),
+    input,
+    pointerTarget,
+    imeFont: () => font.css,
+    cellSize: () => cell,
     gridShiftY: () => 0,
     isMac: over.isMac ?? false,
     onPaste: over.onPaste,
@@ -92,7 +96,7 @@ function harness(
       }
     }
   };
-  return { input, sent, cursor, controller, play, text: () => sent.join("") };
+  return { input, sent, cursor, cell, font, controller, play, text: () => sent.join("") };
 }
 
 describe("text input traces", () => {
@@ -349,6 +353,81 @@ describe("text input traces", () => {
   });
 
   describe("composition anchor", () => {
+    it("previews Zhuyin at the cursor and sends only the committed text", async () => {
+      h = harness();
+      await vi.dynamicImportSettled();
+      h.play([["compositionstart"], ["compositionupdate", "ㄋ"]]);
+      const preview = h.input.nextElementSibling as HTMLElement;
+      expect(preview?.textContent).toBe("ㄋ");
+      expect(preview.style.left).toBe("40px");
+      expect(preview.style.top).toBe("40px");
+      h.play([["compositionupdate", "ㄋㄧˇ"]]);
+      expect(preview.textContent).toBe("ㄋㄧˇ");
+      expect(h.sent).toEqual([]);
+      h.play([
+        ["compositionend", "你"],
+        ["input", "你"],
+      ]);
+      expect(h.input.nextElementSibling).toBeNull();
+      expect(h.sent).toEqual(["你"]);
+    });
+
+    it("shows what was typed before the anchor had loaded", async () => {
+      h = harness();
+      h.play([["compositionstart"], ["compositionupdate", "ㄋ"]]);
+      await vi.dynamicImportSettled();
+      expect(h.input.nextElementSibling?.textContent).toBe("ㄋ");
+      h.play([["compositionend", "你"]]);
+      expect(h.input.nextElementSibling).toBeNull();
+      expect(h.sent).toEqual(["你"]);
+    });
+
+    it("shows nothing when the composition ended before the anchor had loaded", async () => {
+      h = harness();
+      h.play([
+        ["compositionstart"],
+        ["compositionupdate", "か"],
+        ["compositionend", ""],
+      ]);
+      await vi.dynamicImportSettled();
+      expect(h.input.nextElementSibling).toBeNull();
+    });
+
+    it("follows a new size and font while composing", async () => {
+      h = harness();
+      await vi.dynamicImportSettled();
+      h.controller.layoutChanged();
+      expect(h.input.style.left).toBe("");
+      h.play([["compositionstart"], ["compositionupdate", "か"]]);
+      const preview = h.input.nextElementSibling as HTMLElement;
+      Object.assign(h.cell, { width: 12, height: 24 });
+      h.cursor.x = 3;
+      h.font.css = "17px monospace";
+      h.controller.layoutChanged();
+      for (const { style } of [h.input, preview]) {
+        expect(style.left).toBe("36px");
+        expect(style.top).toBe("48px");
+        expect(style.lineHeight).toBe("24px");
+      }
+      expect(preview.style.font).toContain("17px");
+      expect(preview.textContent).toBe("か");
+      h.play([["compositionend", ""]]);
+      expect(h.input.style.left).toBe("");
+    });
+
+    it("clears uncommitted kana on cancellation or blur", async () => {
+      h = harness();
+      await vi.dynamicImportSettled();
+      h.play([["compositionstart"], ["compositionupdate", "かな"]]);
+      expect(h.input.nextElementSibling?.textContent).toBe("かな");
+      h.play([["compositionend", ""]]);
+      expect(h.input.nextElementSibling).toBeNull();
+      h.play([["compositionstart"], ["compositionupdate", "か"]]);
+      h.input.dispatchEvent(new Event("blur"));
+      expect(h.input.nextElementSibling).toBeNull();
+      expect(h.sent).toEqual([]);
+    });
+
     it("moves the input onto the cursor cell for the composition and back", async () => {
       h = harness();
       await vi.dynamicImportSettled();

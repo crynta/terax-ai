@@ -7,7 +7,12 @@ export default function AnchoredPopover(props: {
   anchor: HTMLElement;
   label: string;
   id?: string;
-  placement?: "top-start" | "top-end" | "bottom-start" | "bottom-end";
+  placement?:
+    | "top-start"
+    | "top-end"
+    | "bottom-start"
+    | "bottom-end"
+    | "right-start";
   point?: { x: number; y: number };
   class?: string;
   offset?: number;
@@ -19,20 +24,23 @@ export default function AnchoredPopover(props: {
   const gutter = untrack(() => props.offset ?? 4);
   let panel!: HTMLDivElement;
   let outside = false;
+  const anchor = untrack(() => props.anchor);
+  // A shortcut opens it from anywhere, and closing it goes back there.
+  const from = document.activeElement;
+  const back =
+    from instanceof HTMLElement && from !== document.body ? from : anchor;
   onSettled(() => {
     const target = props.initialFocus
       ? panel.querySelector<HTMLElement>(props.initialFocus)
       : null;
     (target ?? panel).focus({ preventScroll: true });
-    const anchor = props.anchor;
     return () => {
       if (
         !outside &&
-        anchor.isConnected &&
         (panel.contains(document.activeElement) ||
           document.activeElement === document.body)
       )
-        anchor.focus({ preventScroll: true });
+        (back.isConnected ? back : anchor).focus({ preventScroll: true });
     };
   });
   return (

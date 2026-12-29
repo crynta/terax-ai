@@ -5,6 +5,107 @@
 //! on Linux (with a `/proc/*/stat` parent scan for kernels built without
 //! `CONFIG_PROC_CHILDREN`), and the existing ToolHelp snapshot on Windows.
 
+use crate::modules::workspace_state::losses::Shell;
+
+/// `front` leads the foreground group of the terminal, when that is known.
+#[cfg(not(windows))]
+pub(super) fn describe(shell: u32, front: Option<u32>) -> Shell {
+    if shell == 0 || !shell_has_children(shell) {
+        return Shell {
+            busy: false,
+            others: false,
+            program: None,
+        };
+    }
+    // A pane can run an agent without a shell. Then its children are its own.
+    let direct = front == Some(shell);
+    let children = children(shell);
+    let others = match front {
+        Some(front) if !direct => children.iter().any(|pid| group(*pid) != Some(front)),
+        Some(_) => false,
+        None => children.len() > 1,
+    };
+    let named = front.filter(|_| !direct).or(children.first().copied());
+    Shell {
+        busy: true,
+        others,
+        program: named.and_then(program),
+    }
+}
+
+#[cfg(unix)]
+fn group(pid: u32) -> Option<u32> {
+    // SAFETY: getpgid only reads kernel process metadata.
+    let group = unsafe { libc::getpgid(pid as i32) };
+    group.try_into().ok().filter(|group| *group > 0)
+}
+
+#[cfg(target_os = "macos")]
+fn children(shell: u32) -> Vec<u32> {
+    let mut pids = [0 as libc::pid_t; 64];
+    // SAFETY: the kernel writes at most the given number of bytes.
+    let count = unsafe {
+        libc::proc_listchildpids(
+            shell as libc::pid_t,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        )
+    };
+    let count = usize::try_from(count).unwrap_or(0).min(pids.len());
+    pids[..count]
+        .iter()
+        .filter_map(|pid| u32::try_from(*pid).ok().filter(|pid| *pid > 0))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn children(shell: u32) -> Vec<u32> {
+    std::fs::read_dir(format!("/proc/{shell}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn children(_: u32) -> Vec<u32> {
+    vec![]
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn program(pid: u32) -> Option<String> {
+    let mut name = [0u8; 64];
+    // SAFETY: libproc writes at most the given number of bytes.
+    let len = unsafe {
+        libc::proc_name(
+            pid as libc::c_int,
+            name.as_mut_ptr().cast(),
+            name.len() as u32,
+        )
+    };
+    let len = usize::try_from(len).ok()?.min(name.len());
+    String::from_utf8(name[..len].to_vec())
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn program(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_owned()).filter(|name| !name.is_empty())
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub(super) fn program(_: u32) -> Option<String> {
+    None
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn shell_has_children(shell_pid: u32) -> bool {
     // One slot is enough: only existence matters, and the kernel fills what
@@ -79,40 +180,103 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(windows, test))]
+struct Process {
+    pid: u32,
+    parent: u32,
+    file: String,
+}
+
+/// Windows has no foreground group, so everything the shell started counts,
+/// except the console host that Windows may put beside it.
+#[cfg(any(windows, test))]
+fn beside(all: &[Process], shell: u32) -> Shell {
+    let mut children = all.iter().filter(|p| {
+        p.parent == shell && p.pid != shell && !p.file.eq_ignore_ascii_case("conhost.exe")
+    });
+    let first = children.next();
+    Shell {
+        busy: first.is_some(),
+        others: children.next().is_some(),
+        program: first.map(|p| {
+            let end = p.file.len().saturating_sub(4);
+            match p.file.get(end..) {
+                Some(ext) if ext.eq_ignore_ascii_case(".exe") => p.file[..end].to_owned(),
+                _ => p.file.clone(),
+            }
+        }),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn describe(shell: u32, _: Option<u32>) -> Shell {
+    let all = if shell == 0 { vec![] } else { processes() };
+    beside(&all, shell)
+}
+
 #[cfg(windows)]
 pub(super) fn shell_has_children(shell_pid: u32) -> bool {
+    describe(shell_pid, None).busy
+}
+
+#[cfg(windows)]
+fn processes() -> Vec<Process> {
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32First, Process32Next, PROCESSENTRY32, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
+    let mut all = vec![];
+    // SAFETY: the entry carries its size, and the snapshot is closed once.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
-            return false;
+            return all;
         }
-        let mut entry: PROCESSENTRY32 = zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32>() as u32;
-        let mut found = false;
-        if Process32First(snapshot, &mut entry) != 0 {
-            loop {
-                if entry.th32ParentProcessID == shell_pid {
-                    found = true;
-                    break;
-                }
-                if Process32Next(snapshot, &mut entry) == 0 {
-                    break;
-                }
-            }
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            let name = &entry.szExeFile;
+            let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+            all.push(Process {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                file: String::from_utf16_lossy(&name[..end]),
+            });
+            more = Process32NextW(snapshot, &mut entry);
         }
         CloseHandle(snapshot);
-        found
     }
+    all
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_windows_a_server_beside_the_agent_is_seen_and_named() {
+        let process = |pid, parent, file: &str| Process {
+            pid,
+            parent,
+            file: file.into(),
+        };
+        let mut all = vec![
+            process(10, 1, "pwsh.exe"),
+            process(11, 10, "conhost.exe"),
+            process(20, 1, "Node.EXE"),
+        ];
+        let idle = beside(&all, 10);
+        assert!(!idle.busy && !idle.others && idle.program.is_none());
+        all.push(process(12, 10, "Claude.EXE"));
+        let agent = beside(&all, 10);
+        assert!(agent.busy && !agent.others);
+        assert_eq!(agent.program.as_deref(), Some("Claude"));
+        all.push(process(13, 10, "node.exe"));
+        assert!(beside(&all, 10).others);
+    }
 
     #[test]
     fn children_files_list_pids_or_nothing() {
@@ -150,6 +314,43 @@ mod tests {
         let mut leaf = leaf;
         let _ = leaf.kill();
         let _ = leaf.wait();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn names_the_program_in_front_and_sees_what_runs_behind_it() {
+        use std::os::unix::process::CommandExt;
+        let start = |command: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", command])
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        // Wait until both the shell and its children are there. A child is
+        // still called like the shell until it has become its own program.
+        let look = |shell: u32, front, others| {
+            for _ in 0..100 {
+                let seen = describe(shell, front);
+                if seen.busy && seen.others == others && seen.program.as_deref() == Some("sleep") {
+                    return seen;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the children never appeared")
+        };
+        let mut shell = start("sleep 30 & sleep 30; true");
+        let id = shell.id();
+        let seen = look(id, None, true);
+        assert_eq!(seen.program.as_deref(), Some("sleep"));
+        // In one group with the program in front, so nothing else is behind it.
+        assert!(!describe(id, Some(id)).others);
+        let child = children(id)[0];
+        assert!(describe(id, Some(child)).others);
+        assert!(!describe(child, None).busy);
+        // SAFETY: the group belongs to the shell this test started.
+        unsafe { libc::killpg(id as i32, libc::SIGKILL) };
+        let _ = shell.wait();
     }
 
     #[cfg(unix)]

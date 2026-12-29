@@ -37,7 +37,6 @@ const notification = {
   leafId: 2,
   id: "n1",
   at: 100,
-  read: false,
   title: "Codex needs your input",
   body: null,
 } satisfies NotificationEffect["notification"];

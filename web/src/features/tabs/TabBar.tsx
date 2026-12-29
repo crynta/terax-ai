@@ -1,4 +1,6 @@
+import { tabMark } from "@/core/attention";
 import type {
+  TabGroup_Serialize as TabGroup,
   CloseTarget,
   OpenTab_Deserialize,
   ShortcutId,
@@ -6,6 +8,8 @@ import type {
   Tab_Serialize,
 } from "@/core/commands";
 import {
+  type DropEdge,
+  dropEdge,
   finishTabPointerGesture,
   type TabPointerGesture,
   tabDragStarted,
@@ -33,14 +37,14 @@ import {
   onCleanup,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import { InlineRename } from "../../ui/InlineRename";
-import {
-  ALL_LANGUAGES,
-  EXPOSED_LANGUAGES,
-  resolveDisplayName,
-} from "./languageCatalog";
-import { type TabAgents, TabIcon, tabLabel } from "./tabPresentation";
+import { reportError } from "@/app/close";
+import { ProjectGlyph } from "@/ui/ProjectGlyph";
+import { splitIcons } from "@/features/panes/WorkspaceCards";
+import { createTabNames, workspaceRoot } from "./tabNames";
+import { type TabAgents, TabDot, TabIcon, tabAgent } from "./tabPresentation";
 import { tabWheelPixels } from "./tabWheel";
 import { workspaceAction } from "./workspaceAction";
 
@@ -51,8 +55,15 @@ type Popup = {
   actions: () => readonly MenuAction[];
 };
 
+/** As wide as the edges of `.fade-x`. */
+const FADE = 20;
+
 export function TabBar(props: {
   tabs: readonly Tab_Serialize[];
+  workspaces?: ReadonlyMap<number, TabGroup>;
+  allTabs?: readonly Tab_Serialize[];
+  cardId?: number;
+  foregroundId?: number;
   activeId: number | null;
   spaceId: string | null;
   spaces: readonly SpaceMeta_Serialize[];
@@ -64,14 +75,54 @@ export function TabBar(props: {
   onNewGitGraph?: () => void;
   onLaunchAgents?: (back: () => void, anchor: HTMLButtonElement) => void;
   onOpenNewTabMenu?: () => void;
+  canSplitOff?: (tabId: number) => boolean;
   shortcut?: (id: ShortcutId) => string;
 }) {
   const menuId = createUniqueId();
+  const names = createTabNames({
+    tabs: () => props.tabs,
+    agents: () => props.agents,
+    env: () => props.spaces.find(({ id }) => id === props.spaceId)?.env,
+    activeId: () => props.activeId,
+    local: untrack(() => !props.workspaces),
+    workspaces: () => props.workspaces,
+  });
+  const groupOf = (id: number) => props.workspaces?.get(id);
+  const addLabel = () => (props.workspaces ? "New workspace" : "New tab");
   let newTabButton!: HTMLButtonElement;
   let scroll!: HTMLDivElement;
   let list!: HTMLDivElement;
   let drag: (TabPointerGesture & { target: HTMLElement }) | null = null;
   let previousUserSelect: string | undefined;
+  let destination: HTMLElement | undefined;
+  let preview: ReturnType<typeof aim> | undefined;
+  let startY = 0;
+  function dropTarget(
+    { clientX, clientY }: PointerEvent,
+    tabId: number,
+  ): { card: HTMLElement; edge?: DropEdge } | undefined {
+    if (!props.cardId) return;
+    const hit = document.elementFromPoint?.(clientX, clientY);
+    const id = hit?.closest<HTMLElement>("[data-card]")?.dataset.card;
+    const card = hit
+      ?.closest("[data-terminal-stack]")
+      ?.querySelector<HTMLElement>(`.workspace-card[data-card="${id}"]`);
+    if (!card) return;
+    const own = Number(id) === props.cardId;
+    const edge =
+      !hit?.closest(".card-header") &&
+      (!own || props.tabs.length > 1) &&
+      props.canSplitOff?.(tabId)
+        ? dropEdge(card.getBoundingClientRect(), clientX, clientY)
+        : undefined;
+    if (edge || !own) return { card, edge };
+  }
+  function cancelDrag(event: KeyboardEvent) {
+    if (!drag || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    endDrag(drag.pointerId);
+  }
   let observed: HTMLElement | undefined;
   const [drop, setDrop] = createSignal<{ id: number; gap: number }>();
   const [allLanguages, setAllLanguages] = createSignal(false);
@@ -94,6 +145,15 @@ export function TabBar(props: {
       if (active) resize?.observe(active);
       observed = active ?? undefined;
     }
+    if (active && scroll.clientWidth > 0) {
+      // Clear of the fading edges. The ends clamp by themselves.
+      const left = active.offsetLeft - FADE;
+      const right = left + active.offsetWidth + 2 * FADE;
+      if (left < scroll.scrollLeft) scroll.scrollLeft = left;
+      else if (right > scroll.scrollLeft + scroll.clientWidth)
+        scroll.scrollLeft = Math.min(left, right - scroll.clientWidth);
+    }
+
     setPill(
       active
         ? { left: active.offsetLeft, width: active.offsetWidth }
@@ -122,6 +182,7 @@ export function TabBar(props: {
     },
   );
   onSettled(() => {
+    if (!props.workspaces && !props.tabs.length) return;
     const wheel = (event: WheelEvent) => {
       const width = scroll.clientWidth;
       const pixels = tabWheelPixels(event, width);
@@ -131,13 +192,16 @@ export function TabBar(props: {
       scroll.scrollLeft += pixels;
     };
     scroll.addEventListener("wheel", wheel, { passive: false });
+
     if (typeof ResizeObserver !== "undefined") {
       resize = new ResizeObserver(measure);
       resize.observe(list);
+      resize.observe(scroll);
       if (observed) resize.observe(observed);
     }
     return () => {
       scroll.removeEventListener("wheel", wheel);
+
       resize?.disconnect();
       cancelAnimationFrame(frame);
     };
@@ -159,15 +223,37 @@ export function TabBar(props: {
   });
 
   function activate(tabId: number) {
-    if (props.activeId !== tabId)
-      void workspaceAction({ kind: "focusTab", tabId });
+    if (
+      props.activeId !== tabId ||
+      (props.cardId !== undefined && props.foregroundId !== tabId)
+    )
+      void workspaceAction({
+        kind: "focusTab",
+        tabId: groupOf(tabId)?.activeTabId ?? tabId,
+      });
   }
   function closeTab(tabId: number) {
     props.onClose({ kind: "tab", tabId });
   }
+  // What the person sees. The move is refused when the card changed since.
+  const aim = (targetTabId: number, card: Element, edge?: DropEdge) => ({
+    targetTabId,
+    targetTabs: Array.from(
+      card.querySelectorAll<HTMLElement>("[data-tab-id]"),
+      (tab) => Number(tab.dataset.tabId),
+    ),
+    edge,
+  });
+  function moveToCard(tabId: number, target: ReturnType<typeof aim>) {
+    void workspaceAction({ kind: "moveToCard", tabId, ...target });
+  }
   function openTab(tab: OpenTab_Deserialize) {
     if (props.spaceId === null) return;
     if (tab.kind === "terminal") tab.cwd = props.terminalCwd ?? null;
+    if (props.cardId !== undefined) {
+      void workspaceAction({ kind: "openInCard", tabId: props.cardId, tab });
+      return;
+    }
     void workspaceAction({
       kind: "openTab",
       spaceId: props.spaceId,
@@ -178,6 +264,7 @@ export function TabBar(props: {
   function startDrag(event: PointerEvent, id: number) {
     if (event.button !== 0 || drag) return;
     const target = event.currentTarget as HTMLElement;
+    startY = event.clientY;
     drag = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -193,23 +280,40 @@ export function TabBar(props: {
       const rect = element.getBoundingClientRect();
       return clientX < rect.left + rect.width / 2;
     });
-    return found < 0 ? cells.length : found;
+    if (found < 0) return props.tabs.length;
+    const id = Number((cells[found] as HTMLElement).dataset.tabId);
+    return props.tabs.findIndex((tab) => tab.id === id);
   }
   function move(event: PointerEvent) {
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (!drag.active) {
-      if (!tabDragStarted(drag, event.clientX)) return;
+      if (
+        !tabDragStarted(drag, event.clientX) &&
+        (!props.cardId || Math.abs(event.clientY - startY) < 5)
+      )
+        return;
       drag.active = true;
       previousUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = "none";
+      window.addEventListener("keydown", cancelDrag, true);
     }
     event.preventDefault();
-    setDrop({ id: drag.fromId, gap: gapAtX(event.clientX) });
+    const target = dropTarget(event, drag.fromId);
+    if (destination !== target?.card)
+      destination?.removeAttribute("data-drop-card");
+    destination = target?.card;
+    destination?.setAttribute("data-drop-card", target?.edge ?? "");
+    preview =
+      target && aim(Number(target.card.dataset.card), target.card, target.edge);
+    setDrop({ id: drag.fromId, gap: destination ? -1 : gapAtX(event.clientX) });
   }
   function endDrag(pointerId: number) {
     if (!drag || drag.pointerId !== pointerId) return;
     const { target } = drag;
+    destination?.removeAttribute("data-drop-card");
+    destination = preview = undefined;
     drag = null;
+    window.removeEventListener("keydown", cancelDrag, true);
     if (target.hasPointerCapture?.(pointerId))
       target.releasePointerCapture(pointerId);
     if (previousUserSelect !== undefined) {
@@ -222,22 +326,39 @@ export function TabBar(props: {
     const commit = finishTabPointerGesture(drag, event.pointerId, event.button);
     if (!commit) return;
     const gap = commit.reorder ? gapAtX(event.clientX) : null;
+    // Only a real drag has one.
+    const target = preview;
     endDrag(event.pointerId);
+    if (target) {
+      moveToCard(commit.tabId, target);
+      return;
+    }
     if (gap === null) {
       activate(commit.tabId);
       return;
     }
+    if (
+      props.cardId &&
+      document.elementFromPoint &&
+      !list.contains(document.elementFromPoint(event.clientX, event.clientY))
+    )
+      return;
     const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
     if (index >= 0 && gap !== index && gap !== index + 1)
       void workspaceAction({
-        kind: "reorderTabByGap",
+        kind: props.workspaces ? "reorderWorkspaceByGap" : "reorderTabByGap",
         tabId: commit.tabId,
-        gap,
+        gap: props.allTabs
+          ? gap === props.tabs.length
+            ? props.allTabs.length
+            : props.allTabs.findIndex((t) => t.id === props.tabs[gap].id)
+          : gap,
       });
   }
   function focusRelative(event: KeyboardEvent, id: number) {
-    const index = props.tabs.findIndex((tab) => tab.id === id);
-    const size = props.tabs.length;
+    const tabs = props.tabs;
+    const index = tabs.findIndex((tab) => tab.id === id);
+    const size = tabs.length;
     const next =
       event.key === "Home"
         ? 0
@@ -250,7 +371,7 @@ export function TabBar(props: {
               : null;
     if (next === null) return;
     event.preventDefault();
-    const target = props.tabs[(next + size) % size];
+    const target = tabs[(next + size) % size];
     if (target) {
       activate(target.id);
       list
@@ -267,9 +388,11 @@ export function TabBar(props: {
 
   function openTabContext(
     trigger: HTMLElement,
-    actions: Popup["actions"],
+    tab: () => Tab_Serialize,
     point?: { x: number; y: number },
   ) {
+    const actions = () => tabActions(tab());
+    if (!actions().length) return;
     const bounds = trigger.getBoundingClientRect();
     openMenu({
       anchor: {
@@ -283,11 +406,19 @@ export function TabBar(props: {
     });
   }
 
-  function openEditorLanguages(
+  let catalog: typeof import("./languageCatalog");
+  async function openEditorLanguages(
     trigger: HTMLElement,
     actions: Popup["actions"],
     initialFocus?: "first" | "last",
   ) {
+    try {
+      catalog ??= await import("./languageCatalog");
+    } catch (error) {
+      reportError(error);
+      return;
+    }
+    if (!trigger.isConnected) return;
     setAllLanguages(false);
     openMenu({
       anchor: {
@@ -312,83 +443,76 @@ export function TabBar(props: {
     openMenu({
       anchor: { trigger, initialFocus, align: "start" },
       actions: newActions,
-      class: "[--menu-content-min-width:11rem]",
+      class: "[--menu-content-min-width:13.5rem]",
     });
   }
-  function actionsFor(tab: Tab_Serialize): MenuAction[] {
-    const index = props.tabs.findIndex((entry) => entry.id === tab.id);
+  function tabActions({ id, kind }: Tab_Serialize) {
+    const { tabs, cardId = 0, workspaces, onClose } = props;
+    const several = tabs.length > 1;
     const actions: MenuAction[] = [];
-    if (tab.kind === "terminal") {
-      actions.push({
-        label: "Rename",
-        icon: PencilEdit02Icon,
-        select: () => setEditing(tab.id),
-      });
-      if (props.tabs.length > 1)
-        actions.push(
-          { label: "Close actions", kind: "separator" },
-          {
-            label: "Close",
-            icon: Cancel01Icon,
-            select: () => closeTab(tab.id),
-          },
-        );
-    }
-    actions.push(
+    const add = (when: unknown, ...items: MenuAction[]) => {
+      if (when) actions.push(...items);
+    };
+    const rule = (label: string, when: unknown) =>
+      add(when && actions.length, { label, kind: "separator" });
+    const terminal = kind === "terminal";
+    const split = cardId && several && props.canSplitOff?.(id);
+    const closable = several && !groupOf(id);
+
+    add(terminal, {
+      label: "Rename",
+      icon: PencilEdit02Icon,
+      select: () => setEditing(id),
+    });
+    rule("Split actions", split);
+    add(
+      split,
+      {
+        label: "Move to right split",
+        icon: splitIcons.row,
+        select: () => moveToCard(id, aim(cardId, list, "right")),
+      },
+      {
+        label: "Move to lower split",
+        icon: splitIcons.col,
+        select: () => moveToCard(id, aim(cardId, list, "down")),
+      },
+    );
+    rule("Close actions", closable || !workspaces);
+    add(closable, {
+      label: "Close",
+      icon: Cancel01Icon,
+      select: () => closeTab(id),
+    });
+    add(
+      !workspaces,
       {
         label: "Close tabs to the right",
         icon: ArrowRight01Icon,
-        disabled: index >= props.tabs.length - 1,
-        select: () => props.onClose({ kind: "tabsToRight", anchorId: tab.id }),
+        disabled: tabs.at(-1)?.id === id,
+        select: () => onClose({ kind: "tabsToRight", anchorId: id }),
       },
       {
         label: "Close other tabs",
         icon: CancelCircleIcon,
-        disabled: props.tabs.length <= 1,
-        select: () => props.onClose({ kind: "otherTabs", anchorId: tab.id }),
+        disabled: !several,
+        select: () => onClose({ kind: "otherTabs", anchorId: id }),
       },
     );
     return actions;
   }
-  function editorLanguages(tab: Tab_Serialize): MenuAction[] {
-    if (tab.kind !== "editor") return [];
-    const choose = (language: string | null) => {
-      void workspaceAction({
-        kind: "setOverrideLanguage",
-        tabId: tab.id,
-        language,
-      });
-    };
-    return [
-      {
-        id: "auto",
-        label: "Auto Detect",
-        file: tab.title,
-        detail: `Mode: ${resolveDisplayName(tab.title)}`,
-        checked: !tab.overrideLanguage,
-        kind: "radio",
-        select: () => choose(null),
-      },
-      {
-        id: "language-toggle",
-        label: allLanguages() ? "↑ Fewer languages" : "↓ All languages",
-        keepOpen: true,
-        class: "text-primary/60 hover:text-primary",
-        select: () => setAllLanguages((previous) => !previous),
-      },
-      { label: "Available languages", kind: "separator" },
-      ...(allLanguages() ? ALL_LANGUAGES : EXPOSED_LANGUAGES).map(
-        ({ ext, name }) => ({
-          id: ext,
-          label: name,
-          file: `dummy.${ext}`,
-          checked: tab.overrideLanguage === ext,
-          kind: "radio" as const,
-          select: () => choose(ext),
+  const editorLanguages = (tab: Tab_Serialize) =>
+    catalog.languageActions(
+      tab,
+      allLanguages(),
+      () => setAllLanguages((previous) => !previous),
+      (language) =>
+        void workspaceAction({
+          kind: "setOverrideLanguage",
+          tabId: tab.id,
+          language,
         }),
-      ),
-    ];
-  }
+    );
   const newActions = (): MenuAction[] => [
     {
       label: "Terminal",
@@ -398,7 +522,7 @@ export function TabBar(props: {
         openTab({ kind: "terminal", blocks: false, private: false }),
     },
     {
-      label: "Blocks",
+      label: "Block terminal",
       shortcut: props.shortcut?.("tab.newBlock"),
       icon: ComputerTerminal02Icon,
       select: () => openTab({ kind: "terminal", blocks: true, private: false }),
@@ -414,26 +538,26 @@ export function TabBar(props: {
         }, newTabButton),
     },
     {
-      label: "Privacy",
+      label: "Private terminal",
       shortcut: props.shortcut?.("tab.newPrivate"),
       icon: IncognitoIcon,
       select: () => openTab({ kind: "terminal", blocks: false, private: true }),
     },
     {
-      label: "Editor",
+      label: "New file",
       shortcut: props.shortcut?.("tab.newEditor"),
       icon: PencilEdit02Icon,
       disabled: !props.onNewEditor,
       select: () => props.onNewEditor?.(),
     },
     {
-      label: "Preview",
+      label: "Web preview",
       shortcut: props.shortcut?.("tab.newPreview"),
       icon: Globe02Icon,
       select: () => openTab({ kind: "preview", url: "" }),
     },
     {
-      label: "Git Graph",
+      label: "Git history",
       icon: GitBranchIcon,
       disabled: !props.onNewGitGraph,
       select: () => props.onNewGitGraph?.(),
@@ -448,25 +572,31 @@ export function TabBar(props: {
 
   return (
     <div
-      ref={scroll}
-      data-tauri-drag-region
-      class="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      data-tauri-drag-region={props.workspaces ? "" : undefined}
+      class="flex min-w-0 shrink items-center gap-0.5"
     >
-      <div class="flex w-max items-center gap-0.5">
+      <div
+        ref={scroll}
+        class="fade-x min-w-0 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         <div
           ref={list}
           role="tablist"
-          aria-label="Workspace tabs"
+          aria-label={props.workspaces ? "Workspaces" : "Workspace tabs"}
           class="relative inline-flex h-7 w-max items-center gap-0.5 p-0"
         >
           <span
             aria-hidden="true"
-            class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-md bg-foreground/[0.07] shadow-sm ring-1 ring-inset ring-foreground/[0.05]"
+            class={
+              props.workspaces || !props.cardId
+                ? "pointer-events-none absolute left-0 top-0 h-7 rounded-md bg-foreground/[0.07] shadow-sm ring-1 ring-inset ring-foreground/[0.05]"
+                : "tab-line"
+            }
             style={
               pill()
                 ? {
                     width: `${pill()?.width}px`,
-                    transform: `translate(${pill()?.left}px, -50%)`,
+                    transform: `translateX(${pill()?.left}px)`,
                     "transition-property": pillReady()
                       ? "transform, width"
                       : "none",
@@ -479,11 +609,38 @@ export function TabBar(props: {
           <For each={props.tabs} keyed={(tab) => tab.id}>
             {(tab, index) => {
               const active = () => tab().id === props.activeId;
+              const group = () => groupOf(tab().id);
+              const folder = () => {
+                const t = tab();
+                return (
+                  props.workspaces && (t.kind !== "terminal" || !t.private)
+                );
+              };
+              const iconRoot = () =>
+                props.spaces.find((s) => s.id === props.spaceId)?.env.kind ===
+                "local"
+                  ? workspaceRoot(tab())
+                  : undefined;
+              const name = () => names().get(tab().id);
               const canClose = () =>
-                props.tabs.length > 1 || tab().kind === "git-history";
+                !group() &&
+                (props.tabs.length > 1 ||
+                  tab().kind === "git-history" ||
+                  (!!props.cardId &&
+                    !!props.allTabs &&
+                    props.allTabs.length > 1));
+              const mark = (): ReturnType<typeof tabMark> => {
+                const marks = (group()?.tabs ?? [tab().id]).map(tabMark);
+                return marks?.includes("needs")
+                  ? "needs"
+                  : marks?.includes("new")
+                    ? "new"
+                    : undefined;
+              };
               const preview = () => {
                 const item = tab();
                 return (
+                  !group() &&
                   (item.kind === "editor" || item.kind === "git-diff") &&
                   item.preview
                 );
@@ -497,6 +654,7 @@ export function TabBar(props: {
                   <Show when={showGap(index())}>
                     <DropIndicator />
                   </Show>
+
                   <div
                     role="presentation"
                     data-tab-id={tab().id}
@@ -514,7 +672,9 @@ export function TabBar(props: {
                       when={editing() === tab().id}
                       fallback={
                         <>
-                          <Show when={tab().kind === "editor"}>
+                          <Show
+                            when={!props.workspaces && tab().kind === "editor"}
+                          >
                             <button
                               type="button"
                               aria-label="Editor language"
@@ -558,6 +718,7 @@ export function TabBar(props: {
                           <button
                             type="button"
                             role="tab"
+                            title={name()?.name}
                             aria-selected={active() ? "true" : "false"}
                             tabindex={
                               active() ||
@@ -598,7 +759,7 @@ export function TabBar(props: {
                                 event.clientX !== 0 || event.clientY !== 0;
                               openTabContext(
                                 event.currentTarget,
-                                () => actionsFor(tab()),
+                                tab,
                                 usePointer
                                   ? { x: event.clientX, y: event.clientY }
                                   : undefined,
@@ -610,9 +771,7 @@ export function TabBar(props: {
                                 (event.key === "F10" && event.shiftKey)
                               ) {
                                 event.preventDefault();
-                                openTabContext(event.currentTarget, () =>
-                                  actionsFor(tab()),
-                                );
+                                openTabContext(event.currentTarget, tab);
                               } else focusRelative(event, tab().id);
                             }}
                             class={[
@@ -623,14 +782,46 @@ export function TabBar(props: {
                                   ? "max-w-80 ps-2 pe-1"
                                   : "max-w-80 px-2",
                               tab().kind === "editor" && "ps-1.5",
+                              // A session title can be a whole sentence.
+                              !props.cardId &&
+                                !!tabAgent(props.agents, tab()) &&
+                                "!max-w-52",
                             ]}
                           >
-                            <Show when={tab().kind !== "editor"}>
-                              <TabIcon tab={tab()} agents={props.agents} />
+                            <Show
+                              when={folder()}
+                              fallback={
+                                <Show when={tab().kind !== "editor"}>
+                                  <TabIcon tab={tab()} agents={props.agents} />
+                                </Show>
+                              }
+                            >
+                              <span class="relative">
+                                <ProjectGlyph
+                                  name={name()?.name ?? ""}
+                                  root={iconRoot()}
+                                />
+                                <Show when={mark()}>
+                                  {(m) => (
+                                    <TabDot
+                                      mark={m()}
+                                      class="absolute -top-0.5 -right-1"
+                                    />
+                                  )}
+                                </Show>
+                              </span>
                             </Show>
                             <span class={["truncate", preview() && "italic"]}>
-                              {tabLabel(tab())}
+                              {name()?.name}
                             </span>
+                            <Show when={name()?.program}>
+                              {(program) => (
+                                <span class="-ms-0.5 shrink-0 opacity-55">
+                                  <span class="sr-only">, running </span>
+                                  {program()}
+                                </span>
+                              )}
+                            </Show>
                             <Show when={dirty()}>
                               <span
                                 role="img"
@@ -644,7 +835,7 @@ export function TabBar(props: {
                               type="button"
                               tabindex={-1}
                               aria-label="Close tab"
-                              class="mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
+                              class="tab-close mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-accent hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
                               onClick={() => closeTab(tab().id)}
                             >
                               <Icon
@@ -660,7 +851,7 @@ export function TabBar(props: {
                       <div class="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2 text-foreground">
                         <TabIcon tab={tab()} agents={props.agents} />
                         <InlineRename
-                          initial={tabLabel(tab())}
+                          initial={name()?.name ?? ""}
                           label="Rename tab"
                           class="w-28"
                           onCommit={(title) => {
@@ -684,29 +875,47 @@ export function TabBar(props: {
             <DropIndicator />
           </Show>
         </div>
-        <button
-          type="button"
-          ref={newTabButton}
-          title="New tab"
-          aria-label="New tab"
-          aria-haspopup="menu"
-          disabled={props.spaceId === null}
-          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
-          aria-expanded={newTabMenuOpen() ? "true" : "false"}
-          aria-controls={newTabMenuOpen() ? menuId : undefined}
-          onClick={(event) => openNewTabMenu(event.currentTarget)}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            openNewTabMenu(
-              event.currentTarget,
-              event.key === "ArrowUp" ? "last" : "first",
-            );
-          }}
-        >
-          <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
-        </button>
       </div>
+      <button
+        type="button"
+        ref={newTabButton}
+        title={addLabel()}
+        aria-label={addLabel()}
+        aria-haspopup={props.workspaces ? undefined : "menu"}
+        disabled={props.spaceId === null}
+        class={
+          props.workspaces
+            ? "ml-1 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.06] text-muted-foreground ring-1 ring-inset ring-foreground/[0.04] hover:bg-foreground/[0.12] hover:text-foreground"
+            : "card-action"
+        }
+        aria-expanded={
+          props.workspaces ? undefined : newTabMenuOpen() ? "true" : "false"
+        }
+        aria-controls={newTabMenuOpen() ? menuId : undefined}
+        onClick={(event) => {
+          if (props.workspaces && props.spaceId)
+            void workspaceAction({
+              kind: "openWorkspace",
+              spaceId: props.spaceId,
+              cwd: props.terminalCwd,
+            });
+          else openNewTabMenu(event.currentTarget);
+        }}
+        onKeyDown={(event) => {
+          if (
+            props.workspaces ||
+            (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+          )
+            return;
+          event.preventDefault();
+          openNewTabMenu(
+            event.currentTarget,
+            event.key === "ArrowUp" ? "last" : "first",
+          );
+        }}
+      >
+        <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
+      </button>
       <MenuPopup
         id={menuId}
         anchor={menuOpen() ? popup()?.anchor : undefined}

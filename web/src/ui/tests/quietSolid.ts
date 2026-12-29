@@ -15,7 +15,7 @@ export async function quietSolid(run: () => void | Promise<void>) {
   try {
     await run();
     flush();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
     window.removeEventListener("error", onError);
     window.removeEventListener("unhandledrejection", onRejection);

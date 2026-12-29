@@ -20,7 +20,7 @@ use crate::modules::git::plumbing::{
 };
 use crate::modules::git::process::{ensure_success, run_git_with, RunOptions};
 use crate::modules::git::refs;
-use crate::modules::git::types::{GitOutput, NETWORK_TIMEOUT_SECS};
+use crate::modules::git::types::{GitOutput, MAX_OUTPUT_BYTES, NETWORK_TIMEOUT_SECS};
 use crate::modules::git::utils::ResolvedGitDirectory;
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -29,14 +29,15 @@ use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 const MAX_PASSES: u32 = 3;
 /// Extra attempts per pass on top of one per excluded file.
 const ADD_ATTEMPTS: u32 = 3;
-const MAX_UNSTABLE_FILES: usize = 50;
+const MAX_VANISHED_FILES: usize = 50;
+const MAX_UNSTABLE_REPORTED: usize = 50;
 const INDEX_SYNC_CHUNK: usize = 100;
 const MAX_DIRTY_REPORTED: usize = 200;
 const SNAPSHOT_TIMEOUT_SECS: u64 = NETWORK_TIMEOUT_SECS;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-const WORKTREE_ID_FILE: &str = "terax-worktree-id";
+pub(super) const WORKTREE_ID_FILE: &str = "terax-worktree-id";
 const LAST_RESTORE_FILE: &str = "terax-last-restore";
 const NO_HOOKS_DIR: &str = "terax-no-hooks";
 
@@ -46,17 +47,17 @@ static ID_LOCK: Mutex<()> = Mutex::new(());
 /// what checkpoints keep in it: an empty hooks directory, the worktree's random
 /// id and the marker of the last restore. It moves with the worktree, so
 /// renaming or moving the directory does not orphan anything.
-struct Admin {
-    dir: PathBuf,
+pub(super) struct Admin {
+    pub(super) dir: PathBuf,
     hooks: PathBuf,
 }
 
-fn is_valid_worktree_id(text: &str) -> bool {
+pub(super) fn is_valid_worktree_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Admin {
-    fn new(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn new(repo: &ResolvedGitDirectory) -> Result<Self> {
         let dir = git_dir(repo)?;
         let hooks = dir.join(NO_HOOKS_DIR);
         Ok(Self { dir, hooks })
@@ -64,13 +65,13 @@ impl Admin {
 
     /// `args` behind the plumbing config (see `plumbing_config`); makes sure the
     /// empty hooks directory exists.
-    fn plumb(&self, args: Vec<OsString>) -> Result<Vec<OsString>> {
+    pub(super) fn plumb(&self, args: Vec<OsString>) -> Result<Vec<OsString>> {
         std::fs::create_dir_all(&self.hooks)?;
         Ok(with_plumbing_config(&self.hooks, args))
     }
 
     /// The id, if this worktree ever made a checkpoint. Reading never writes.
-    fn existing_worktree_id(&self) -> Option<String> {
+    pub(super) fn existing_worktree_id(&self) -> Option<String> {
         std::fs::read_to_string(self.dir.join(WORKTREE_ID_FILE))
             .ok()
             .map(|t| t.trim().to_string())
@@ -79,7 +80,7 @@ impl Admin {
 
     /// The id every checkpoint of this worktree is stamped with, created once
     /// from the system's random source and kept in the git directory.
-    fn worktree_id(&self) -> Result<String> {
+    pub(super) fn worktree_id(&self) -> Result<String> {
         let read = || self.existing_worktree_id();
         if let Some(id) = read() {
             return Ok(id);
@@ -173,15 +174,16 @@ fn make_owner_writable(_path: &Path) -> std::io::Result<()> {
 }
 
 /// A throwaway index file inside the git directory, removed on drop.
-struct TempIndex {
+pub(super) struct TempIndex {
     path: PathBuf,
     hooks: PathBuf,
+    pub(super) timeout_secs: u64,
 }
 
 impl TempIndex {
     /// Seeds the copy from the real index when there is one, so unchanged files
     /// are recognized by their cached stat data and never rehashed.
-    fn seeded(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn seeded(repo: &ResolvedGitDirectory) -> Result<Self> {
         let admin = Admin::new(repo)?;
         std::fs::create_dir_all(&admin.hooks)?;
         let dir = admin.dir;
@@ -198,6 +200,7 @@ impl TempIndex {
         let temp = Self {
             path: dir.join(unique),
             hooks: admin.hooks,
+            timeout_secs: SNAPSHOT_TIMEOUT_SECS,
         };
         let real = dir.join("index");
         if real.is_file() {
@@ -212,7 +215,7 @@ impl TempIndex {
         Ok(temp)
     }
 
-    fn empty(repo: &ResolvedGitDirectory) -> Result<Self> {
+    pub(super) fn empty(repo: &ResolvedGitDirectory) -> Result<Self> {
         let temp = Self::seeded(repo)?;
         let _ = std::fs::remove_file(&temp.path);
         Ok(temp)
@@ -268,7 +271,7 @@ pub(crate) fn seeded_index_mtime_for_tests(
     Ok(std::fs::metadata(&temp.path)?.modified()?)
 }
 
-fn run_indexed(
+pub(super) fn run_indexed(
     repo: &ResolvedGitDirectory,
     temp: &TempIndex,
     args: Vec<OsString>,
@@ -278,7 +281,7 @@ fn run_indexed(
         &repo.workspace,
         Some(&repo.git_path),
         with_plumbing_config(&temp.hooks, args),
-        SNAPSHOT_TIMEOUT_SECS,
+        temp.timeout_secs,
         temp.options(stdin),
     )
 }
@@ -289,12 +292,26 @@ pub struct Snapshot {
     pub consistent: bool,
     pub passes: u32,
     pub warnings: Vec<String>,
-    /// Files that kept disappearing under the snapshot and were left out; for a
-    /// tracked file the index's version is recorded instead.
+    /// Everything the tree does not hold: files that kept disappearing or could
+    /// not be read (for a tracked file the index's version is recorded instead)
+    /// and nested repositories without a commit. Never shortened, because a
+    /// restore relies on it; `reported` shortens it for people.
     pub unstable_paths: Vec<String>,
 }
 
-fn ensure_supported(repo: &ResolvedGitDirectory) -> Result<()> {
+/// Whether `path` is one of `roots` or lies inside one.
+pub(super) fn is_under(roots: &[String], path: &str) -> bool {
+    roots.iter().any(|root| {
+        path.strip_prefix(root.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+fn reported(paths: &[String]) -> Vec<String> {
+    paths.iter().take(MAX_UNSTABLE_REPORTED).cloned().collect()
+}
+
+pub(super) fn ensure_supported(repo: &ResolvedGitDirectory) -> Result<()> {
     if repo.workspace.is_wsl() {
         return Err(GitError::Unsupported(
             "checkpoints are not supported in WSL workspaces yet",
@@ -319,13 +336,44 @@ pub fn vanished_path(stderr: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// Every `error:` of git, without that word. A name may contain a line break,
+/// so an error goes on until the next one.
+fn errors(stderr: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(stderr);
+    std::iter::from_fn(move || {
+        let (error, next) = match rest?.split_once("\nerror: ") {
+            Some((error, next)) => (error, Some(next)),
+            None => (rest?, None),
+        };
+        rest = next;
+        Some(error)
+    })
+    .map(|error| error.strip_prefix("error: ").unwrap_or(error))
+}
+
 /// Files `git add --ignore-errors` reported as unreadable or changing mid-read.
 pub fn unindexed_paths(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter_map(|line| {
-            let rest = line.strip_prefix("error: unable to index file '")?;
-            Some(rest.strip_suffix('\'')?.to_string())
+    errors(stderr)
+        .filter_map(|error| {
+            let rest = error.strip_prefix("unable to index file '")?;
+            let path = match rest.split_once("'\n") {
+                Some((path, _)) => path,
+                None => rest.strip_suffix('\'')?,
+            };
+            // Newer Git names a nested repository here too, with a slash.
+            Some(path.trim_end_matches('/').to_string())
+        })
+        .collect()
+}
+
+/// Repositories nested in the worktree that have no commit yet. Git cannot
+/// record them, but it adds everything else.
+pub fn empty_repositories(stderr: &str) -> Vec<String> {
+    errors(stderr)
+        .filter_map(|error| {
+            let rest = error.strip_prefix('\'')?;
+            let (path, _) = rest.split_once("' does not have a commit checked out")?;
+            Some(path.trim_end_matches('/').to_string())
         })
         .collect()
 }
@@ -341,10 +389,11 @@ fn add_everything(
     unstable: &mut Vec<String>,
     excluded: &[String],
 ) -> Result<()> {
-    for attempt in 1..=(ADD_ATTEMPTS + MAX_UNSTABLE_FILES as u32) {
+    let mut vanished: Vec<String> = Vec::new();
+    for attempt in 1..=(ADD_ATTEMPTS + MAX_VANISHED_FILES as u32) {
         let mut args = os_args(["add", "-A", "--ignore-errors", "--", "."]);
         args.extend(
-            unstable
+            vanished
                 .iter()
                 .chain(excluded)
                 .map(|path| OsString::from(format!(":(exclude,literal){path}"))),
@@ -357,21 +406,33 @@ fn add_everything(
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        if !stderr.contains("fatal:") && stderr.contains("unable to index file") {
+        let repositories = empty_repositories(&stderr);
+        if !stderr.contains("fatal:")
+            && (stderr.contains("unable to index file") || !repositories.is_empty())
+        {
             // `--ignore-errors`: files that could not be read are skipped, the
             // rest was added and the index written; git only exits non-zero.
+            if output.stderr.len() >= MAX_OUTPUT_BYTES {
+                return Err(GitError::command(
+                    "git add failed",
+                    "too many files could not be read",
+                ));
+            }
             warn(warnings, "unreadable-files");
-            for path in unindexed_paths(&stderr) {
-                if unstable.len() < MAX_UNSTABLE_FILES && !unstable.contains(&path) {
+            for path in unindexed_paths(&stderr).into_iter().chain(repositories) {
+                if !unstable.contains(&path) {
                     unstable.push(path);
                 }
             }
             return Ok(());
         }
         if let Some(path) = vanished_path(&stderr) {
-            if unstable.len() < MAX_UNSTABLE_FILES && !unstable.contains(&path) {
+            if vanished.len() < MAX_VANISHED_FILES && !vanished.contains(&path) {
                 warn(warnings, "unstable-files-skipped");
-                unstable.push(path);
+                if !unstable.contains(&path) {
+                    unstable.push(path.clone());
+                }
+                vanished.push(path);
                 std::thread::sleep(std::time::Duration::from_millis(
                     u64::from(attempt.min(5)) * 5,
                 ));
@@ -402,7 +463,26 @@ pub fn snapshot_tree(repo: &ResolvedGitDirectory, verify: bool) -> Result<Snapsh
     snapshot_index(repo, verify, &temp, &[])
 }
 
-fn snapshot_index(
+pub(super) fn review_snapshot(repo: &ResolvedGitDirectory) -> Result<Snapshot> {
+    ensure_supported(repo)?;
+    let temp = TempIndex::seeded(repo)?;
+    if !temp.path.try_exists()? && temp.path.with_file_name("index").try_exists()? {
+        return Err(GitError::Unsupported(
+            "Could not copy the index for review.",
+        ));
+    }
+    // Check the same private index that add -A would otherwise flatten.
+    let unmerged = run_indexed(repo, &temp, os_args(["ls-files", "--unmerged", "-z"]), None)?;
+    ensure_success(&unmerged, "git ls-files failed")?;
+    if unmerged.truncated || !unmerged.stdout.is_empty() {
+        return Err(GitError::Unsupported(
+            "The index has unresolved conflicts. Review them before taking a snapshot.",
+        ));
+    }
+    snapshot_index(repo, false, &temp, &[])
+}
+
+pub(super) fn snapshot_index(
     repo: &ResolvedGitDirectory,
     verify: bool,
     temp: &TempIndex,
@@ -508,7 +588,7 @@ fn write_commit(
     if let Some(parent) = parent {
         args.extend(os_args(["-p", parent]));
     }
-    args.extend(os_args(["-m", message]));
+    args.extend(os_args(["-F", "-"]));
     let output = run_git_with(
         &repo.workspace,
         Some(&repo.git_path),
@@ -530,6 +610,7 @@ fn write_commit(
                     ]
                 })
                 .collect(),
+            stdin: Some(format!("{message}\n").into_bytes()),
             ..Default::default()
         },
     )?;
@@ -681,9 +762,12 @@ pub fn create(
         ));
     }
 
-    let mut snapshot = snapshot_tree(&repo, true)?;
+    let snapshot = snapshot_tree(&repo, true)?;
     let parent = head_commit_opt(&repo)?;
-    let message = format!("terax checkpoint {task_id}/{turn}{WORKTREE_MARK}{mine}");
+    let message = format!(
+        "terax checkpoint {task_id}/{turn}{WORKTREE_MARK}{mine}{}",
+        left_out_lines(&snapshot.unstable_paths)
+    );
     let commit = write_commit(&repo, &admin, &snapshot.tree, parent.as_deref(), &message)?;
     run_ok(
         &repo,
@@ -706,8 +790,8 @@ pub fn create(
         },
         consistent: snapshot.consistent,
         passes: snapshot.passes,
-        warnings: std::mem::take(&mut snapshot.warnings),
-        unstable_paths: std::mem::take(&mut snapshot.unstable_paths),
+        warnings: snapshot.warnings,
+        unstable_paths: reported(&snapshot.unstable_paths),
         limits: LIMITS,
         duration_ms: started.elapsed().as_millis() as u64,
     })
@@ -719,6 +803,50 @@ const LIST_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(tree)%00%(par
 /// made it, because refs live in the repository shared by all its worktrees:
 /// only the owner may list, restore or prune them.
 const WORKTREE_MARK: &str = " wt:";
+
+/// One line in the body of a checkpoint's message for every path its tree does
+/// not hold. Lists read the subject only, so older versions skip these.
+const LEFT_OUT_MARK: &str = "left-out: ";
+
+fn left_out_lines(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let mut lines = String::from("\n");
+    for path in paths {
+        lines.push('\n');
+        lines.push_str(LEFT_OUT_MARK);
+        // As JSON, because a name may contain a line break.
+        lines.push_str(&serde_json::Value::from(path.as_str()).to_string());
+    }
+    lines
+}
+
+/// What the tree of a checkpoint or safety snapshot does not hold. Empty for
+/// any other commit and for checkpoints made before this was recorded.
+pub(super) fn left_out_of(repo: &ResolvedGitDirectory, commit: &str) -> Result<Vec<String>> {
+    let output = run_ok(
+        repo,
+        os_args(["cat-file", "commit", commit]),
+        "git cat-file failed",
+    )?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Some((_, message)) = text.split_once("\n\n") else {
+        return Ok(Vec::new());
+    };
+    let subject = message.split('\n').next().unwrap_or_default();
+    if !subject.starts_with("terax ") || subject_worktree_id(subject).is_none() {
+        return Ok(Vec::new());
+    }
+    if output.truncated {
+        return Err(GitError::command("git cat-file", "the message is too long"));
+    }
+    Ok(message
+        .split('\n')
+        .filter_map(|line| line.strip_prefix(LEFT_OUT_MARK))
+        .map(|path| serde_json::from_str(path).unwrap_or_else(|_| path.to_string()))
+        .collect())
+}
 
 /// What the worktree is expected to look like right after a restore: the
 /// restored checkpoint's tree. Kept in the worktree's git directory until the
@@ -978,18 +1106,22 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Records `tree` (the working tree about to be overwritten) under a fresh
+/// Records `snapshot` (the working tree about to be overwritten) under a fresh
 /// `refs/terax/checkpoints/<task>/prerestore-<millis>` ref. An existing ref is
 /// never replaced.
 fn write_safety_snapshot(
     repo: &ResolvedGitDirectory,
     admin: &Admin,
     task_id: &str,
-    tree: &str,
+    snapshot: &Snapshot,
     parent: Option<&str>,
     worktree: &str,
 ) -> Result<SafetySnapshot> {
-    let message = format!("terax prerestore {task_id}{WORKTREE_MARK}{worktree}");
+    let tree = snapshot.tree.as_str();
+    let message = format!(
+        "terax prerestore {task_id}{WORKTREE_MARK}{worktree}{}",
+        left_out_lines(&snapshot.unstable_paths)
+    );
     let commit = write_commit(repo, admin, tree, parent, &message)?;
     for millis in (now_millis()..).take(50) {
         let name = refs::prerestore_ref(task_id, millis);
@@ -1021,12 +1153,19 @@ fn tree_of(repo: &ResolvedGitDirectory, commit: &str) -> Result<String> {
     Ok(stdout_text(&output))
 }
 
-fn diff_trees(repo: &ResolvedGitDirectory, a: &str, b: &str) -> Result<Vec<DiffFileSummary>> {
+pub(super) fn diff_trees(
+    repo: &ResolvedGitDirectory,
+    a: &str,
+    b: &str,
+) -> Result<Vec<DiffFileSummary>> {
     let output = run_ok(
         repo,
         os_args(["diff-tree", "-r", "-z", "--no-renames", a, b]),
         "git diff-tree failed",
     )?;
+    if output.truncated {
+        return Err(GitError::command("git diff-tree", "too many changed files"));
+    }
     Ok(parse_raw_numstat_z(&output.stdout))
 }
 
@@ -1082,7 +1221,7 @@ pub fn plan_restore(changes: &[DiffFileSummary]) -> RestorePlan {
 
 /// Removes a file or symlink without following symlinks in its parent chain,
 /// then prunes directories that became empty. `Ok(false)` when already gone.
-fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, String> {
+pub(super) fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, String> {
     let full = root.join(rel);
     let Some(parent) = full.parent() else {
         return Err("no parent".into());
@@ -1111,7 +1250,25 @@ fn remove_tracked_path(root: &Path, rel: &str) -> std::result::Result<bool, Stri
     Ok(true)
 }
 
-fn sync_index_to_head(repo: &ResolvedGitDirectory, admin: &Admin, paths: &[String]) -> bool {
+/// Whether `rel` can be written without removing anything else. Git clears a
+/// folder or a file that stands in the way, along with the ignored files in it.
+pub(super) fn way_is_clear(root: &Path, rel: &str) -> bool {
+    let full = root.join(rel);
+    let folder = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
+    if folder && std::fs::remove_dir(&full).is_err() {
+        return false;
+    }
+    full.ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != root)
+        .all(|dir| std::fs::symlink_metadata(dir).map_or(true, |m| m.is_dir()))
+}
+
+pub(super) fn sync_index_to_head(
+    repo: &ResolvedGitDirectory,
+    admin: &Admin,
+    paths: &[String],
+) -> bool {
     let has_head = matches!(head_commit_opt(repo), Ok(Some(_)));
     for chunk in paths.chunks(INDEX_SYNC_CHUNK) {
         let mut args = if has_head {
@@ -1137,6 +1294,41 @@ fn sync_index_to_head(repo: &ResolvedGitDirectory, admin: &Admin, paths: &[Strin
         }
     }
     true
+}
+
+/// `target` as it is on disk after a restore that left some paths alone: those
+/// are still what they were in `before`. The next restore compares with this.
+fn tree_with(
+    repo: &ResolvedGitDirectory,
+    target: &str,
+    before: &str,
+    skipped: &[Skipped],
+) -> Result<String> {
+    let temp = TempIndex::empty(repo)?;
+    let read = run_indexed(repo, &temp, os_args(["read-tree", target]), None)?;
+    ensure_success(&read, "git read-tree failed")?;
+    let mut records: Vec<u8> = Vec::new();
+    for Skipped { path, .. } in skipped {
+        records.extend_from_slice(format!("0 {}\t{path}\0", "0".repeat(before.len())).as_bytes());
+    }
+    for paths in skipped.chunks(200) {
+        let mut args = os_args(["ls-tree", "-r", "-z", "--full-tree", before, "--"]);
+        args.extend(paths.iter().map(|skipped| OsString::from(&skipped.path)));
+        let listing = run_indexed(repo, &temp, args, None)?;
+        ensure_success(&listing, "git ls-tree failed")?;
+        if listing.truncated {
+            return Err(GitError::command("git ls-tree failed", "too many paths"));
+        }
+        records.extend_from_slice(&listing.stdout);
+    }
+    let update = run_indexed(
+        repo,
+        &temp,
+        os_args(["update-index", "-z", "--index-info"]),
+        Some(records),
+    )?;
+    ensure_success(&update, "git update-index failed")?;
+    write_tree(repo, &temp)
 }
 
 pub fn restore(
@@ -1173,6 +1365,7 @@ pub fn restore(
             )
         })?;
     let target_tree = tree_of(&repo, &target.commit)?;
+    let target_left_out = left_out_of(&repo, &target.commit)?;
     let latest = list_for(&repo, &admin, task_id)?.pop();
     let target_parent = target.parent.clone();
 
@@ -1203,7 +1396,7 @@ pub fn restore(
         head_moved: head_commit_opt(&repo)? != target_parent,
         index_synced: true,
         consistent: snapshot.consistent,
-        unstable_paths: snapshot.unstable_paths.clone(),
+        unstable_paths: reported(&snapshot.unstable_paths),
         safety: None,
         atomic: false,
     };
@@ -1230,6 +1423,36 @@ pub fn restore(
     let changes = diff_trees(&repo, &snapshot.tree, &target_tree)?;
     let mut plan = plan_restore(&changes);
     report.skipped.append(&mut plan.skipped);
+    // Forced or not, two kinds of paths stay as they are: what lies in a
+    // repository the snapshot could not look into, so nothing could bring it
+    // back, and what the checkpoint left out, so it cannot say what was there.
+    let keep = |path: &str| {
+        let unseen = snapshot
+            .unstable_paths
+            .iter()
+            .any(|root| root.as_str() != path && is_under(std::slice::from_ref(root), path));
+        if unseen {
+            Some("nested-repository")
+        } else {
+            is_under(&target_left_out, path).then_some("not-in-checkpoint")
+        }
+    };
+    let mut kept: Vec<Skipped> = Vec::new();
+    for paths in [&mut plan.writes, &mut plan.deletes] {
+        paths.retain(|path| {
+            let Some(reason) = keep(path) else {
+                return true;
+            };
+            if !kept.iter().any(|skipped| skipped.path == *path) {
+                kept.push(Skipped {
+                    path: path.clone(),
+                    reason: reason.into(),
+                });
+            }
+            false
+        });
+    }
+    report.skipped.append(&mut kept);
 
     // A path that is on disk but was not in the snapshot is an ignored file;
     // it is never overwritten.
@@ -1261,7 +1484,7 @@ pub fn restore(
             &repo,
             &admin,
             task_id,
-            &snapshot.tree,
+            &snapshot,
             head.as_deref(),
             &mine,
         )?);
@@ -1295,7 +1518,17 @@ pub fn restore(
         }
     }
 
-    if let Some(temp) = staged {
+    writes.retain(|path| {
+        let clear = way_is_clear(&repo.local_path, path);
+        if !clear {
+            report.skipped.push(Skipped {
+                path: (*path).clone(),
+                reason: "ignored-file-in-the-way".into(),
+            });
+        }
+        clear
+    });
+    if let Some(temp) = staged.filter(|_| !writes.is_empty()) {
         let mut list: Vec<u8> = Vec::new();
         for path in &writes {
             list.extend_from_slice(path.as_bytes());
@@ -1317,7 +1550,12 @@ pub fn restore(
     if !touched.is_empty() {
         report.index_synced = sync_index_to_head(&repo, &admin, &touched);
     }
-    write_last_restore(&admin, task_id, reference, &target_tree);
+    let left = if report.skipped.is_empty() {
+        target_tree
+    } else {
+        tree_with(&repo, &target_tree, &snapshot.tree, &report.skipped).unwrap_or(target_tree)
+    };
+    write_last_restore(&admin, task_id, reference, &left);
     report.restored = true;
     Ok(report)
 }

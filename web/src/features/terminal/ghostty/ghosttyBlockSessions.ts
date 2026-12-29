@@ -15,8 +15,9 @@ export class GhosttyBlockSession {
   controller: GhosttyBlocks | null = null;
   model: GhosttyTerminalModelApi | null = null;
   focus: (() => void) | null = null;
-  paste: ((text: PasteSnapshot, source?: "paste" | "type") => void) | null =
-    null;
+  paste:
+    | ((text: PasteSnapshot, source?: "paste" | "type" | "voice") => void)
+    | null = null;
   keyDown: ((event: KeyboardEvent) => boolean) | null = null;
   /** Current cell height in CSS px, supplied by the surface owner. */
   cellHeight: () => number = () => 0;

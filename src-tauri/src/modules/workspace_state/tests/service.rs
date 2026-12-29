@@ -1,6 +1,31 @@
 use super::*;
 use terax_state::workspace::TabKind;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl WorkspaceService {
+    pub(crate) fn for_pty_test(root: &Path) -> (Self, u32) {
+        let service = Self::default();
+        let mut s = session(root.join(WORKSPACE_STORE_NAME));
+        let tab = &s.model.spaces()[0].tabs[0];
+        let TabKind::Terminal(t) = &tab.kind else {
+            panic!()
+        };
+        let leaf = t.active_leaf_id;
+        s.model
+            .apply_pane(
+                tab.id,
+                PaneAction::SetCwd {
+                    leaf_id: leaf,
+                    cwd: root.to_str().unwrap().into(),
+                },
+            )
+            .unwrap();
+        s.scheduled = true;
+        *service.0.session.lock().unwrap() = Some(s);
+        (service, leaf)
+    }
+}
+
 fn session(path: PathBuf) -> Session {
     let mut model = Workspace::new();
     persistence::boot_workspace(
@@ -17,13 +42,14 @@ fn session(path: PathBuf) -> Session {
     .unwrap();
     Session {
         model,
-        path,
+        path: Some(path),
         pending_plan: None,
         generation: 1,
         saved: 0,
         deadline: Instant::now(),
         scheduled: false,
         published_diffs: HashSet::new(),
+        agent_tabs: Default::default(),
     }
 }
 
@@ -40,6 +66,68 @@ fn cli_files_open_after_restore_pin_and_dedupe_in_arrival_order() {
     );
     assert!(matches!(&space.tabs[2].kind, TabKind::Markdown { path, .. } if path == &files[1]));
     assert_eq!(space.active_tab_id, Some(space.tabs[2].id));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn folder_commit_checks_the_live_leaf_and_preserves_a_newer_prompt() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, leaf) = WorkspaceService::for_pty_test(temp.path());
+    let stream = StateStream::default();
+    let initial = service.pane_folder(leaf).unwrap();
+    let replace = |leaf, old, new, live| service.replace_folder(&stream, leaf, old, new, || live);
+    assert!(!replace(leaf, Some(&initial), "/closed", false));
+    assert!(!replace(u32::MAX, None, "/missing", true));
+    assert!(replace(leaf, Some(&initial), "/prompt", true));
+    assert!(!replace(leaf, Some(&initial), "/late", true));
+    assert_eq!(service.pane_folder(leaf).as_deref(), Some("/prompt"));
+    service.flush().unwrap();
+    let bytes = std::fs::read(temp.path().join(WORKSPACE_STORE_NAME)).unwrap();
+    let saved = persistence::load_workspace(&bytes).unwrap();
+    assert_eq!(
+        persistence::restored_cwds(&saved),
+        [(WorkspaceEnv::Local, "/prompt".into())]
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn foreground_cwd_of_a_private_pane_stays_out_of_the_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _) = WorkspaceService::for_pty_test(temp.path());
+    let leaf = service
+        .with_session(|s| {
+            s.model
+                .apply(
+                    WorkspaceCommand::OpenTab {
+                        space_id: s.model.active_id().unwrap().into(),
+                        tab: OpenTab::Terminal {
+                            cwd: Some("/start".into()),
+                            blocks: false,
+                            private: true,
+                        },
+                        activate: true,
+                    },
+                    1.0,
+                )
+                .unwrap();
+            Ok(resolve_control_context(&s.model, None)
+                .unwrap()
+                .pane_id
+                .unwrap())
+        })
+        .unwrap();
+    assert!(service.replace_folder(
+        &StateStream::default(),
+        leaf,
+        Some("/start"),
+        "/private-job",
+        || true
+    ));
+    assert_eq!(service.pane_folder(leaf).as_deref(), Some("/private-job"));
+    service.flush().unwrap();
+    let disk = std::fs::read_to_string(temp.path().join(WORKSPACE_STORE_NAME)).unwrap();
+    assert!(!disk.contains("private-job"));
 }
 
 #[test]
@@ -298,4 +386,58 @@ fn control_caller_stays_in_its_inactive_space() {
     let fallback = resolve_control_context(&session.model, None).unwrap();
     assert_eq!(fallback.space_id, other);
     assert_eq!(fallback.source, "active");
+}
+
+#[test]
+fn agent_tab_is_unique_and_bound_only_to_its_original_leaf() {
+    let mut s = session("unused".into());
+    let open = |s: &mut Session| s.open_agent("ag1".into(), "/launch".into()).unwrap().0;
+    let tab = open(&mut s);
+    let (_, leaf) = s.agent_tabs["ag1"];
+    assert_eq!(open(&mut s), tab);
+    assert_eq!(s.model.spaces()[0].tabs.len(), 2);
+    assert_eq!(
+        terminal_leaf(&s.model, tab, leaf).unwrap().0.active_leaf_id,
+        leaf
+    );
+    assert_eq!(s.agent_tabs.len(), 1);
+}
+
+#[test]
+fn a_damaged_or_newer_file_is_kept_and_the_next_save_starts_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(WORKSPACE_STORE_NAME);
+    for (bytes, label) in [
+        (&b"{broken"[..], "damaged"),
+        (&br#"{"schemaVersion":9,"spaces":[]}"#[..], "newer"),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let (model, writable) = saved_workspace(&path);
+        assert!(model.spaces().is_empty() && writable);
+        assert!(!path.exists());
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(label))
+            .unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn an_unreadable_file_is_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(WORKSPACE_STORE_NAME);
+    // A folder in its place cannot be read as a file.
+    std::fs::create_dir(&path).unwrap();
+    let (_, writable) = saved_workspace(&path);
+    assert!(!writable);
+    let service = WorkspaceService::default();
+    let mut unsaved = session(path.clone());
+    unsaved.path = None;
+    unsaved.generation = 1;
+    *service.0.session.lock().unwrap() = Some(unsaved);
+    service.flush().unwrap();
+    assert!(path.is_dir());
+    assert_eq!(service.with_session(|s| Ok(s.saved)).unwrap(), 1);
 }

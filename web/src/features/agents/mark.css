@@ -1,0 +1,19 @@
+.agent-mark {
+  color: var(--foreground);
+
+  & svg {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+    color: inherit;
+  }
+
+  /* Dark enough for a light panel, bright enough for a dark one. */
+  &[data-agent="claude"] {
+    color: #c6613f;
+  }
+
+  .dark &[data-agent="claude"] {
+    color: #d97757;
+  }
+}

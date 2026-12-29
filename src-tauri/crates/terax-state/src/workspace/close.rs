@@ -41,6 +41,50 @@ pub struct ClosePolicy {
     pub confirm_running_terminal: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LossKind {
+    /// An agent in the middle of its work.
+    Working,
+    /// An agent that waits for the person to decide.
+    Waiting,
+    /// An open agent that Terax could not continue later.
+    Session,
+    Process,
+    /// Unsaved changes in an editor.
+    File,
+    /// The Terax assistant is answering.
+    Answer,
+    /// Results that wait for room on the disk.
+    Unsaved,
+}
+
+/// One thing that ends for good when Terax quits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Loss {
+    pub kind: LossKind,
+    /// A title, a program or a file, when Terax knows one.
+    pub name: Option<String>,
+    /// The agent, such as "claude".
+    pub agent: Option<String>,
+    /// The folder it is in, to tell two apart.
+    pub folder: Option<String>,
+    /// The pane or the tab it belongs to.
+    pub leaf_id: Option<LeafId>,
+    pub tab_id: Option<TabId>,
+}
+
+impl Loss {
+    /// The person has already agreed to lose this. Its title may have changed.
+    pub fn agreed(&self, confirmed: &[Self]) -> bool {
+        confirmed.iter().any(|c| {
+            (c.leaf_id, c.tab_id) == (self.leaf_id, self.tab_id)
+                && (self.leaf_id.is_some() || c.kind == self.kind)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClosePlan {
@@ -51,11 +95,13 @@ pub struct ClosePlan {
     pub busy_leaf_ids: Vec<LeafId>,
     pub affected_space_ids: Vec<String>,
     pub close_window: bool,
+    /// Only for the window. Everything else goes on or can be continued.
+    pub losses: Vec<Loss>,
 }
 
 impl ClosePlan {
     pub fn requires_confirmation(&self) -> bool {
-        !self.dirty_tab_ids.is_empty() || !self.busy_leaf_ids.is_empty()
+        !self.dirty_tab_ids.is_empty() || !self.busy_leaf_ids.is_empty() || !self.losses.is_empty()
     }
 }
 
@@ -157,6 +203,7 @@ impl Workspace {
             busy_leaf_ids: Vec::new(),
             affected_space_ids: Vec::new(),
             close_window: false,
+            losses: Vec::new(),
         };
         match target {
             CloseTarget::Tab { tab_id } => {
@@ -191,9 +238,11 @@ impl Workspace {
             CloseTarget::OtherTabs { anchor_id } | CloseTarget::TabsToRight { anchor_id } => {
                 let (space, anchor) = self.tab_location(anchor_id)?;
                 let space = &self.spaces[space];
+                let group = space.group(anchor_id);
                 for (index, tab) in space.tabs.iter().enumerate() {
-                    if index > anchor
-                        || (index < anchor && matches!(target, CloseTarget::OtherTabs { .. }))
+                    if (index > anchor
+                        || (index < anchor && matches!(target, CloseTarget::OtherTabs { .. })))
+                        && group.is_some_and(|group| group.members(anchor_id).contains(&tab.id))
                     {
                         plan.add_tab(space, tab);
                     }
@@ -246,6 +295,23 @@ impl Workspace {
         Ok(plan)
     }
 
+    /// Whether a tab in any space has a terminal or a file in `folder`.
+    pub fn uses_folder(&self, env: &WorkspaceEnv, folder: &str) -> bool {
+        let inside = |path: &str| path_at_or_under(path, folder);
+        self.spaces
+            .iter()
+            .filter(|space| space.meta.env == *env)
+            .flat_map(|space| &space.tabs)
+            .any(|tab| match &tab.kind {
+                TabKind::Terminal(terminal) => terminal.tree.leaf_ids().into_iter().any(|leaf| {
+                    let cwd = terminal.tree.leaf_cwd(leaf).or(terminal.cwd.as_deref());
+                    cwd.is_some_and(inside)
+                }),
+                TabKind::Editor { path, .. } | TabKind::Markdown { path, .. } => inside(path),
+                _ => false,
+            })
+    }
+
     pub fn apply_close(
         &mut self,
         confirmed: ClosePlan,
@@ -266,10 +332,15 @@ impl Workspace {
                     busy_leaf_ids: Vec::new(),
                     affected_space_ids: Vec::new(),
                     close_window: false,
+                    losses: Vec::new(),
                 };
                 if confirmed.affected_space_ids.contains(&space.meta.id) {
+                    let group = space.group(anchor_id);
                     for tab in &space.tabs {
-                        if tab.id != anchor_id && confirmed.close_tab_ids.contains(&tab.id) {
+                        if tab.id != anchor_id
+                            && confirmed.close_tab_ids.contains(&tab.id)
+                            && group.is_some_and(|group| group.members(anchor_id).contains(&tab.id))
+                        {
                             current.add_tab(space, tab);
                         }
                     }
@@ -355,13 +426,7 @@ impl Workspace {
                 let terminal = self.fresh_terminal(cwd, false, false, true)?;
                 self.spaces[fallback_index].tabs.push(terminal);
             }
-            let next = self.spaces[fallback_index]
-                .tabs
-                .last()
-                .expect("fallback has a tab")
-                .id;
-            self.spaces[fallback_index].remember_tab(next);
-            self.select_space(&fallback_id)?;
+            self.switch_space(&fallback_id)?;
             affected_space_ids.push(fallback_id);
         }
         self.spaces.remove(remove);
@@ -407,14 +472,7 @@ impl Workspace {
                     .iter()
                     .position(|tab| tab.id == active)
                     .expect("valid active tab");
-                let next = anchor.or_else(|| {
-                    space.tabs[..index]
-                        .iter()
-                        .rev()
-                        .chain(&space.tabs[index + 1..])
-                        .find(|tab| !close_ids.contains(&tab.id))
-                        .map(|tab| tab.id)
-                });
+                let next = anchor.or_else(|| space.fallback(index, close_ids));
                 if let Some(next) = next {
                     if self.active_id.as_deref() == Some(&space.meta.id) {
                         space.select_tab(next);
@@ -426,6 +484,10 @@ impl Workspace {
                 }
             }
             space.tabs.retain(|tab| !close_ids.contains(&tab.id));
+            space.remove_members(close_ids);
+            if self.active_id.as_deref() == Some(&space.meta.id) {
+                space.warm_visible();
+            }
             space.tab_mru.retain(|id| !close_ids.contains(id));
         }
         for (index, replacement, replaced_id) in replacements {
