@@ -159,6 +159,7 @@ impl Parser<'_> {
     fn object(&mut self, depth: usize) -> Result<Kind, String> {
         self.pos += 1;
         let mut members = Vec::new();
+        let mut keys = std::collections::HashSet::new();
         loop {
             self.skip_trivia()?;
             match self.peek() {
@@ -171,6 +172,9 @@ impl Parser<'_> {
             }
             let start = self.pos;
             let key = self.string()?;
+            if !keys.insert(key.clone()) {
+                return Err(self.error("duplicate object key"));
+            }
             self.skip_trivia()?;
             if self.peek() != Some(b':') {
                 return Err(self.error("expected ':'"));
@@ -625,6 +629,66 @@ fn prune_empty(mut text: String, path: &[&str]) -> Result<String, String> {
     Ok(text)
 }
 
+pub(super) fn member(text: &str, path: &[&str]) -> Result<Option<Value>, String> {
+    Ok(match walk(&parse(text)?, path)? {
+        Walk::Found(node) => Some(node.value(text)),
+        Walk::Missing { .. } => None,
+    })
+}
+
+pub(super) fn set_member(
+    text: &str,
+    path: &[&str],
+    value: &Value,
+    remove: bool,
+    original: Option<&str>,
+) -> Result<String, String> {
+    let root = parse(text)?;
+    match walk(&root, path)? {
+        Walk::Missing {
+            depth,
+            object,
+            members,
+        } if !remove => {
+            let layout = layout(text, &root);
+            let value = nested(&path[depth + 1..], value.clone());
+            let key = serde_json::to_string(path[depth]).unwrap();
+            let edit = Container::of_object(text, object, members).insert(
+                |indent| format!("{key}: {}", render(&value, indent, &layout)),
+                &layout,
+            );
+            Ok(apply(text, edit))
+        }
+        Walk::Missing { .. } => Ok(text.into()),
+        Walk::Found(node) if node.value(text) != *value => {
+            Err("A different terax MCP entry already exists. It will not be overwritten.".into())
+        }
+        Walk::Found(_) if !remove => Ok(text.into()),
+        Walk::Found(_) => {
+            let (last, parent) = path.split_last().unwrap();
+            let Walk::Found(object) = walk(&root, parent)? else {
+                unreachable!()
+            };
+            let Kind::Object(members) = &object.kind else {
+                unreachable!()
+            };
+            let index = members.iter().position(|m| m.key == *last).unwrap();
+            let result = apply(
+                text,
+                Container::of_object(text, object, members).remove(index),
+            );
+            if matches!(
+                walk(&parse(original.unwrap_or("{}"))?, parent)?,
+                Walk::Missing { .. }
+            ) {
+                prune_empty(result, parent)
+            } else {
+                Ok(result)
+            }
+        }
+    }
+}
+
 /// The array at `path`, when present and an array, as plain values.
 pub fn array_at(text: &str, path: &[&str]) -> Option<Vec<Value>> {
     let root = parse(text).ok()?;
@@ -633,6 +697,87 @@ pub fn array_at(text: &str, path: &[&str]) -> Option<Vec<Value>> {
     };
     let items = array_items(node, path).ok()?;
     Some(items.iter().map(|item| item.value(text)).collect())
+}
+
+/// Restore only owned array elements from a private original, preserving their
+/// exact source bytes and every unrelated current element.
+pub(super) fn restore_matching(
+    text: &str,
+    original: &str,
+    path: &[&str],
+    owned: &dyn Fn(&Value) -> bool,
+) -> Result<String, String> {
+    let mut out = remove_matching(text, path, owned)?;
+    let root = parse(original)?;
+    let Walk::Found(node) = walk(&root, path)? else {
+        return Ok(out);
+    };
+    for item in array_items(node, path)?
+        .iter()
+        .filter(|n| owned(&n.value(original)))
+    {
+        // Create the containing array using the existing surgical insertion,
+        // then substitute the inserted value's original bytes.
+        let value = item.value(original);
+        out = upsert(&out, path, &value, &|_| false)?;
+        let root = parse(&out)?;
+        let Walk::Found(node) = walk(&root, path)? else {
+            unreachable!()
+        };
+        let last = array_items(node, path)?.last().unwrap();
+        out = apply(
+            &out,
+            Edit {
+                start: last.start,
+                end: last.end,
+                text: original[item.start..item.end].into(),
+            },
+        );
+    }
+    Ok(out)
+}
+
+// Only disclose new JSON members and array entries. An unchanged field
+// on the same line can contain credentials.
+pub(super) fn additions(before: &str, after: &str) -> Result<Vec<String>, String> {
+    fn collect(old: &Node, new: &Node, a: &str, b: &str, out: &mut Vec<String>) {
+        let emit = |out: &mut Vec<String>, previous: Option<usize>, start: usize, end: usize| {
+            let start = match previous {
+                Some(pos) if b[pos..start].chars().all(|c| c.is_whitespace() || c == ',') => pos,
+                _ if on_own_line(b, start) => line_start(b, start),
+                _ => start,
+            };
+            out.push(b[start..end].to_owned());
+        };
+        match (&old.kind, &new.kind) {
+            (Kind::Object(left), Kind::Object(right)) => {
+                let map: std::collections::HashMap<_, _> =
+                    left.iter().map(|m| (&m.key, &m.value)).collect();
+                let mut previous = None;
+                for m in right {
+                    if let Some(node) = map.get(&m.key) {
+                        collect(node, &m.value, a, b, out);
+                    } else {
+                        emit(out, previous, m.start, m.value.end)
+                    }
+                    previous = Some(m.value.end);
+                }
+            }
+            (Kind::Array(left), Kind::Array(right)) => {
+                let mut end = None;
+                for item in right {
+                    if !left.iter().any(|old| old.value(a) == item.value(b)) {
+                        emit(out, end, item.start, item.end)
+                    }
+                    end = Some(item.end);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = vec![];
+    collect(&parse(before)?, &parse(after)?, before, after, &mut out);
+    Ok(out)
 }
 
 /// Whether `text` is acceptable as the top-level object we can edit.

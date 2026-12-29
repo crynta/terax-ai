@@ -33,6 +33,37 @@ pub enum PaneDirection {
     Down,
 }
 
+/// The agent session of a pane, saved so the same one can continue later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneAgent {
+    /// "claude:<session>" or "codex:<thread>", exact and proven.
+    pub key: String,
+    /// The person asked to continue it. The pane does so once its shell is ready.
+    pub wanted: bool,
+    /// Open in this terminal now, so there is nothing to come back to.
+    #[serde(skip)]
+    pub here: bool,
+}
+
+impl PaneAgent {
+    pub(super) fn ended(key: String) -> Option<Self> {
+        let (provider, id) = key.split_once(':')?;
+        let valid = matches!(provider, "claude" | "codex")
+            && (1..=128).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        valid.then_some(Self {
+            key,
+            wanted: false,
+            here: false,
+        })
+    }
+
+    fn hidden(agent: &Option<Self>) -> bool {
+        agent.as_ref().is_none_or(|a| a.here)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(
     tag = "kind",
@@ -44,6 +75,8 @@ pub enum PaneNode {
         id: LeafId,
         slot_id: Option<LeafId>,
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "PaneAgent::hidden")]
+        agent: Option<PaneAgent>,
     },
     Split {
         id: LeafId,
@@ -127,6 +160,7 @@ impl PaneNode {
             id,
             slot_id: None,
             cwd,
+            agent: None,
         }
     }
 
@@ -161,6 +195,25 @@ impl PaneNode {
         }
     }
 
+    fn leaf_agent(&self, target: LeafId) -> Option<&PaneAgent> {
+        match self {
+            Self::Leaf { id, agent, .. } if *id == target => agent.as_ref(),
+            Self::Leaf { .. } => None,
+            Self::Split { children, .. } => {
+                children.iter().find_map(|child| child.leaf_agent(target))
+            }
+        }
+    }
+
+    fn leaf_agent_mut(&mut self, target: LeafId) -> Option<&mut Option<PaneAgent>> {
+        match self {
+            Self::Leaf { id, agent, .. } => (*id == target).then_some(agent),
+            Self::Split { children, .. } => children
+                .iter_mut()
+                .find_map(|child| child.leaf_agent_mut(target)),
+        }
+    }
+
     fn set_leaf_cwd(&mut self, target: LeafId, cwd: &str) -> bool {
         match self {
             Self::Leaf { id, cwd: path, .. } if *id == target => {
@@ -176,7 +229,26 @@ impl PaneNode {
         }
     }
 
-    fn split_leaf(&mut self, target: LeafId, split_id: LeafId, leaf: Self, direction: SplitDir) {
+    pub(super) fn split_leaf(
+        &mut self,
+        target: LeafId,
+        split_id: LeafId,
+        leaf: Self,
+        direction: SplitDir,
+    ) {
+        let ratios = self.place_leaf(target, split_id, leaf, direction, false);
+        *ratios = equal_ratios(ratios.len());
+    }
+
+    // The new leaf takes half of the target and leaves its neighbours alone.
+    pub(super) fn place_leaf(
+        &mut self,
+        target: LeafId,
+        split_id: LeafId,
+        leaf: Self,
+        direction: SplitDir,
+        before: bool,
+    ) -> &mut Vec<f64> {
         match self {
             Self::Split {
                 dir,
@@ -189,19 +261,29 @@ impl PaneNode {
                     .position(|child| child.has_leaf(target))
                     .expect("validated target leaf");
                 if *dir == direction && matches!(children[index], Self::Leaf { .. }) {
-                    children.insert(index + 1, leaf);
-                    *ratios = equal_ratios(children.len());
+                    children.insert(index + usize::from(!before), leaf);
+                    ratios[index] /= 2.0;
+                    ratios.insert(index, ratios[index]);
+                    ratios
                 } else {
-                    children[index].split_leaf(target, split_id, leaf, direction);
+                    children[index].place_leaf(target, split_id, leaf, direction, before)
                 }
             }
             Self::Leaf { .. } => {
+                let mut children = vec![self.clone(), leaf];
+                if before {
+                    children.reverse();
+                }
                 *self = Self::Split {
                     id: split_id,
                     dir: direction,
-                    children: vec![self.clone(), leaf],
+                    children,
                     ratios: equal_ratios(2),
                 };
+                let Self::Split { ratios, .. } = self else {
+                    unreachable!()
+                };
+                ratios
             }
         }
     }
@@ -262,7 +344,7 @@ impl PaneNode {
         children.iter().find_map(|child| child.sibling_leaf(target))
     }
 
-    fn split_ratios_mut(&mut self, split_id: LeafId) -> Option<&mut Vec<f64>> {
+    pub(super) fn split_ratios_mut(&mut self, split_id: LeafId) -> Option<&mut Vec<f64>> {
         let Self::Split {
             id,
             children,
@@ -317,7 +399,7 @@ impl PaneNode {
         }
     }
 
-    fn directional_swap(
+    pub(super) fn directional_swap(
         &mut self,
         active: LeafId,
         direction: PaneDirection,
@@ -352,11 +434,21 @@ impl PaneNode {
             (active, active_cwd.as_deref()),
             (target, target_cwd.as_deref()),
         );
+        // The swap moved each id to the other place, its agent follows.
+        let first = self.leaf_agent_mut(active).and_then(Option::take);
+        let second = self.leaf_agent_mut(target).and_then(Option::take);
+        for (leaf, agent) in [(active, second), (target, first)] {
+            if let Some(slot) = self.leaf_agent_mut(leaf) {
+                *slot = agent;
+            }
+        }
     }
 
     fn swap_leaf_slots(&mut self, first: (LeafId, Option<&str>), second: (LeafId, Option<&str>)) {
         match self {
-            Self::Leaf { id, slot_id, cwd } => {
+            Self::Leaf {
+                id, slot_id, cwd, ..
+            } => {
                 let replacement = if *id == first.0 {
                     second
                 } else if *id == second.0 {
@@ -478,6 +570,89 @@ impl Workspace {
         )
     }
 
+    fn pane_agent_mut(&mut self, leaf: LeafId) -> Option<&mut Option<PaneAgent>> {
+        self.spaces
+            .iter_mut()
+            .flat_map(|space| &mut space.tabs)
+            .find_map(|tab| match &mut tab.kind {
+                TabKind::Terminal(terminal) => terminal.tree.leaf_agent_mut(leaf),
+                _ => None,
+            })
+    }
+
+    pub fn pane_agent(&self, leaf: LeafId) -> Option<&PaneAgent> {
+        self.spaces
+            .iter()
+            .flat_map(|space| &space.tabs)
+            .find_map(|tab| match &tab.kind {
+                TabKind::Terminal(terminal) => terminal.tree.leaf_agent(leaf),
+                _ => None,
+            })
+    }
+
+    /// Record the session that runs in a pane, or that none does any more.
+    /// Reports whether anything changed.
+    pub fn agent_running(&mut self, leaf: LeafId, key: Option<&str>) -> bool {
+        let Some(slot) = self.pane_agent_mut(leaf) else {
+            return false;
+        };
+        let next = match key {
+            Some(key) => PaneAgent::ended(key.into()).map(|a| PaneAgent { here: true, ..a }),
+            // An agent from an earlier run is still waiting to be continued.
+            None if slot.as_ref().is_some_and(|a| !a.here) => return false,
+            None => None,
+        };
+        let changed = *slot != next;
+        *slot = next;
+        changed
+    }
+
+    /// Its terminal went away with the agent in it.
+    pub fn agent_interrupted(&mut self, leaf: LeafId) -> bool {
+        let Some(Some(agent)) = self.pane_agent_mut(leaf) else {
+            return false;
+        };
+        std::mem::replace(&mut agent.here, false)
+    }
+
+    /// The request is taken once, so coming back to the pane starts nothing.
+    pub fn take_wanted(&mut self, leaf: LeafId) -> bool {
+        match self.pane_agent_mut(leaf) {
+            Some(Some(agent)) => std::mem::take(&mut agent.wanted),
+            _ => false,
+        }
+    }
+
+    pub fn forget_pane_agent(&mut self, leaf: LeafId) -> bool {
+        self.pane_agent_mut(leaf)
+            .and_then(|slot| slot.take_if(|a| !a.here))
+            .is_some()
+    }
+
+    /// The pane that still offers this ended session.
+    pub fn ended_agent_pane(&self, key: &str) -> Option<(TabId, LeafId)> {
+        self.spaces.iter().flat_map(|s| &s.tabs).find_map(|tab| {
+            let TabKind::Terminal(terminal) = &tab.kind else {
+                return None;
+            };
+            let leaf = terminal.tree.leaf_ids().into_iter().find(|leaf| {
+                terminal
+                    .tree
+                    .leaf_agent(*leaf)
+                    .is_some_and(|a| !a.here && a.key == key)
+            })?;
+            Some((tab.id, leaf))
+        })
+    }
+
+    pub fn want_pane_agent(&mut self, key: &str) -> Option<(TabId, LeafId)> {
+        let found = self.ended_agent_pane(key)?;
+        if let Some(Some(agent)) = self.pane_agent_mut(found.1) {
+            agent.wanted = true;
+        }
+        Some(found)
+    }
+
     pub fn apply_pane(
         &mut self,
         tab_id: TabId,
@@ -489,7 +664,9 @@ impl Workspace {
             _ => return Err(WorkspaceError::WrongTabKind),
         };
         let new_ids = if matches!(&action, PaneAction::Split { .. }) {
-            if terminal.blocks || terminal.tree.leaf_ids().len() >= MAX_PANES_PER_TAB {
+            if terminal.blocks
+                || terminal.tree.leaf_ids().len() >= self.spaces[space].pane_capacity(tab_id)
+            {
                 return Err(WorkspaceError::InvalidValue);
             }
             Some((self.alloc_leaf_id()?, self.alloc_leaf_id()?))

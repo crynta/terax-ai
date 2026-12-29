@@ -56,10 +56,17 @@ choices!(AutocompleteProvider {
     Mlx = "mlx",
     Ollama = "ollama",
 });
-choices!(SttProvider { Openai = "openai", Groq = "groq", Whispercpp = "whispercpp" });
+choices!(SttProvider {
+    Openai = "openai",
+    Groq = "groq",
+    Whispercpp = "whispercpp",
+    Apple = "apple",
+});
 choices!(TerminalRenderer { Auto = "auto", Webgpu = "webgpu", Webgl = "webgl" });
 choices!(TerminalCursorStyle { Bar = "bar", Block = "block", Underline = "underline" });
 choices!(TerminalFontWeight { Normal = "normal", Medium = "500", Semibold = "600", Bold = "bold" });
+// The first screen: for a new person, after an update, or only the agents again.
+choices!(Welcome { New = "new", Updated = "updated", Agents = "agents", Seen = "seen" });
 choices!(MacOptionAsAlt { Off = "off", Left = "left", Right = "right", Both = "both" });
 choices!(EditorFormatter {
     Lsp = "lsp",

@@ -1,7 +1,7 @@
 import { createWindowLifecycle } from "@/app/windowLifecycle";
 import {
   type AgentNotification,
-  type ClosePlan,
+  type ClosePlan_Serialize,
   commands,
   type Tab,
 } from "@/core/commands";
@@ -75,7 +75,7 @@ const tab: Tab = {
   blocks: false,
   private: false,
 };
-const closePlan: ClosePlan = {
+const closePlan: ClosePlan_Serialize = {
   target: { kind: "window" },
   closeWindow: true,
   closeTabIds: [5],
@@ -83,6 +83,7 @@ const closePlan: ClosePlan = {
   dirtyTabIds: [],
   busyLeafIds: [],
   affectedSpaceIds: ["default"],
+  losses: [],
 };
 const defaults = {
   activeTab: () => tab,
@@ -105,7 +106,6 @@ beforeEach(() => {
   mocks.onFocusChanged.mockResolvedValue(mocks.unsubscribeFocus);
   mocks.onNotificationEffects.mockResolvedValue(mocks.unsubscribeEffects);
   vi.mocked(commands.agentFocus).mockResolvedValue(null);
-  vi.mocked(commands.agentAcknowledge).mockResolvedValue(null);
   vi.mocked(commands.workspaceFlush).mockResolvedValue(null);
   vi.mocked(commands.workspaceClosePlan).mockResolvedValue(closePlan);
   vi.mocked(commands.workspaceClose).mockResolvedValue({
@@ -207,7 +207,7 @@ it("recovers from a flush that never resolves", async () => {
   }
 });
 
-it("commits focused visibility, acknowledges only presented activity, and flushes on blur/hidden", async () => {
+it("commits focused visibility and flushes on blur/hidden", async () => {
   const [visible, setVisible] = createSignal<readonly number[] | undefined>([
     14,
   ]);
@@ -217,11 +217,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
     activeTab: active,
     visiblePaneIds: visible,
     assistantVisible: assistant,
-    agents: () => ({
-      8: { leafId: 14, ptyId: 8, activity: "attention" },
-      9: { leafId: 17, ptyId: 9, activity: "finished" },
-      10: { leafId: 99, ptyId: 10, activity: "attention" },
-    }),
   });
   await vi.waitFor(() =>
     expect(commands.agentFocus).toHaveBeenLastCalledWith({
@@ -231,10 +226,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
       assistantVisible: false,
     }),
   );
-  expect(commands.agentAcknowledge).toHaveBeenCalledExactlyOnceWith({
-    kind: "activity",
-    ptyIds: [8],
-  });
   expect(document.title).toBe("terax — src");
   expect(mocks.setTitle).toHaveBeenCalledExactlyOnceWith("terax — src");
 
@@ -250,10 +241,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
       assistantVisible: true,
     }),
   );
-  expect(commands.agentAcknowledge).toHaveBeenLastCalledWith({
-    kind: "activity",
-    ptyIds: [8, 9],
-  });
   expect(document.title).toBe("terax");
 
   mocks.onFocusChanged.mock.calls[0][0]({ payload: false });
@@ -272,7 +259,6 @@ it("commits focused visibility, acknowledges only presented activity, and flushe
       assistantVisible: false,
     }),
   );
-  expect(commands.agentAcknowledge).toHaveBeenCalledTimes(2);
 });
 
 it("routes toast activation and disposes listeners, including late registrations", async () => {
@@ -289,7 +275,6 @@ it("routes toast activation and disposes listeners, including late registrations
   const notice: AgentNotification = {
     id: "notification",
     at: 1,
-    read: false,
     title: "Codex needs your input",
     body: "Shell",
     kind: "attention",

@@ -1,6 +1,7 @@
 import { estimateCost } from "@/features/chat/config";
 import { Button } from "@/ui/button";
 import { HoverAnchor, HoverPopover } from "@/ui/HoverPopover";
+import { Progress } from "@/ui/progress";
 import { createMemo, Show } from "solid-js";
 import type { ChatMessage, TokenUsage } from "./turnView";
 
@@ -119,8 +120,8 @@ export function ChatContext(props: {
             {compact.format(used())} / {compact.format(props.limit)}
           </span>
         </div>
-        <progress
-          class="block h-1.5 w-full accent-current"
+        <Progress
+          class="h-1.5"
           aria-label="Context usage"
           value={Math.min(used(), props.limit)}
           max={props.limit}
@@ -139,11 +140,6 @@ export function ChatContext(props: {
         <Row label="Session cost" value={cost()} />
         <Row label="Window" value={compact.format(props.limit)} />
       </dl>
-      <p class="bg-secondary p-2 text-[10px] text-muted-foreground">
-        {native()
-          ? "Last request reflects the current context. Session totals cover reported usage."
-          : "Context size is estimated from conversation text."}
-      </p>
     </HoverPopover>
   );
 }

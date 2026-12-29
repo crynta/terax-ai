@@ -71,7 +71,7 @@ const mocks = vi.hoisted(() => {
     pendingCopy: vi.fn(() => false),
     copyNativeSelection: vi.fn(),
     selectedText: vi.fn(),
-    submit: vi.fn(),
+    submit: vi.fn().mockReturnValue(true),
     interrupt: vi.fn(),
     queuePromptPaste: vi.fn<typeof queuePromptPaste>(),
     commands: {
@@ -278,6 +278,7 @@ it("captures the prompt selection when the terminal input receives a paste", () 
 it("routes command history, paste, shortcuts, interrupt and live presentation settings", async () => {
   const leaf = mocks.leaf("prompt", "");
   mocks.states.set(3, leaf);
+  mocks.commands.historyCommands.mockResolvedValueOnce(["git", "rg"]);
   const { setFont, setThemeRevision } = settings();
   const [shortcut, setShortcut] = createSignal("Ctrl U");
   render(() => <BlockPrompt leafId={3} focused shortcut={shortcut()} />);
@@ -287,16 +288,24 @@ it("routes command history, paste, shortcuts, interrupt and live presentation se
   expect(mocks.visualSettings).toHaveBeenCalledWith(false);
   expect(handle.options.fontSize).toBe(14);
   expect(handle.options.getCwd?.()).toBe("/fixture/3");
+
+  mocks.submit.mockReturnValueOnce(false);
+  expect(handle.options.onSubmit("ls -l")).toBe(false);
+  expect(mocks.commands.historyRecord).not.toHaveBeenCalled();
+  expect(handle.options.commandNames?.()).toEqual([]);
+
+  expect(handle.options.onSubmit("rg terax")).toBe(true);
+  expect(mocks.commands.historyRecord).toHaveBeenCalledExactlyOnceWith(
+    "rg terax",
+  );
+  expect(mocks.submit).toHaveBeenLastCalledWith(3, "rg terax");
+  // Loading the initial names must preserve the command we just submitted.
   await Promise.resolve();
-  expect(handle.options.commandNames?.()).toEqual(["git"]);
+  expect(handle.options.commandNames?.()).toEqual(["rg", "git"]);
   expect(await handle.options.suggest?.("git st")).toBe("git status");
   expect(await handle.options.historyList?.("git", 50)).toEqual(["git status"]);
   expect(mocks.commands.historyList).toHaveBeenCalledWith("git", 50);
 
-  handle.options.onSubmit("rg terax");
-  expect(mocks.commands.historyRecord).toHaveBeenCalledWith("rg terax");
-  expect(mocks.submit).toHaveBeenCalledWith(3, "rg terax");
-  expect(handle.options.commandNames?.()).toEqual(["rg", "git"]);
   handle.options.onInterrupt();
   expect(mocks.interrupt).toHaveBeenCalledWith(3);
   expect(handle.options.onEscape?.()).toBe(true);

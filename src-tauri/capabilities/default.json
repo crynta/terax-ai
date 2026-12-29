@@ -7,7 +7,14 @@
     "settings"
   ],
   "permissions": [
-    "core:default",
+    "core:path:default",
+    "core:event:default",
+    "core:window:default",
+    "core:webview:default",
+    "core:app:default",
+    "core:image:default",
+    "core:resources:default",
+    "core:tray:default",
     "core:window:allow-start-dragging",
     "core:window:allow-close",
     "core:window:allow-destroy",

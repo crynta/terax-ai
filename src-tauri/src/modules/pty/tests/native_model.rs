@@ -2,6 +2,58 @@ use super::*;
 use crate::modules::pty::presentation::PresentationClass::Focused;
 
 #[test]
+fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
+    use super::super::{BufferPoint, BufferSelection};
+
+    let point = |(line, column)| BufferPoint { line, column };
+    for (anchor, focus, rectangular, expected) in [
+        ((2, 3), (0, 1), false, "bcdefghijklmnop"),
+        ((1, 3), (1, 1), false, "hij"),
+        ((0, 3), (2, 1), true, "bcd\nhij\nnop"),
+        ((2, 1), (0, 3), true, "bcd\nhij\nnop"),
+        ((2, 3), (0, 1), true, "bcd\nhij\nnop"),
+    ] {
+        let mut model = NativeModel::new(6, 4, None, false).unwrap();
+        model.terminal.write(b"abcdefghijklmnopqr");
+        model
+            .intent(NativeIntent::Selection {
+                selection: Some(BufferSelection {
+                    anchor: point(anchor),
+                    focus: point(focus),
+                    rectangular,
+                }),
+                seq: 2,
+            })
+            .unwrap();
+        // An older clear may arrive between pointer input and the next frame.
+        model
+            .intent(NativeIntent::Selection {
+                selection: None,
+                seq: 1,
+            })
+            .unwrap();
+        let (frame, _) = model.metadata().unwrap();
+        assert_eq!(frame["selectionSeq"], 2);
+        assert_eq!(
+            frame["selection"],
+            json!({
+                "anchor": {"line": anchor.0, "column": anchor.1},
+                "focus": {"line": focus.0, "column": focus.1},
+                "rectangular": rectangular,
+            })
+        );
+        let copied = model
+            .intent(NativeIntent::Text {
+                anchor: point(anchor),
+                focus: point(focus),
+                rectangular: Some(rectangular),
+            })
+            .unwrap();
+        assert_eq!(copied.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn semantic_events_survive_partial_delivery_and_retire_after_final_ack() {
     let mut model = NativeModel::new(12, 4, None, false).unwrap();
     let queue = OutputQueue::new(None);

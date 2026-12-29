@@ -14,6 +14,10 @@
   outline: none;
 }
 
+.slider:focus-visible {
+  --thumb-ring: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
 .slider::-webkit-slider-runnable-track {
   height: 0.5rem;
   border-radius: 9999px;
@@ -47,12 +51,10 @@
   transition: box-shadow var(--dur-fast);
 }
 
-.slider::-webkit-slider-thumb:hover,
-.slider:focus-visible::-webkit-slider-thumb {
+.slider::-webkit-slider-thumb:hover {
   --thumb-ring: 0 0 0 4px color-mix(in oklab, var(--ring) 30%, transparent);
 }
 
-.slider::-moz-range-thumb:hover,
-.slider:focus-visible::-moz-range-thumb {
+.slider::-moz-range-thumb:hover {
   --thumb-ring: 0 0 0 4px color-mix(in oklab, var(--ring) 30%, transparent);
 }

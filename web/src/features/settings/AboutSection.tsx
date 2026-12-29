@@ -2,12 +2,19 @@ import { commands, type UpdaterSnapshot_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
-import { GithubIcon, Globe02Icon } from "@hugeicons/core-free-icons";
+import {
+  Alert02Icon,
+  GithubIcon,
+  Globe02Icon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { arch, platform } from "@tauri-apps/plugin-os";
-import { createSignal, onSettled, Show } from "solid-js";
-import { SectionHeader, useSettings } from "./form";
+import { createSignal, onSettled } from "solid-js";
+import { SettingGroup, SettingRow, useSettings } from "./form";
+import { showWelcome } from "./showWelcome";
+
 const REPO_URL = "https://github.com/crynta/terax-ai";
 const WEBSITE = "https://terax.app";
 
@@ -20,7 +27,7 @@ const PLATFORM_LABEL: Record<string, string> = {
   freebsd: "FreeBSD",
 };
 
-export function AboutSection() {
+export function AboutGroups() {
   const [version, setVersion] = createSignal("");
   const [name, setName] = createSignal("Terax");
   const [build, setBuild] = createSignal("");
@@ -31,13 +38,15 @@ export function AboutSection() {
     const update = status();
     switch (update?.kind) {
       case "uptodate":
-        return "You're up to date";
+        return "Check again";
       case "error":
-        return "Check failed — retry";
+        return "Try again";
       case "checking":
-        return "Checking…";
+        return "Checking";
       case "downloading":
-        return "Downloading…";
+        return "Downloading";
+      case "waiting":
+        return "Restart now";
       case "ready":
         return "Restart to install";
       case "available":
@@ -50,7 +59,29 @@ export function AboutSection() {
   };
   const errorMessage = () => {
     const update = status();
-    return update?.kind === "error" ? update.message : undefined;
+    return update?.kind === "error"
+      ? `Could not check for updates. ${update.message}`
+      : undefined;
+  };
+  const state = () => {
+    const update = status();
+    const installed = version() ? `Terax ${version()}` : "Terax";
+    switch (update?.kind) {
+      case "uptodate":
+        return `${installed} is the newest version.`;
+      case "available":
+        return `${installed} is installed. Version ${update.update.version} is ready.`;
+      case "manual-available":
+        return `${installed} is installed. Version ${update.info.version} is out.`;
+      case "downloading":
+        return `Downloading the new version ${progress() ?? ""}`.trim();
+      case "waiting":
+        return "The new version is ready. Terax restarts when nothing would be lost.";
+      case "ready":
+        return "Restart Terax to finish the update.";
+      default:
+        return `${installed} is installed.`;
+    }
   };
   const progress = () => {
     const update = status();
@@ -62,6 +93,7 @@ export function AboutSection() {
       const update = status();
       if (update?.kind === "available")
         return commands.updaterDownloadAndInstall();
+      if (update?.kind === "waiting") return commands.updaterRestartNow();
       if (update?.kind === "manual-available")
         return openUrl(update.info.releaseUrl);
       return commands.updaterCheckNow();
@@ -79,99 +111,72 @@ export function AboutSection() {
       }
     });
   });
+  const link = (label: string, icon: typeof GithubIcon, url: string) => (
+    <Button
+      variant="ghost"
+      size="sm"
+      class="text-[12px]"
+      onClick={() => form.submit(() => openUrl(url))}
+    >
+      <Icon icon={icon} size={13} strokeWidth={1.75} />
+      {label}
+    </Button>
+  );
   return (
-    <div class="flex flex-col gap-6">
-      <SectionHeader title="About" description="" />
-
-      <div class="flex items-center gap-4 rounded-xl border border-border/60 bg-card/60 p-5">
-        <img src="/logo.png" alt="" class="size-12" draggable={false} />
-        <div class="flex min-w-0 flex-col">
-          <span class="text-[15px] font-semibold tracking-tight">{name()}</span>
-          <span class="text-[11px] text-muted-foreground">
-            Open-source AI-native terminal emulator
+    <SettingGroup title="Updates and about">
+      <SettingRow
+        setting="updates"
+        description={state()}
+        error={errorMessage()}
+      >
+        <Button
+          size="sm"
+          variant={
+            status()?.kind === "available" ||
+            status()?.kind === "manual-available"
+              ? "default"
+              : "outline"
+          }
+          onClick={onUpdateClick}
+          disabled={
+            !status() ||
+            ["checking", "downloading", "ready"].includes(status()?.kind ?? "")
+          }
+        >
+          {checkLabel()}
+        </Button>
+      </SettingRow>
+      <SettingRow
+        setting="about"
+        label={
+          <span class="flex items-center gap-2.5">
+            <img src="/logo.png" alt="" class="size-6" draggable={false} />
+            {name()}
           </span>
-          <span class="mt-1 font-mono text-[11px] text-muted-foreground">
-            v{version() || "—"}
+        }
+        description={
+          <span class="select-text">
+            {build() ? `${build()} · v${version()}` : `v${version()}`} ·
+            app.crynta.terax · Apache 2.0
           </span>
-        </div>
-      </div>
-
-      <dl class="grid grid-cols-[110px_1fr] gap-y-2.5 text-[12px]">
-        <dt class="text-muted-foreground">Build</dt>
-        <dd class="font-mono text-[11.5px]">
-          {build() ? `${build()} · v${version()}` : `v${version()}`}
-        </dd>
-
-        <dt class="text-muted-foreground">Bundle ID</dt>
-        <dd class="font-mono text-[11.5px]">app.crynta.terax</dd>
-
-        <dt class="text-muted-foreground">License</dt>
-        <dd>Apache 2.0</dd>
-
-        <dt class="text-muted-foreground">Source code</dt>
-        <dd>
-          <button
-            type="button"
-            onClick={() => form.submit(() => openUrl(REPO_URL))}
-            class="inline-flex items-center gap-1.5 rounded-md text-[12px] underline-offset-2 hover:text-foreground hover:underline"
-          >
-            <Icon icon={GithubIcon} size={12} strokeWidth={1.75} />
-            crynta/terax-ai
-          </button>
-        </dd>
-        <dt class="text-muted-foreground">Website</dt>
-        <dd>
-          <button
-            type="button"
-            onClick={() => form.submit(() => openUrl(WEBSITE))}
-            class="inline-flex items-center gap-1.5 rounded-md text-[12px] underline-offset-2 hover:text-foreground hover:underline"
-          >
-            <Icon icon={Globe02Icon} size={12} strokeWidth={1.75} />
-            terax.app
-          </button>
-        </dd>
-      </dl>
-
-      <div class="flex flex-col gap-1.5">
-        <div class="flex gap-2">
-          <Button
-            size="sm"
-            onClick={onUpdateClick}
-            disabled={
-              !status() ||
-              ["checking", "downloading", "ready"].includes(
-                status()?.kind ?? "",
-              )
-            }
-          >
-            {checkLabel()}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => form.submit(() => openUrl(REPO_URL))}
-            class="gap-1.5"
-          >
-            <Icon icon={GithubIcon} size={12} strokeWidth={1.75} />
-            View on GitHub
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => form.submit(() => openUrl(`${REPO_URL}/issues/new`))}
-          >
-            Report an issue
-          </Button>
-        </div>
-        <Show when={errorMessage()}>
-          <p class="font-mono text-[10.5px] break-all text-destructive/80">
-            {errorMessage()}
-          </p>
-        </Show>
-        <Show when={progress()}>
-          <p class="text-[11px] text-muted-foreground">{progress()}</p>
-        </Show>
-      </div>
-    </div>
+        }
+        below={
+          <div class="-ml-3 flex flex-wrap">
+            <Button
+              variant="ghost"
+              size="sm"
+              class="text-[12px]"
+              onClick={() => form.submit(() => showWelcome("updated"))}
+            >
+              <Icon icon={SparklesIcon} size={13} strokeWidth={1.75} />
+              What's new
+            </Button>
+            {link("Source code", GithubIcon, REPO_URL)}
+            {link("Website", Globe02Icon, WEBSITE)}
+            {link("Report a problem", Alert02Icon, `${REPO_URL}/issues/new`)}
+          </div>
+        }
+      />
+    </SettingGroup>
   );
 }

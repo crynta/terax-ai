@@ -57,7 +57,8 @@ export type ShellEditorOptions = {
   fontSize: number;
   fontWeight: string;
   placeholderText?: string;
-  onSubmit: (text: string) => void;
+  /** Clear the draft only when the session accepts the command. */
+  onSubmit: (text: string) => boolean;
   onInterrupt: () => void;
   /** Escape with no completion open; return true when handled. */
   onEscape?: () => boolean;
@@ -75,9 +76,9 @@ export type ShellEditorOptions = {
   onPasteTargetChange?: () => void;
 };
 
-/** The empty-input hint; `hint` is the shortcut that switches to the AI input. */
+/** The empty-input hint; `hint` is the shortcut that opens the chat. */
 export const shellPlaceholder = (hint: string) =>
-  `Run a command  -  ↑ history  ${hint} switch to AI`;
+  `Run a command  -  ↑ history  ${hint} ask Terax`;
 
 export type ShellEditorHandle = {
   readonly view: EditorView;
@@ -395,8 +396,7 @@ export function createShellEditor(opts: ShellEditorOptions): ShellEditorHandle {
           if (view.state.readOnly) return false;
           const text = view.state.doc.toString();
           if (!text.trim()) return true;
-          opts.onSubmit(text);
-          clear(view);
+          if (opts.onSubmit(text)) clear(view);
           return true;
         },
       },

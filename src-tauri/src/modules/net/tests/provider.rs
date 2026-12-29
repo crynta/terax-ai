@@ -1,4 +1,6 @@
-use super::{build_client, profile_redirect, ClientKey, Profile, RedirectDecision};
+use super::{
+    build_client, profile_redirect, reached_directly, ClientKey, Profile, RedirectDecision,
+};
 use reqwest::Url;
 
 #[test]
@@ -34,7 +36,22 @@ fn credentials_and_request_bodies_stay_on_the_configured_origin() {
 }
 
 #[test]
-fn provider_client_disables_proxy_and_uses_an_inactivity_timeout() {
+fn a_proxy_never_sees_a_local_model_or_an_address_someone_entered() {
+    let direct = |profile, ips: &[&str]| {
+        let ips: Vec<_> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
+        reached_directly(&ClientKey::new(profile, "example.test", &ips, true))
+    };
+    assert!(!direct(Profile::Provider, &[]));
+    assert!(!direct(Profile::Voice, &[]));
+    assert!(!direct(Profile::Stream, &["8.8.8.8"]));
+    assert!(direct(Profile::Provider, &["8.8.8.8"]));
+    assert!(direct(Profile::Voice, &["127.0.0.1"]));
+    assert!(direct(Profile::Stream, &["192.168.1.4"]));
+    assert!(direct(Profile::Ping, &["127.0.0.1"]));
+}
+
+#[test]
+fn an_entered_address_is_reached_directly_with_an_inactivity_timeout() {
     let client = build_client(&ClientKey::new(
         Profile::Provider,
         "example.test",
