@@ -6,7 +6,9 @@ import type {
 import { createPaneFind } from "@/features/search/paneFind";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+
+beforeAll(() => import("../FindBar"));
 
 afterEach(cleanup);
 
