@@ -315,22 +315,46 @@ fn resolve_separate_main(
     {
         return;
     }
-    let verified = std::fs::canonicalize(main.location())
-        .ok()
-        .and_then(|common| {
-            let mut candidates = registry.explicit_roots().into_iter().filter(|path| {
-                path.to_str().is_some() && paths::main_checkout(path, &common).is_ok()
-            });
-            let first = candidates.next()?;
-            candidates.next().is_none().then_some(first)
-        });
-    if let Some(root) = verified {
-        main.path = super::utils::display_path(&root);
+    if let Some(path) = separate_main_root(registry, repo, main.location()) {
+        main.path = path;
     } else {
         main.exists = false;
         main.access_error =
             Some("Cannot identify the main checkout. Open its folder in Terax.".into());
     }
+}
+
+fn separate_main_root(
+    registry: &WorkspaceRegistry,
+    repo: &ResolvedGitDirectory,
+    admin: &Path,
+) -> Option<String> {
+    // A copy of the main .git file can point here too. Ask Git which
+    // checkout the shared directory names before trusting a workspace root.
+    let git_dir = format!("--git-dir={}", admin.to_str()?);
+    let output = inspect_local(
+        repo,
+        os_args([git_dir.as_str(), "rev-parse", "--show-toplevel"]),
+        None,
+        super::types::MAX_OUTPUT_BYTES,
+    )
+    .ok()?;
+    if !probe_conclusive(&output) {
+        return None;
+    }
+    let top = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .strip_suffix('\n')?;
+    // Without core.worktree, --git-dir defaults to the current directory.
+    if paths::same(Path::new(top), &repo.local_path) {
+        return None;
+    }
+    let root = registry
+        .explicit_roots()
+        .into_iter()
+        .find(|root| paths::same(root, Path::new(top)))?;
+    paths::main_checkout(&root, &std::fs::canonicalize(admin).ok()?).ok()?;
+    Some(super::utils::display_path(&root))
 }
 
 pub fn list(

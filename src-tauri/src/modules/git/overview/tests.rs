@@ -138,6 +138,17 @@ async fn separate_git_directory_from_a_linked_root_needs_one_verified_main_check
         "{entries:?}"
     );
     assert!(!registry.is_authorized(&fs::canonicalize(&repo.root).unwrap()));
+
+    let copy = base.join("copied checkout");
+    fs::create_dir(&copy).unwrap();
+    fs::copy(repo.root.join(".git"), copy.join(".git")).unwrap();
+    registry.authorize(&copy).unwrap();
+    let (_, entries) = listing();
+    assert!(!entries[0].exists && entries[0].access_error.is_some());
+
+    repo.git(&["config", "core.worktree", &repo.path()]);
+    let (_, entries) = listing();
+    assert!(!entries[0].exists && entries[0].access_error.is_some());
     registry.authorize(&repo.root).unwrap();
     let (source, entries) = listing();
     assert!(paths::same(Path::new(&entries[0].path), &repo.root));
@@ -160,10 +171,7 @@ async fn separate_git_directory_from_a_linked_root_needs_one_verified_main_check
     assert_eq!(details.worktrees[0].changes.as_ref().unwrap().untracked, 1);
     assert!(!registry.is_authorized(&common));
 
-    let ambiguous = base.join("second candidate");
-    fs::create_dir(&ambiguous).unwrap();
-    fs::copy(repo.root.join(".git"), ambiguous.join(".git")).unwrap();
-    registry.authorize(&ambiguous).unwrap();
+    repo.git(&["config", "--unset", "core.worktree"]);
     let (_, rows) = listing();
     assert!(!rows[0].exists && rows[0].access_error.is_some());
 }
