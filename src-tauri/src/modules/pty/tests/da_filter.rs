@@ -513,11 +513,32 @@ fn cancelled_streamed_sets_leave_the_theme_unchanged() {
     }
 }
 
+fn streamed_palette() -> Vec<u8> {
+    let mut prefix = b"\x1b]4".to_vec();
+    for index in 0..32 {
+        prefix.extend_from_slice(format!(";{index};#abcdef").as_bytes());
+    }
+    prefix
+}
+
 #[test]
-fn a_swallowed_query_cancels_the_streamed_string_in_the_model() {
-    let mut prefix = b"\x1b]4;1;".to_vec();
-    prefix.extend(std::iter::repeat_n(b'x', HOLD_MAX));
-    let expected = [prefix.as_slice(), b"\x18text"].concat();
+fn a_long_palette_update_hands_both_ranges_back_to_the_model() {
+    let prefix = streamed_palette();
+    for end in [b"\x07".as_slice(), b"\x1b\\", b""] {
+        let input = [prefix.as_slice(), end, b"\x1b]4;1;?\x07\x1b]4;31;?\x07"].concat();
+        for size in [1, 7, HOLD_MAX, input.len()] {
+            let (mut filter, _) = themed();
+            let (out, replies) = run_chunked(&mut filter, &input, size);
+            assert_eq!(out, input);
+            assert!(replies.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_swallowed_query_finishes_the_streamed_string_in_the_model() {
+    let prefix = streamed_palette();
+    let expected = [prefix.as_slice(), b"\x1b\\text"].concat();
     for (query, reply) in [
         (
             b"\x1b]11;?\x07".as_slice(),
@@ -531,7 +552,10 @@ fn a_swallowed_query_cancels_the_streamed_string_in_the_model() {
             let (out, replies) = run_chunked(&mut filter, &input, size);
             assert_eq!(out, expected);
             assert_eq!(replies, reply);
-            assert_eq!(state.diverged(), 0);
+            assert_eq!(
+                state.diverged(),
+                diverged::PALETTE_THEMED | diverged::PALETTE_EXTENDED
+            );
         }
     }
 }
@@ -560,7 +584,7 @@ fn a_streamed_reset_clears_the_divergence_at_the_terminator() {
     assert_eq!(state.diverged(), diverged::BACKGROUND);
 
     let mut reset = b"\x1b]111;".to_vec();
-    reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    reset.extend(std::iter::repeat_n(b';', HOLD_MAX));
     reset.push(BEL);
     let (out, _) = run(&mut f, &reset);
     assert_eq!(out, reset);
@@ -575,7 +599,7 @@ fn a_streamed_reset_ended_by_st_still_clears() {
     let (mut f, state) = themed();
     run(&mut f, b"\x1b]11;rgb:ff/00/00\x07");
     let mut reset = b"\x1b]111;".to_vec();
-    reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    reset.extend(std::iter::repeat_n(b';', HOLD_MAX));
     reset.extend_from_slice(b"\x1b\\");
     run(&mut f, &reset);
     assert_eq!(state.diverged(), 0);
@@ -583,11 +607,11 @@ fn a_streamed_reset_ended_by_st_still_clears() {
 
 #[test]
 fn an_aborted_streamed_reset_keeps_the_divergence() {
-    for end in [&b"\x18\x07"[..], &b"\x1b[1;31m"[..]] {
+    for end in [&b"\x18\x07"[..], &b"\x1a\x07"[..]] {
         let (mut f, state) = themed();
         run(&mut f, b"\x1b]11;rgb:ff/00/00\x07");
         let mut reset = b"\x1b]111;".to_vec();
-        reset.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+        reset.extend(std::iter::repeat_n(b';', HOLD_MAX));
         reset.extend_from_slice(end);
         let (out, replies) = run(&mut f, &reset);
         assert_eq!(out, reset);
@@ -598,6 +622,20 @@ fn an_aborted_streamed_reset_keeps_the_divergence() {
         let (out, replies) = run(&mut f, query);
         assert_eq!(out, query, "{end:?}");
         assert!(replies.is_empty(), "{end:?}");
+    }
+}
+
+#[test]
+fn a_reset_with_nonempty_parameters_leaves_the_override_in_place() {
+    for padding in [0, HOLD_MAX] {
+        let mut input = b"\x1b]11;#abcdef\x07\x1b]111;".to_vec();
+        input.extend(std::iter::repeat_n(b';', padding));
+        input.extend_from_slice(b"x;\x07\x1b]11;?\x07");
+        let (mut filter, state) = themed();
+        let (out, replies) = run_chunked(&mut filter, &input, 7);
+        assert_eq!(out, input);
+        assert!(replies.is_empty());
+        assert_eq!(state.diverged(), diverged::BACKGROUND);
     }
 }
 
@@ -655,7 +693,7 @@ fn streamed_colour_state_matches_at_every_chunk_size() {
     input.push(BEL);
     input.extend_from_slice(b"\x1b]11;?\x07");
     input.extend_from_slice(b"\x1b]111;");
-    input.extend(std::iter::repeat_n(b'x', HOLD_MAX));
+    input.extend(std::iter::repeat_n(b';', HOLD_MAX));
     input.push(BEL);
     let query = b"\x1b]11;?\x07";
     input.extend_from_slice(query);

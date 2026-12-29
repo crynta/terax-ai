@@ -313,8 +313,11 @@ impl DaFilter {
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
+                        // ESC finishes the OSC in Ghostty. If the next query is
+                        // consumed here, the model still needs that terminator.
                         self.interrupted_osc =
-                            self.osc_tail.take().is_some() && matches!(b, b']' | LBRACKET);
+                            self.osc_tail.is_some() && matches!(b, b']' | LBRACKET);
+                        self.end_osc_tail();
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -359,7 +362,7 @@ impl DaFilter {
                 } else if self.hold == COLOR_SCHEME_QUERY {
                     if let Some(colors) = self.colors.snapshot() {
                         if self.interrupted_osc {
-                            out.push(CAN);
+                            out.extend_from_slice(&[ESC, b'\\']);
                         }
                         respond(colors.scheme().report());
                         self.sentinel = true;
@@ -407,7 +410,7 @@ impl DaFilter {
             respond,
         );
         if std::mem::take(&mut self.interrupted_osc) && swallowed {
-            out.push(CAN);
+            out.extend_from_slice(&[ESC, b'\\']);
         }
         if !swallowed {
             out.extend_from_slice(&self.hold);
@@ -450,6 +453,7 @@ enum OscTailKind {
     PaletteSpec(Option<u8>),
     PaletteReset,
     DynamicReset(u8),
+    InvalidReset,
 }
 
 impl OscTail {
@@ -505,7 +509,10 @@ impl OscTail {
                     self.changed |= diverged::PALETTE_THEMED;
                 }
             }
-            OscTailKind::DynamicReset(_) => {}
+            OscTailKind::DynamicReset(_) if !text.is_empty() => {
+                self.kind = OscTailKind::InvalidReset;
+            }
+            OscTailKind::DynamicReset(_) | OscTailKind::InvalidReset => {}
         }
         self.len = 0;
     }
@@ -572,7 +579,10 @@ fn answer_osc<F: FnMut(&[u8])>(
             false
         }
         b"110" | b"111" | b"112" => {
-            colors.clear_diverged(diverged::dynamic(number[2] - b'0' + 10));
+            // Ghostty ignores a dynamic reset with a nonempty parameter.
+            if args.is_none_or(|fields| fields.iter().all(|&b| b == b';')) {
+                colors.clear_diverged(diverged::dynamic(number[2] - b'0' + 10));
+            }
             false
         }
         _ => false,
