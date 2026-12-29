@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "activeId": "default",
+  "spaces": [
+    {
+      "id": "default",
+      "name": "Default",
+      "root": "D:/sample",
+      "env": { "kind": "local" },
+      "createdAt": 1785493600000.0,
+      "updatedAt": 1785493600000.0
+    },
+    {
+      "id": "sp-1",
+      "name": "Build",
+      "root": "/sample",
+      "env": { "kind": "wsl", "distro": "Ubuntu" },
+      "createdAt": 1785493601000.0,
+      "updatedAt": 1785493601000.0
+    }
+  ],
+  "state:default": {
+    "activeTabIndex": 1,
+    "tabs": [
+      { "kind": "terminal", "tree": { "kind": "leaf", "cwd": "D:/sample", "active": true }, "customTitle": "Tests" },
+      { "kind": "editor", "path": "D:/sample/notes.md" }
+    ],
+    "tabGroups": [{ "tabIndexes": [0, 1], "activeTabIndex": 1 }]
+  },
+  "state:sp-1": {
+    "activeTabIndex": 0,
+    "tabs": [
+      { "kind": "terminal", "tree": { "kind": "leaf", "cwd": "/sample/src", "active": true }, "blocks": true }
+    ]
+  }
+}
