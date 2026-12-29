@@ -1,3 +1,4 @@
+export { setTerminalPage } from "./lib/ptyPage";
 export { terminalDiagnosticsEnabled } from "./terminalDiagnosticsEnabled";
 export type { createTerminalFeature } from "./terminalFeature";
 

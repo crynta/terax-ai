@@ -83,7 +83,10 @@ fn check_export(builder: tauri_specta::Builder<tauri::Wry>, filename: &str) {
             ", class: PresentationClass,",
             ", presentation: PresentationClass,",
         )
-        .replace("{ ids, class, seq }", "{ ids, class: presentation, seq }");
+        .replace(
+            "{ ids, class, seq, page }",
+            "{ ids, class: presentation, seq, page }",
+        );
     if std::env::var("TERAX_UPDATE_BINDINGS").as_deref() == Ok("1") {
         fs::write(&committed, generated).expect("update committed TypeScript bindings");
     } else {

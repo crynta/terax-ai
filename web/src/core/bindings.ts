@@ -6,7 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: PtyPane | null, presentation: PtyOpenPresentation | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
+	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: PtyPane_Deserialize | null, presentation: PtyOpenPresentation | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
 	ptyNativeTick: (ids: number[], refresh: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_tick", { ids, refresh }, options),
 	ptyNativeIntent: (id: number, intent: NativeIntent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pty_native_intent", { id, intent }, options),
 	ptyNativeInput: (id: number, input: NativeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_input", { id, input }, options),
@@ -17,14 +17,14 @@ export const commands = {
 	 *  even though the custom protocol is reachable from any frame. Reopening
 	 *  supersedes the previous stream and detaches its terminals.
 	 */
-	ptyStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", undefined, options),
+	ptyStreamOpen: (page: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("pty_stream_open", { page }, options),
 	settingsUpdate: (patch: SettingsPatch_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("settings_update", { patch, durable }, options),
 	settingsReset: (keys: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_reset", { keys }, options),
 	settingsSetLspActivation: (id: string, value: LspActivation | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_set_lsp_activation", { id, value }, options),
 	themesCustomSave: (theme: Theme_Deserialize, durable: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_save", { theme, durable }, options),
 	themesCustomGet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<Theme_Serialize | null>("themes_custom_get", { id }, options),
 	themesCustomDelete: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("themes_custom_delete", { id }, options),
-	workspaceBoot: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_boot", undefined, options),
+	workspaceBoot: (options?: InvokeOptions) => __TAURI_INVOKE<number>("workspace_boot", undefined, options),
 	workspaceCommand: (command: WorkspaceCommand_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_command", { command }, options),
 	workspaceSwitchEnvironment: (spaceId: string, env: WorkspaceEnv, options?: InvokeOptions) => __TAURI_INVOKE<number[]>("workspace_switch_environment", { spaceId, env }, options),
 	workspacePane: (tabId: number, action: PaneAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<number | null>("workspace_pane", { tabId, action }, options),
@@ -112,7 +112,7 @@ export const commands = {
 	 *  arrivals only if the webview delivered separate requests in order, and
 	 *  would put every report on the main thread for nothing.
 	 */
-	ptySetPresentation: (ids: number[], presentation: PresentationClass, seq: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_presentation", { ids, class: presentation, seq }, options),
+	ptySetPresentation: (ids: number[], presentation: PresentationClass, seq: number, page: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_presentation", { ids, class: presentation, seq, page }, options),
 	/**
 	 *  Pushes the terminal's theme so colour queries (`OSC 4/10/11/12`,
 	 *  `CSI ? 996 n`) are answered by the reader without a webview round trip.
@@ -120,7 +120,7 @@ export const commands = {
 	ptySetColors: (id: number, colors: TerminalColors, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_set_colors", { id, colors }, options),
 	ptyDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<PtyDiagnostics_Serialize>("pty_diagnostics", undefined, options),
 	ptyResize: (id: number, cols: number, rows: number, pixelWidth: number | null, pixelHeight: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_resize", { id, cols, rows, pixelWidth, pixelHeight }, options),
-	ptyClose: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_close", { id }, options),
+	ptyClose: (id: number, page: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_close", { id, page }, options),
 	ptyCloseAll: (options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_close_all", undefined, options),
 	ptyHasForegroundProcess: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_process", { id }, options),
 	ptyHasForegroundJob: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pty_has_foreground_job", { id }, options),
@@ -3034,7 +3034,13 @@ export type PtyDiagnostics_Serialize = {
 export type PtyOpenPresentation = PresentationClass | { class: PresentationClass; nativeVt: boolean };
 
 /**  Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab. */
-export type PtyPane = number | { leafId: number; tabId: number };
+export type PtyPane = PtyPane_Serialize | PtyPane_Deserialize;
+
+/**  Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab. */
+export type PtyPane_Deserialize = number | { leafId: number; tabId: number; page?: number | null };
+
+/**  Legacy callers pass the leaf alone. The workspace-aware shell also supplies its tab. */
+export type PtyPane_Serialize = number | { leafId: number; tabId: number; page: number | null };
 
 export type PtySessionDiagnostics = {
 	id: number,

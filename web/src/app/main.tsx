@@ -1,5 +1,5 @@
 import { installWindowErrorLogging } from "@/core/windowErrors";
-import { loadTerminalFeature } from "@/features/terminal";
+import { loadTerminalFeature, setTerminalPage } from "@/features/terminal";
 import "@/app/styles/globals.css";
 import { App } from "@/app/App";
 import { commands } from "@/core/commands";
@@ -20,8 +20,7 @@ async function start(root: HTMLElement) {
     void migratePalette().catch((error) =>
       console.error("Could not migrate palette and updater history", error),
     );
-    await commands.ptyCloseAll().catch(console.error);
-    await commands.workspaceBoot();
+    setTerminalPage(await commands.workspaceBoot());
   }
   const terminals = native
     ? (await loadTerminalFeature()).createTerminalFeature

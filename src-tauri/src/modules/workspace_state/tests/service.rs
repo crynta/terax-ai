@@ -337,6 +337,22 @@ fn workspace_write_creates_its_store_directory_and_replaces_existing_content() {
 }
 
 #[test]
+fn reload_only_reconnects_warm_terminal_tabs() {
+    let model = session("unused".into()).model;
+    let target = |workspace: &Workspace| {
+        let tab = &workspace.spaces()[0].tabs[0];
+        let TabKind::Terminal(terminal) = &tab.kind else {
+            panic!()
+        };
+        can_reconnect(workspace, tab.id, terminal.active_leaf_id)
+    };
+    assert!(target(&model));
+    let bytes = persistence::save_workspace(&model).unwrap();
+    let restored = persistence::load_workspace(&bytes).unwrap();
+    assert!(!target(&restored));
+}
+
+#[test]
 fn control_caller_stays_in_its_inactive_space() {
     let mut session = session("unused".into());
     let original = &session.model.spaces()[0];
@@ -378,6 +394,7 @@ fn control_caller_stays_in_its_inactive_space() {
         )
         .unwrap();
 
+    assert!(can_reconnect(&session.model, caller_tab_id, pane));
     let matched = resolve_control_context(&session.model, Some(pane)).unwrap();
     assert_eq!(matched.space_id, caller_space);
     assert_eq!(matched.tab_id, Some(caller_tab_id));

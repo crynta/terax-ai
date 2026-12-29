@@ -136,6 +136,35 @@ describe("native terminal model", () => {
     }
   });
 
+  it("continues the native selection sequence on a fresh page", () => {
+    const send = vi.fn(() => true);
+    const model = new NativeTerminalModel(
+      { backend: "ghostty-webgpu", cols: 1, rows: 1 },
+      send,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+    );
+    model.apply({
+      ...decodeNativeFrame(wireFrame(0, true, "A")),
+      metadata: {
+        modes: [],
+        history: 0,
+        offset: 0,
+        origin: 0,
+        kittyFlags: 0,
+        selection: null,
+        selectionSeq: 7,
+      },
+    });
+    model.setSelection(null);
+    expect(send).toHaveBeenLastCalledWith({
+      kind: "selection",
+      selection: null,
+      seq: 8,
+    });
+  });
+
   it("only falls back to cached selection text if the whole range is visible", async () => {
     const read = vi.fn(async (): Promise<string | null> => null);
     const model = new NativeTerminalModel(

@@ -407,3 +407,26 @@ fn only_the_first_bytes_and_the_immediate_threshold_poke_the_hub() {
     assert!(queue.push(&[4; 100]));
     assert!(!pokes());
 }
+
+#[cfg(feature = "native-vt")]
+#[test]
+fn the_exit_deadline_releases_only_a_native_session_still_waiting_for_its_page() {
+    for claimed in [false, true] {
+        let queue = OutputQueue::new(None);
+        queue.enable_native();
+        assert!(queue.set_waiting_for_page(true));
+        queue.finish_reading();
+        queue.begin_exit(Duration::ZERO);
+        queue.set_exit_code(0);
+        if claimed {
+            // The workspace accepted the claim but the hub has not yet rebound it.
+            assert!(queue.set_waiting_for_page(false));
+        }
+        assert!(matches!(
+            queue.check_deadline(Instant::now()),
+            Deadline::Expired
+        ));
+        assert_eq!(queue.summary().finished, !claimed);
+        assert_eq!(queue.summary().exit_ready(), claimed);
+    }
+}

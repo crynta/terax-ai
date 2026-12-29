@@ -255,3 +255,75 @@ fn occlusion_discards_pending_native_chunks_and_show_requests_a_single_full_fram
     harness.step();
     assert_eq!(harness.frames(), [(1, format!("native@{sent}+16"))]);
 }
+
+#[test]
+fn a_new_page_cannot_attach_a_retained_native_session_before_rebinding() {
+    let mut harness = Harness::new();
+    let old = harness.open();
+    let queue = register_native(&mut harness, PresentationClass::Focused);
+    harness.attach(old, &[1]);
+    harness.frames();
+    let stale = queue.begin_native_capture(false, harness.now).unwrap();
+    harness.poll(old, &[]);
+
+    harness.core.apply(
+        Command::ResetWebview {
+            label: harness.label(),
+        },
+        harness.now,
+    );
+    assert_eq!(harness.responses()[0].0, STATUS_GONE);
+    let new = harness.open();
+    assert_eq!(
+        harness.request(Endpoint::Poll, old, &[]),
+        Some(STATUS_FORBIDDEN)
+    );
+    assert!(queue
+        .commit_native(stale, vec![1; 8], harness.now)
+        .is_none());
+    harness.attach(new, &[1]);
+    assert_eq!(harness.frames(), []);
+    assert!(queue.begin_native_capture(true, harness.now).is_none());
+}
+
+#[test]
+fn rebinding_native_output_restarts_presentation_order_at_the_sent_offset() {
+    let mut h = Harness::new();
+    let old = h.open();
+    let queue = register_native(&mut h, PresentationClass::Focused);
+    h.report(&[1], PresentationClass::Focused, 50);
+    h.attach(old, &[1]);
+    h.frames();
+    let first = queue.begin_native_capture(false, h.now).unwrap();
+    queue.commit_native(first, vec![1; 20], h.now).unwrap();
+    h.poll(old, &[]);
+    assert_eq!(h.frames(), [(1, "native@0+20".into())]);
+
+    h.core
+        .apply(Command::ResetWebview { label: h.label() }, h.now);
+    let new = h.open();
+    h.core.apply(
+        Command::Rebind {
+            id: 1,
+            label: h.label(),
+            class: PresentationClass::Hidden,
+        },
+        h.now,
+    );
+    h.attach(new, &[1]);
+    assert!(h.frames().is_empty());
+    h.report(&[1], PresentationClass::Focused, 1);
+    h.step();
+    assert_eq!(h.frames(), [(1, "reset@20".into()), (1, "dirty".into())]);
+
+    let refresh = queue.begin_native_capture(false, h.now).unwrap();
+    assert!(refresh.full);
+    queue.commit_native(refresh, vec![2; 16], h.now).unwrap();
+    h.poll(new, &[]);
+    assert_eq!(h.frames(), [(1, "native@20+16".into())]);
+    queue.finish_reading();
+    queue.begin_exit(Duration::from_secs(30));
+    queue.set_exit_code(0);
+    h.poll(new, &[ack(1, 36)]);
+    assert_eq!(h.frames(), [(1, "exit 0".into())]);
+}

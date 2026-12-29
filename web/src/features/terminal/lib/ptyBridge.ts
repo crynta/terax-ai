@@ -1,3 +1,4 @@
+import type { WorkspaceEnv } from "@/core/commands";
 import type { TerminalGpuTheme } from "@/features/terminal/ghostty/gpu/terminalVisuals";
 import { NativeTerminalInitializationError } from "@/features/terminal/ghostty/initializeTerminalCore";
 import {
@@ -17,8 +18,8 @@ import {
   unbindLeafPty,
 } from "@/features/terminal/lib/ptyPresentation";
 import { tokenBytes } from "@/features/terminal/lib/ptyWire";
-import type { WorkspaceEnv } from "@/core/commands";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { terminalPage } from "./ptyPage";
 
 const textEncoder = new TextEncoder();
 const receivers = new Map<number, PtyOutputReceiver>();
@@ -109,7 +110,7 @@ export type PtySession = {
   requestNativeRefresh?: () => void;
 };
 
-type PtyPane = number | { leafId: number; tabId: number };
+type PtyPane = number | { leafId: number; tabId: number; page?: number | null };
 
 type PtyOpenArgs = {
   cols: number;
@@ -136,10 +137,10 @@ type PtyIpc = {
 
 const legacyIpc: PtyIpc = {
   open: (args) => invoke("pty_open", args),
-  streamOpen: () => invoke("pty_stream_open"),
+  streamOpen: () => invoke("pty_stream_open", { page: terminalPage }),
   resize: (id, cols, rows) => invoke("pty_resize", { id, cols, rows }),
   setColors: (id, colors) => invoke("pty_set_colors", { id, colors }),
-  close: (id) => invoke("pty_close", { id }),
+  close: (id) => invoke("pty_close", { id, page: terminalPage }),
 };
 
 type PtyBridgeServices = {
@@ -223,7 +224,10 @@ export function createPtyBridge(deps: PtyBridgeServices) {
         workspace: deps.getWorkspace(paneId),
         blocks: blocks ?? false,
         shell: shell ?? null,
-        paneId: paneId ?? null,
+        paneId:
+          typeof paneId === "object" && terminalPage !== null
+            ? { ...paneId, page: terminalPage }
+            : (paneId ?? null),
         presentation: handlers.native
           ? { class: presentation ?? "focused", nativeVt: true }
           : (presentation ?? null),

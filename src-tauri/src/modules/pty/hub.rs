@@ -79,6 +79,13 @@ pub(super) enum Command {
         queue: Arc<OutputQueue>,
         class: PresentationClass,
     },
+    /// The new page claimed this retained native PTY through the normal open path.
+    #[cfg(feature = "native-vt")]
+    Rebind {
+        id: u32,
+        label: Arc<str>,
+        class: PresentationClass,
+    },
     Unregister {
         id: u32,
     },
@@ -174,14 +181,22 @@ struct Stream {
     window_hidden: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// A native PTY survived navigation. A stream acknowledgement alone
+    /// cannot claim it for the next page.
+    AwaitingRebind,
+    Detached,
+    Attached,
+}
+
 struct Entry {
     label: Arc<str>,
     queue: Arc<OutputQueue>,
     reported: PresentationClass,
     /// Sequence number of the report behind `reported`; 0 until one arrives.
     reported_seq: u64,
-    /// The frontend registered a receiver for this PTY on the current stream.
-    attached: bool,
+    receiver: Receiver,
     /// A protocol violation to report once as a `failed` frame.
     failure: Option<&'static str>,
     /// A `failed` frame went out; no further output is delivered.
@@ -229,7 +244,7 @@ impl HubCore {
                 release(stream.held.take(), STATUS_SUPERSEDED);
                 stream.token = Some(token);
                 self.tokens.publish(&label, token);
-                self.detach(&label, now);
+                self.detach(&label, now, false);
                 reply(Ok(token));
             }
             Command::ResetWebview { label } => self.reset(&label, now),
@@ -253,12 +268,34 @@ impl HubCore {
                         queue,
                         reported: class,
                         reported_seq: 0,
-                        attached: false,
+                        receiver: Receiver::Detached,
                         failure: None,
                         failed: false,
                         nudged: None,
                     },
                 );
+            }
+            #[cfg(feature = "native-vt")]
+            Command::Rebind { id, label, class } => {
+                let Some(stream) = self.streams.get(&label).filter(|s| s.token.is_some()) else {
+                    return;
+                };
+                let Some(entry) = self.entries.get_mut(&id) else {
+                    return;
+                };
+                if entry.label != label
+                    || entry.receiver != Receiver::AwaitingRebind
+                    || entry.queue.is_abandoned()
+                    || entry.queue.summary().finished
+                {
+                    return;
+                }
+                entry.receiver = Receiver::Detached;
+                entry.reported = class;
+                entry.reported_seq = 0;
+                entry
+                    .queue
+                    .set_native_visible(!stream.window_hidden && class.is_visible(), now);
             }
             Command::Unregister { id } => {
                 let Some(entry) = self.entries.remove(&id) else {
@@ -281,7 +318,7 @@ impl HubCore {
                 let window_hidden = self.streams.get(&label).is_some_and(|s| s.window_hidden);
                 for id in ids {
                     if let Some(entry) = self.entries.get_mut(&id).filter(|e| e.label == label) {
-                        if seq > entry.reported_seq {
+                        if entry.receiver != Receiver::AwaitingRebind && seq > entry.reported_seq {
                             entry.reported = class;
                             entry.reported_seq = seq;
                             entry
@@ -314,14 +351,20 @@ impl HubCore {
             stream.token = None;
             release(stream.held.take(), STATUS_GONE);
         }
-        self.detach(label, now);
+        self.detach(label, now, true);
     }
 
-    fn detach(&mut self, label: &Arc<str>, now: Instant) {
+    fn detach(&mut self, label: &Arc<str>, now: Instant, navigation: bool) {
         for entry in self.entries.values_mut().filter(|e| &e.label == label) {
-            entry.attached = false;
             entry.nudged = None;
-            entry.queue.restart_native(now);
+            if navigation && entry.queue.summary().native {
+                entry.receiver = Receiver::AwaitingRebind;
+                entry.reported = PresentationClass::Hidden;
+                entry.queue.set_native_visible(false, now);
+            } else if entry.receiver != Receiver::AwaitingRebind {
+                entry.receiver = Receiver::Detached;
+                entry.queue.restart_native(now);
+            }
         }
     }
 
@@ -362,11 +405,15 @@ impl HubCore {
     /// Unknown or foreign ids are ignored: they are ordinary races with close.
     fn apply_acks(&mut self, label: &Arc<str>, acks: &[Ack]) {
         for ack in acks {
-            let Some(entry) = self.entries.get_mut(&ack.id).filter(|e| &e.label == label) else {
+            let Some(entry) = self
+                .entries
+                .get_mut(&ack.id)
+                .filter(|e| &e.label == label && e.receiver != Receiver::AwaitingRebind)
+            else {
                 HubStats::bump(&self.stats.unknown_acks, 1);
                 continue;
             };
-            entry.attached = true;
+            entry.receiver = Receiver::Attached;
             if ack.bytes == 0 {
                 continue;
             }
@@ -407,7 +454,7 @@ impl HubCore {
         let mut ids: Vec<u32> = self
             .entries
             .iter()
-            .filter(|(_, entry)| &entry.label == label && entry.attached)
+            .filter(|(_, entry)| &entry.label == label && entry.receiver == Receiver::Attached)
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable();

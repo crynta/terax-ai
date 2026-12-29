@@ -106,7 +106,6 @@ pub(super) struct OutputDiagnostics {
 }
 
 pub struct Session {
-    #[cfg(unix)]
     pub(super) tab: std::sync::OnceLock<u32>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(super) cwd: std::sync::OnceLock<super::cwd::Pane>,
@@ -229,6 +228,20 @@ impl Session {
     #[cfg(any(target_os = "macos", target_os = "linux", all(test, unix)))]
     pub(super) fn queue_closed(&self) -> bool {
         self.output.is_closed()
+    }
+
+    pub(super) fn reconnect_target(&self) -> Option<(u32, u32)> {
+        let target = (*self.tab.get()?, self.pane_id?);
+        let output = self.output.summary();
+        (output.native
+            && !output.finished
+            && !self.output.is_abandoned()
+            && !self.finished.load(Ordering::Acquire))
+        .then_some(target)
+    }
+
+    pub(super) fn set_waiting_for_page(&self, waiting: bool) -> bool {
+        self.output.set_waiting_for_page(waiting)
     }
 
     pub(super) fn close_output(&self) {
@@ -702,7 +715,6 @@ pub fn spawn(
                 registrar
                     .state::<super::PtyState>()
                     .finish_open(id, session, || {
-                        #[cfg(unix)]
                         if let Some(tab) = tab_id {
                             let _ = session.tab.set(tab);
                             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -855,7 +867,6 @@ pub(super) fn spawn_with(
     };
 
     let session = Arc::new(Session {
-        #[cfg(unix)]
         tab: Default::default(),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         cwd: Default::default(),
