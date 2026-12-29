@@ -5,7 +5,12 @@ import {
   type KeyEvent,
   Mods,
 } from "@terax/ghostty-core/protocol";
-import { baseTextForCode, KEY_MAP, unshiftedCodepoint } from "./keyTable";
+import {
+  baseTextForCode,
+  KEY_MAP,
+  numpadFunctionKey,
+  unshiftedCodepoint,
+} from "./keyTable";
 
 /** Kitty keyboard protocol flag bits (progressive enhancement). */
 export const KITTY_REPORT_EVENT_TYPES = 0x2;
@@ -199,6 +204,17 @@ export function routeKeyDown(
       return { kind: "key", key: mapped, utf8: text };
   }
 
+  if (
+    ctx.isMac &&
+    ((event.code === "Backspace" && key === "Delete") ||
+      (event.code === "ArrowLeft" && key === "Home") ||
+      (event.code === "ArrowRight" && key === "End") ||
+      (event.code === "ArrowUp" && key === "PageUp") ||
+      (event.code === "ArrowDown" && key === "PageDown"))
+  ) {
+    return { kind: "key", key: KEY_MAP[key] };
+  }
+
   const printable =
     key.length === 1 &&
     !event.metaKey &&
@@ -214,6 +230,8 @@ export function routeKeyDown(
     };
   }
 
+  const numpad = numpadFunctionKey(event);
+  if (numpad !== null) return { kind: "key", key: numpad };
   const mapped = KEY_MAP[event.code];
   return mapped === undefined ? IGNORE : { kind: "key", key: mapped };
 }

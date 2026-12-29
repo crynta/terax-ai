@@ -29,6 +29,23 @@ pub fn clean_text(value: &str, max: usize) -> Option<String> {
     Some(truncate_str(trimmed, max))
 }
 
+/// Only quote a contiguous suffix. Never infer intent from the punctuation.
+pub fn last_sentence(text: &str) -> Option<String> {
+    let end = text.trim_end();
+    let start = end.char_indices().rev().nth(199).map_or(0, |(i, _)| i);
+    let tail = &end[start..];
+    let boundary = tail.char_indices().rev().find_map(|(i, c)| {
+        let rest = &tail[i + c.len_utf8()..];
+        (!rest.is_empty()
+            && (c == '\n'
+                || matches!(c, '.' | '?' | '!') && rest.starts_with(char::is_whitespace)
+                || matches!(c, '。' | '？' | '！')))
+        .then_some(rest)
+    });
+    let sentence = boundary.unwrap_or(tail).trim_start();
+    (!sentence.is_empty()).then(|| sentence.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

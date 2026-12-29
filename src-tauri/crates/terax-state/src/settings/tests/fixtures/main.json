@@ -44,6 +44,8 @@
   "editorWordWrap": false,
   "editorWordWrapColumn": 80,
   "showHidden": false,
+  "showExternalSessions": false,
+  "hiddenSessions": { "claude:an-id": 1766500000000.0 },
   "explorerGitDecorations": true,
   "terminalRenderer": "webgpu",
   "terminalScreenReader": false,
@@ -62,6 +64,8 @@
   "zoomLevel": 1.0,
   "agentNotifications": true,
   "agentNotificationSound": true,
+  "claudeUsageLimits": false,
+  "welcome": "seen",
   "agentLaunchCommands": {
     "claude": "claude",
     "codex": "codex",

@@ -1,6 +1,13 @@
 import type { SpaceView_Serialize, Tab_Serialize } from "@/core/commands";
-import { TabIcon, tabLabel } from "@/features/tabs";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { nameText, type TabAgents, TabIcon, tabNames } from "@/features/tabs";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 
 export function createTabSwitcher(
   view: () => SpaceView_Serialize | undefined,
@@ -71,8 +78,27 @@ function subtitle(tab: Tab_Serialize) {
 
 export function TabSwitcherHud(props: {
   view?: SpaceView_Serialize;
+  agents?: TabAgents;
   controller: ReturnType<typeof createTabSwitcher>;
 }) {
+  const names = createMemo(() =>
+    props.controller.state()
+      ? tabNames(props.view?.tabs ?? [], props.agents)
+      : new Map(),
+  );
+  let list: HTMLDivElement | undefined;
+  createEffect(
+    () => {
+      const state = props.controller.state();
+      return state?.order[state.index];
+    },
+    (id) => {
+      if (id === undefined) return;
+      list
+        ?.querySelector<HTMLElement>(`[data-tab-switcher-id="${id}"]`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   return (
     <Show when={props.controller.state()}>
       {(s) => (
@@ -80,12 +106,16 @@ export function TabSwitcherHud(props: {
           aria-hidden="true"
           class="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center"
         >
-          <div class="flex max-h-[60vh] w-72 flex-col gap-0.5 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-2xl ring-1 ring-foreground/5">
+          <div
+            ref={(element) => (list = element)}
+            class="flex max-h-[60vh] w-96 max-w-[calc(100vw-32px)] flex-col gap-0.5 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-2xl ring-1 ring-foreground/5"
+          >
             <For each={s().order}>
               {(id) => (
                 <Show when={props.view?.tabs.find((tab) => tab.id === id)}>
                   {(tab) => (
                     <div
+                      data-tab-switcher-id={id}
                       class={[
                         "flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs",
                         s().order[s().index] === id
@@ -93,13 +123,13 @@ export function TabSwitcherHud(props: {
                           : "text-muted-foreground",
                       ]}
                     >
-                      <TabIcon tab={tab()} />
+                      <TabIcon tab={tab()} agents={props.agents} />
                       <span class="min-w-0 flex-1 truncate">
-                        {tabLabel(tab())}
+                        {nameText(names().get(tab().id))}
                       </span>
                       <Show when={subtitle(tab())}>
                         {(path) => (
-                          <span class="shrink-0 truncate text-[10px] text-muted-foreground/55">
+                          <span class="max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground">
                             {path()}
                           </span>
                         )}

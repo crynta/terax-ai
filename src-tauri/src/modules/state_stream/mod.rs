@@ -22,7 +22,17 @@ pub(crate) trait TopicDemand {
 
 impl TopicDemand for tauri::AppHandle {
     fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool {
-        if topic.starts_with("explorer:") {
+        if topic == super::attention::TOPIC {
+            if label != "main" {
+                return false;
+            }
+            self.state::<StateStream>().demand_attention(subscribed);
+            super::orchestration::subscribe(self, topic, subscribed)
+        } else if matches!(topic, "agents:found" | "agents:checkouts" | super::turns::TOPIC) {
+            label == "main"
+        } else if topic.starts_with("orchestration:") {
+            label == "main" && super::orchestration::subscribe(self, topic, subscribed)
+        } else if topic.starts_with("explorer:") {
             explorer::set_subscribed(self, topic, label, subscribed)
         } else if topic.starts_with("git:") {
             scm::set_subscribed(self, topic, label, subscribed)
@@ -32,6 +42,9 @@ impl TopicDemand for tauri::AppHandle {
     }
 
     fn close_window(&self, label: &str) {
+        if label == "main" {
+            self.state::<StateStream>().found.close();
+        }
         explorer::close_window(self, label);
         scm::close_window(self, label);
     }
@@ -45,6 +58,9 @@ impl TopicDemand for tauri::AppHandle {
 
 #[derive(Default)]
 pub struct StateStream {
+    pub(crate) attention: super::attention::Service,
+    pub(crate) found: Arc<super::found::Discovery>,
+    pub(crate) turns: super::turns::Turns,
     hub: Arc<StateHub>,
     lifecycle: Mutex<Documents>,
     tokens: StreamTokens,
@@ -78,7 +94,13 @@ impl specta::function::FunctionArg for Document {
 impl StateStream {
     pub fn publisher(&self) -> impl Fn(&'static str, Change) + Send + Sync + 'static {
         let hub = Arc::clone(&self.hub);
-        move |topic, change| hub.publish(topic, change)
+        let found = self.found.clone();
+        move |topic, change| {
+            hub.publish(topic, change);
+            if topic == terax_state::settings_store::SETTINGS_TOPIC {
+                found.wake();
+            }
+        }
     }
 
     pub fn publish(&self, topic: &str, change: Change) {
@@ -97,6 +119,10 @@ impl StateStream {
         self.hub.publish_for(label, changes);
     }
 
+    pub(crate) fn forget_private_topic(&self, label: &str, topic: &str) {
+        self.hub.forget_private_topic(label, topic);
+    }
+
     pub fn forget_private_topics(&self, label: &str) {
         self.hub.forget_private_topics(label);
     }
@@ -105,7 +131,11 @@ impl StateStream {
         &self,
         updates: impl IntoIterator<Item = (String, Option<serde_json::Value>)>,
     ) -> bool {
-        self.hub.replace_topics(updates)
+        let changed = self.hub.replace_topics(updates);
+        if changed {
+            self.found.wake();
+        }
+        changed
     }
 
     pub fn remove_topic(&self, topic: &str) {

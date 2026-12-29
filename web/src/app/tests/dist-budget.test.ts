@@ -304,7 +304,7 @@ describe("built startup graph", () => {
     }
   });
 
-  it("loads the native and adapted model code only for their own terminal backend", () => {
+  it("keeps terminal search and both model backends independently loadable", () => {
     const assets = join(outDir, "assets");
     const chunks = readdirSync(assets).filter((file) => file.endsWith(".js"));
     const native = chunks.find((file) => chunkName(file) === "nativeSession");
@@ -322,6 +322,11 @@ describe("built startup graph", () => {
         },
       );
     const session = "ghosttySession";
+    // A reverse import makes Vite list the session's entire preload graph at the search call site.
+    const search = traceTerminal(["GhosttySearchEngine"]);
+    const searchChunks = [...search.files.keys()].map(chunkName);
+    expect(searchChunks).toContain("GhosttySearchEngine");
+    expect(searchChunks).not.toContain(session);
     const adapted = traceTerminal([session, "GhosttyCoreRuntime"]);
     expect(adapted.files.has(`assets/${native}`)).toBe(false);
 

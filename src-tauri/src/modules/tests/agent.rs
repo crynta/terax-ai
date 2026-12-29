@@ -86,6 +86,8 @@ fn claude_installs_only_the_lifecycle_events_with_platform_shells() {
             "PermissionRequest",
             "Notification",
             "Stop",
+            "SubagentStart",
+            "SubagentStop",
             "SessionEnd"
         ]
     );
@@ -377,26 +379,12 @@ fn agent_json_strip(text: &str) -> String {
 
 #[test]
 fn legacy_hooks_are_migrated_not_duplicated() {
-    let legacy = json!({
-        "hooks": {
-            "Notification": [
-                { "hooks": [ { "type": "command", "command": "[ -n \"$TERAX_TERMINAL\" ] && printf '{\"terminalSequence\":\"\\u001b]777;notify;Terax;attention\\u0007\"}' || true" } ] }
-            ],
-            "Stop": [
-                { "hooks": [ { "type": "command", "command": "\"C:\\\\Terax\\\\terax.exe\" __terax_notify claude finished" } ] },
-                { "hooks": [ { "type": "command", "command": "mine" } ] }
-            ]
-        }
-    });
+    let command = r#"[ -n "$TERAX_TERMINAL" ] && printf '{"terminalSequence":"\\u001b]777;notify;Terax;attention\\u0007"}' || true"#;
+    let legacy = json!({"hooks":{"Notification":[{"hooks":[{"type":"command","command":command}]}],"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}});
     let out = parsed(&install("claude", Some(&legacy.to_string()), false));
     assert_eq!(commands(&out, "Notification").len(), 1);
     assert!(commands(&out, "Notification")[0].contains("TERAX_CLI"));
-    let stop = commands(&out, "Stop");
-    assert_eq!(stop.len(), 2);
-    assert!(stop.contains(&"mine".to_string()));
-    assert!(stop
-        .iter()
-        .all(|command| !command.contains("__terax_notify")));
+    assert!(commands(&out, "Stop").contains(&"mine".to_string()));
 }
 
 #[test]

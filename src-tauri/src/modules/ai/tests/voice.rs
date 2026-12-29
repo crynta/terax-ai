@@ -41,6 +41,36 @@ fn audio_and_multipart_fields_are_bounded_before_upload() {
     assert_eq!(key_account(SttProvider::Openai), Some("openai-api-key"));
     assert_eq!(key_account(SttProvider::Groq), Some("groq-api-key"));
     assert_eq!(key_account(SttProvider::Whispercpp), None);
+    assert_eq!(key_account(SttProvider::Apple), None);
+}
+
+#[test]
+fn a_mac_listens_only_when_the_chosen_service_has_no_key() {
+    let here = || Ok(());
+    let not_here = || Err("no".to_string());
+    let who = |chosen, has_key, device: fn() -> Result<(), String>| {
+        let status = listener(chosen, has_key, device);
+        (status.provider, status.problem.is_some())
+    };
+    use SttProvider::{Apple, Groq, Openai, Whispercpp};
+    assert_eq!(who(Openai, true, here), (Openai, false));
+    assert_eq!(who(Openai, false, here), (Apple, false));
+    assert_eq!(who(Groq, false, not_here), (Groq, true));
+    assert_eq!(who(Whispercpp, false, here), (Whispercpp, false));
+    assert_eq!(who(Apple, false, not_here), (Apple, true));
+}
+
+#[test]
+fn only_plain_mono_recordings_are_read_as_samples() {
+    let mut wav = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    wav.extend(16_000u32.to_le_bytes());
+    wav.extend(32_000u32.to_le_bytes());
+    wav.extend([2, 0, 16, 0]);
+    wav.extend(b"data\x04\0\0\0\x01\0\xff\xff");
+    assert_eq!(pcm(&wav).unwrap(), (16_000, vec![1, -1]));
+    wav[22] = 2;
+    assert!(pcm(&wav).is_err());
+    assert!(pcm(b"RIFF").is_err());
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
   <img src="../../public/logo.png" width="144" height="144" alt="Terax" />
   <h1>Terax</h1>
 
-  <p><strong>Espacio de desarrollo ligero, centrado en la terminal y nativo de IA.</strong></p>
+  <p><strong>Entorno de desarrollo con agentes (ADE) rápido y centrado en la terminal.</strong></p>
 
   <p>
     <a href="https://terax.app">Sitio web</a> ·
@@ -35,32 +35,49 @@
 
 ---
 
-Terax es un entorno de desarrollo (ADE) ligero, de código abierto, centrado en la terminal y nativo de IA, construido con Tauri 2 + Rust y React 19. Incluye un backend PTY nativo con renderizador WebGL, un panel lateral de IA con agentes que funciona con tus propias claves o modelos completamente locales, además de editor de código, explorador de archivos, control de código fuente con gráfico de Git y panel de vista previa web. Ocupa unos 7-8 MB en disco. Sin telemetría. Sin cuenta.
+Terax es una terminal de código abierto para trabajar con varios agentes de programación a la vez sin dejar de saber qué pasa en tu código. Claude Code y Codex se ejecutan en ella tal como son, pueden pasarse trabajo entre sí y sus cambios se revisan justo al lado de la terminal. A su alrededor: un editor de código, un explorador de archivos, Git con gráfico, pull requests, una vista previa web y un asistente que funciona con tus propias claves o con modelos locales. Construida sobre Tauri 2, Rust y Solid 2, con una terminal Ghostty nativa dibujada con WebGPU. Ocupa unos 25 MB en disco. Sin telemetría. Sin cuenta.
 
-## Capturas de pantalla
+<p align="center">
+  <img src="agents.png" alt="Claude Code en el centro, los agentes que inició a la izquierda y sus cambios con un comentario en una línea a la derecha" />
+</p>
+<p align="center"><sub>Agentes que trabajan juntos, y sus cambios junto a la terminal</sub></p>
 
 <table>
   <tr>
-    <td align="center"><img src="../web-preview.png" alt="Vista previa web" /><br/><sub>Vista previa web de servidores de desarrollo locales</sub></td>
-    <td align="center"><img src="../ai-workflow.png" alt="Ventana de IA" /><br/><sub>Flujo de trabajo de IA con agentes y diferencias de edición en el editor</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="../themes.png" alt="Temas e imagen de fondo" style="margin-top: 12px;"/><br/><sub>Temas personalizados, preajustes e imágenes de fondo</sub></td>
-    <td align="center"><img src="../source-control.png" alt="Control de código fuente y gráfico de Git" style="margin-top: 12px;"/><br/><sub>Panel de control de código fuente con gráfico de Git en el historial</sub></td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center"><img src="../terminal.png" alt="Terminal" style="border-radius: 4px; margin-top: 12px;" /><br/><sub>Terminal WebGL por bloques con panel de entrada similar a un editor</sub></td>
+    <td align="center" width="50%"><img src="editor.png" alt="Explorador de archivos, terminal y editor de código lado a lado" /><br/><sub>Archivos, terminal y editor lado a lado</sub></td>
+    <td align="center" width="50%"><img src="preview.png" alt="Claude Code junto a la vista previa web de un sitio local" /><br/><sub>Vista previa web de lo que construye el agente</sub></td>
   </tr>
 </table>
 
+<p align="center">
+  <img src="themes.png" alt="Una ventana de Terax en seis de sus temas" />
+</p>
+<p align="center"><sub>16 temas, o el tuyo</sub></p>
+
 ## Funciones
+
+### Agentes
+
+- Todas las sesiones de Claude Code y Codex en una sola lista, por proyecto, con búsqueda. También las iniciadas en otro lugar. Un clic las reanuda.
+- Claude Code y Codex se inician entre sí como sesiones reales, se pasan trabajo e informan del resultado. Puedes abrir cualquiera de ellas y tomar el control. Un worker nunca recibe más permisos que la sesión que lo inició. (Todavía no en Windows nativo.)
+- La campana reúne lo que requiere tu atención y lo que pasó mientras no estabas.
+- Modelo, contexto y los límites de tu plan en la parte inferior de la ventana.
+- Una sola pantalla configura ambos, muestra cada línea que cambia y solo escribe cuando pulsas el botón.
+
+### Revisión
+
+- Mira junto a la terminal qué ha cambiado desde la última vez que miraste, en un turno, sin commit o en toda la rama.
+- Sigue a un agente mientras trabaja y lee el código a medida que se escribe.
+- Comenta una línea y envíasela al agente, deshaz un fragmento o vuelve al estado anterior a un turno.
 
 ### Terminal
 
-- xterm.js con renderizador WebGL, múltiples pestañas y transmisión en segundo plano
-- Terminal por bloques acelerada por GPU con entrada de comandos similar a un editor
+- libghostty-vt nativo con renderizado WebGPU, WebGL como alternativa y transmisión en segundo plano
+- Imágenes en la terminal mediante el protocolo gráfico de Kitty
+- Dictado en el prompt. En Claude Code se usa la función de voz propia de Claude.
+- Bloques de comandos opcionales con una entrada similar a un editor
 - Backend PTY nativo mediante `portable-pty` (zsh, bash, pwsh, fish, cmd)
-- Paneles divididos en horizontal y vertical
+- Paneles divididos (horizontal y vertical)
 - Búsqueda integrada, detección de enlaces y color verdadero
 - Arrastra archivos desde el explorador o el escritorio a una terminal como rutas entrecomilladas seguras para el shell
 - Entornos de espacio de trabajo por pestaña en Windows (Local o cualquier distribución WSL instalada)
@@ -68,18 +85,20 @@ Terax es un entorno de desarrollo (ADE) ligero, de código abierto, centrado en 
 
 ### Editor de código
 
-- CodeMirror 6 (compatible con los lenguajes más populares: TS/JS, Rust, Python, Go, C/C++, Java, HTML/CSS, JSON, Markdown, etc.)
+- CodeMirror 6 (compatible con todos los lenguajes populares: TS/JS, Rust, Python, Go, C/C++, Java, HTML/CSS, JSON, Markdown, etc.)
 - Autocompletado de IA integrado con soporte para modelos locales
 - Diferencias de edición de IA, aceptables o rechazables bloque por bloque
 - Compatibilidad opcional con servidores de lenguaje, diagnósticos, navegación, autocompletado, formato y servidores personalizados
 - Markdown renderizado y visualización de imágenes, vídeo, audio y PDF
 - Modo Vim
-- Temas integrados como Kanagawa, Catppuccin, Rosé Pine, Everforest, Dracula, Solarized, Nord, Tokyo Night, GitHub y Xcode
+- Temas de editor integrados como Kanagawa, Catppuccin, Rosé Pine, Everforest, Dracula, Solarized, Nord, Tokyo Night, GitHub y Xcode
 
 ### Control de código fuente
 
 - Preparar o retirar bloques, confirmar (Cmd+Enter / Ctrl+Enter) y enviar con conocimiento de la rama remota
 - Visualización de ramas, incluido el estado HEAD separado
+- Crea, cambia y elimina ramas y worktrees en un solo lugar. Un worktree con trabajo propio nunca se elimina sin avisar.
+- Lee, busca, revisa y fusiona pull requests, y lee issues, a través de tu propio `gh`
 - Panel de historial de Git con un gráfico real de commits (carriles para fusiones y ramas)
 - Búsqueda y filtro de commits, con acceso a la página del commit remoto
 
@@ -97,8 +116,8 @@ Terax es un entorno de desarrollo (ADE) ligero, de código abierto, centrado en 
 
 ### Temas y personalización
 
-- Crea temas personalizados en la aplicación y alterna entre preajustes incluidos y temas propios
-- Comparte tus temas o impórtalos de la comunidad
+- 16 temas integrados, o el tuyo, creado en la aplicación
+- Crea tus propios temas, compártelos o importa los de la comunidad
 - Imágenes de fondo con opacidad y desenfoque ajustables
 - El tema del editor es independiente del tema de la aplicación
 
@@ -106,15 +125,14 @@ Terax es un entorno de desarrollo (ADE) ligero, de código abierto, centrado en 
 
 - **Proveedores con tu propia clave:** OpenAI, Anthropic, Google (Gemini), Groq, xAI (Grok), Cerebras, OpenRouter, DeepSeek, Mistral y cualquier endpoint compatible con OpenAI
 - **Local / sin conexión:** LM Studio, MLX, Ollama
-- **Flujo con agentes:** planes, subagentes, memoria de proyecto mediante `TERAX.md`, lectura / escritura / edición / edición múltiple / grep / glob, bash con aprobación y procesos en segundo plano
-- **Orquestación de agentes de programación:** inicia Claude Code en una terminal, revisa su salida y envía trabajo adicional mediante herramientas sujetas a aprobación
-- **Compositor:** fragmentos de prompt con `#handle`, archivos con `@path`, entrada de voz y adjuntos desde el explorador o una selección
+- **Flujo con agentes:** planes, subagentes, memoria de proyecto mediante `TERAX.md`, lectura / escritura / edición / edición múltiple de archivos / grep / glob, bash con aprobación y procesos en segundo plano
+- **Compositor:** fragmentos de prompt con `#handle`, archivos con `@path`, entrada de voz y adjuntos al agente desde el explorador o una selección
 - **Agentes personalizados** con su propio prompt de sistema y subconjunto de herramientas
-- **Modo de planificación** que genera un plan y solicita confirmación antes de actuar
+- **Modo de planificación** para trabajo de varios pasos, que genera un plan y pide confirmación antes de actuar
 
 ## Instalación
 
-Los instaladores más recientes están en la página de [Releases](https://github.com/crynta/terax-ai/releases/latest). Terax se actualiza automáticamente desde allí.
+Consigue Terax para macOS, Windows y Linux en [terax.app](https://terax.app/#download), o descarga un archivo de la [última versión](https://github.com/crynta/terax-ai/releases/latest). Las compilaciones de Linux son para x86_64 y arm64. Terax busca las actualizaciones por sí mismo y las instala cuando tú lo indicas.
 
 ### Notas para Windows
 
@@ -124,14 +142,14 @@ Los instaladores más recientes están en la página de [Releases](https://githu
 ### Notas para Linux
 
 - **Arch / AUR:** `yay -S terax-bin` (o `paru`, etc.). Sigue la versión más reciente.
-- **NixOS / Nix:** usa el flake oficial: `nix profile install github:crynta/terax-ai` en sistemas que no sean NixOS, o importa el flake y añade `inputs.terax.packages.${pkgs.system}.terax` a `environment.systemPackages` en NixOS. También está disponible `nixosModules.terax` para una configuración más sencilla.
-- **AppImage:** requiere FUSE. Sin FUSE: `./Terax_*.AppImage --appimage-extract-and-run`. Si hay problemas de renderizado en Wayland, prueba `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Los paquetes `.deb` / `.rpm` enlazan con la pila GTK del sistema y suelen funcionar con mayor fluidez.
+- **NixOS / Nix:** usa el flake oficial: `nix profile install github:crynta/terax-ai` en sistemas que no sean NixOS, o importa el flake y añade `inputs.terax.packages.${pkgs.system}.terax` a `environment.systemPackages` en NixOS. También está disponible la salida `nixosModules.terax` para una configuración más sencilla.
+- **AppImage:** requiere FUSE. Sin FUSE: `./Terax_*.AppImage --appimage-extract-and-run`. Si hay problemas de renderizado en Wayland, prueba `WEBKIT_DISABLE_DMABUF_RENDERER=1`. Por lo demás, los paquetes `.deb` / `.rpm` enlazan con la pila GTK del sistema y suelen funcionar con mayor fluidez.
 
 ## Configurar la IA
 
-1. Abre **Ajustes -> IA**.
+1. Abre **Settings > Models and keys**.
 2. Elige un proveedor y pega tu clave API. Para inferencia local, apunta Terax a tu endpoint de LM Studio / MLX / Ollama.
-3. Las claves se guardan en el llavero del sistema mediante `keyring`. Nunca se escriben en disco ni en localStorage.
+3. Las claves se guardan en el Keychain de macOS o en el Credential Manager de Windows. En Linux están en un archivo que solo tu usuario puede leer.
 
 ## Compilar desde el código fuente
 
@@ -140,14 +158,18 @@ Los instaladores más recientes están en la página de [Releases](https://githu
 - Rust (stable), https://rustup.rs
 - Node 22+ y [pnpm](https://pnpm.io)
 - Requisitos previos de Tauri para tu plataforma, https://tauri.app/start/prerequisites/
+- Python 3.12+ y `minisign` en el PATH para el aprovisionamiento de la terminal nativa.
 
 **Ejecutar**
 
 ```bash
+python3 scripts/provision-native-vt.py  # usa python en Windows
 pnpm install
 pnpm tauri dev          # desarrollo
 pnpm tauri build        # paquete de producción
 ```
+
+Para compartir las entradas nativas verificadas entre varios checkouts, define `TERAX_VT_TOOLS` con la ruta del directorio `.tools` aprovisionado.
 
 **Comprobaciones**
 
@@ -161,20 +183,20 @@ cd src-tauri && cargo nextest run --locked                           # o: cargo 
 
 ## Tecnologías
 
-Tauri 2, Rust, `portable-pty`, React 19, TypeScript, Vite, xterm.js, CodeMirror 6, Vercel AI SDK v6, Tailwind v4, shadcn/ui y Zustand.
+Tauri 2, Rust, `portable-pty`, Solid 2, TypeScript, Vite, libghostty-vt, CodeMirror 6 y Tailwind v4. Rust gestiona el estado del espacio de trabajo y el runtime del asistente.
 
 ## Contribuir
 
-Se aceptan issues y PR. Puedes informar de problemas, sugerir funciones o enviar pull requests. Consulta [CONTRIBUTING.md](../../CONTRIBUTING.md) y la [documentación de arquitectura](../README.md) para obtener más información.
+¡Se aceptan issues y PR! Puedes informar de problemas, sugerir funciones o enviar pull requests. Consulta [CONTRIBUTING.md](../../CONTRIBUTING.md) y la [documentación de arquitectura](../README.md) para obtener más información.
 
 ## Firma de código
 
 <a href="https://signpath.org"><img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" width="80" alt="SignPath" align="left" /></a>
 
-Las compilaciones de Windows se firman con un certificado gratuito de [SignPath.io](https://signpath.io), emitido por la [SignPath Foundation](https://signpath.org).
+Las compilaciones de Windows se firman con un certificado gratuito de firma de código proporcionado por [SignPath.io](https://signpath.io), certificado de la [SignPath Foundation](https://signpath.org).
 
 <br clear="left" />
 
 ## Licencia
 
-Terax se distribuye bajo la licencia Apache-2.0. Para más información sobre las dependencias, consulta [Apache License 2.0](../../LICENSE).
+Terax se distribuye bajo la licencia Apache-2.0. Para más información sobre nuestras dependencias, consulta [Apache License 2.0](../../LICENSE).

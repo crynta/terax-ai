@@ -179,11 +179,11 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
     // The terminal input can own focus after a context click. Transfer it
     // when the user asks to paste, never when a delayed clipboard read ends.
     state.paste = (text, source) => {
-      handle.focus();
-      if (source !== "type" && deferPaste(text)) return;
+      if (source !== "voice") handle.focus();
+      if ((!source || source === "paste") && deferPaste(text)) return;
       if (typeof text === "string")
         view.dispatch(
-          source === "type"
+          source === "type" || source === "voice"
             ? view.state.replaceSelection(text)
             : shellPasteChange(view.state, text, handle.copiedLines),
           {

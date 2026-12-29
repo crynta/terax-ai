@@ -1,3 +1,4 @@
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import { ghosttyWasmPath } from "../ghosttyWasmPath";
 import { readFile } from "node:fs/promises";
 import {
@@ -354,7 +355,11 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
 
     it("includes output coalesced with a search jump before the next draw", () => {
       const { model, write, frame } = create(20, 4);
-      const search = new GhosttySearchEngine(model, vi.fn());
+      const search = new GhosttySearchEngine(
+        model,
+        vi.fn(),
+        requestTerminalFrame,
+      );
       const damage = vi.fn(() => search.invalidate());
       try {
         write("ready\r\n");
@@ -378,7 +383,11 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
 
     it("moves search highlights with a scroll coalesced into the same draw", () => {
       const { model, write, frame } = create(20, 4);
-      const search = new GhosttySearchEngine(model, vi.fn());
+      const search = new GhosttySearchEngine(
+        model,
+        vi.fn(),
+        requestTerminalFrame,
+      );
       try {
         write(`ready\r\n${"other\r\n".repeat(12)}`);
         frame();

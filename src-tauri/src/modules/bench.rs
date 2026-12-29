@@ -21,8 +21,12 @@ const PRODUCT_IDENTIFIER: &str = "app.crynta.terax";
 /// orchestrator declared an isolated environment (its own `HOME`, so the control-server
 /// descriptor, shell-integration files and history never touch the real user's).
 pub fn guard(app: &AppHandle) -> Result<(), String> {
+    guard_identifier(&app.config().identifier)
+}
+
+pub(crate) fn guard_identifier(identifier: &str) -> Result<(), String> {
     guard_environment(
-        &app.config().identifier,
+        identifier,
         std::env::var("TERAX_BENCH_ISOLATED").ok().as_deref(),
     )
 }

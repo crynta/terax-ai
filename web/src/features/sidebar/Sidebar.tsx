@@ -5,12 +5,15 @@ import {
   ResizablePanelGroup,
   type ResizablePanelHandle,
 } from "@/ui/resizable/Resizable";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import {
+  AiBrowserIcon,
+  FolderGitTwoIcon,
+  FolderTreeIcon,
+} from "@hugeicons/core-free-icons";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 
-type SidebarView = "explorer" | "source-control";
-type Explorer = { focus(): void; isFocused(): boolean };
+type SidebarView = "explorer" | "source-control" | "agents";
 
 const widthKey = "terax.sidebar.width";
 const viewKey = "terax.sidebar.view";
@@ -36,11 +39,16 @@ function clampWidth(width: number) {
   return Math.min(480, Math.max(220, Math.round(width)));
 }
 
-export function createSidebar(explorer?: () => Explorer | undefined) {
+/** What the arrows move through in a view, once it has rows. */
+const LIST =
+  ":is([role=tree],[role=listbox]):has([role=treeitem],[role=option]),[data-row]";
+
+/** `leave` gives the keyboard back to the terminal or the editor. */
+export function createSidebar(leave?: () => void) {
   const storedWidth = Number.parseInt(read(widthKey) ?? "", 10);
   let width = Number.isFinite(storedWidth) ? clampWidth(storedWidth) : 260;
   let currentView: SidebarView =
-    read(viewKey) === "source-control" ? "source-control" : "explorer";
+    views.find(({ id }) => id === read(viewKey))?.id ?? "explorer";
   let hidden = read(collapsedKey) === "1";
   const initialWidth = hidden ? 0 : width;
   const [view, setView] = createSignal(currentView);
@@ -48,7 +56,10 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
   let panel: ResizablePanelHandle | undefined;
   let focusFrame = 0;
   let widthTimer: ReturnType<typeof setTimeout> | undefined;
-  let returnFocus: HTMLElement | null = null;
+  let returnFocus: Element | null = null;
+  let content: HTMLElement | undefined;
+  let opened = false;
+  const inside = () => !!content?.contains(document.activeElement);
 
   function selectView(next: SidebarView) {
     if (next === currentView) return;
@@ -70,10 +81,23 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
     }
   });
 
+  /** Back to where the keyboard was before it came here. */
+  function back() {
+    cancelAnimationFrame(focusFrame);
+    if (returnFocus instanceof HTMLElement && returnFocus.isConnected)
+      returnFocus.focus();
+    else leave?.();
+    returnFocus = null;
+  }
+
   return {
     view,
     collapsed,
     initialWidth,
+    back,
+    content(element: HTMLElement) {
+      content = element;
+    },
     register(handle: ResizablePanelHandle) {
       panel = handle;
     },
@@ -83,15 +107,32 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
       if (hidden) panel?.resize(width);
       else panel?.collapse();
     },
-    cycleView(next: SidebarView) {
-      if (!hidden && currentView === next) panel?.collapse();
-      else openView(next);
+    /** Takes the keyboard to a view. The second time everything is as before. */
+    goTo(next: SidebarView) {
+      if (!hidden && currentView === next && inside())
+        return opened ? panel?.collapse() : back();
+      const from = document.activeElement;
+      if (!inside()) returnFocus = from === document.body ? null : from;
+      opened = hidden;
+      openView(next);
+      cancelAnimationFrame(focusFrame);
+      // A view that was never open loads first, and Git reads its folder again.
+      let tries = 30;
+      const enter = () => {
+        const target = content?.querySelector<HTMLElement>(
+          tries-- ? LIST : "button:enabled",
+        );
+        if (!inside()) target?.focus();
+        if (tries >= 0) focusFrame = requestAnimationFrame(enter);
+      };
+      focusFrame = requestAnimationFrame(enter);
     },
     onResize(size: number) {
       const next = size <= 0;
       if (next === hidden) return;
       hidden = next;
       setCollapsed(next);
+      if (next && inside()) back();
       write(collapsedKey, next ? "1" : "0");
     },
     persistWidth(isUserInteraction: boolean) {
@@ -104,29 +145,13 @@ export function createSidebar(explorer?: () => Explorer | undefined) {
         write(widthKey, String(width));
       }, 200);
     },
-    toggleExplorerFocus() {
-      if (!hidden && currentView === "explorer" && explorer?.()?.isFocused()) {
-        if (returnFocus?.isConnected) returnFocus.focus();
-        else if (document.activeElement instanceof HTMLElement)
-          document.activeElement.blur();
-        returnFocus = null;
-        return;
-      }
-      const active = document.activeElement;
-      returnFocus =
-        active instanceof HTMLElement && active !== document.body
-          ? active
-          : null;
-      openView("explorer");
-      cancelAnimationFrame(focusFrame);
-      focusFrame = requestAnimationFrame(() => explorer?.()?.focus());
-    },
   };
 }
 
 const views = [
   { id: "explorer", label: "Files", icon: FolderTreeIcon },
   { id: "source-control", label: "Git", icon: FolderGitTwoIcon },
+  { id: "agents", label: "Agents", icon: AiBrowserIcon },
 ] as const;
 
 export function Sidebar(props: {
@@ -136,6 +161,8 @@ export function Sidebar(props: {
   children: JSX.Element;
 }) {
   const sidebar = props.controller;
+  const count = (view: SidebarView) =>
+    (view === "source-control" && props.changedCount) || 0;
   return (
     <ResizablePanelGroup
       class="min-h-0 flex-1"
@@ -158,7 +185,22 @@ export function Sidebar(props: {
           inert={sidebar.collapsed()}
           aria-hidden={sidebar.collapsed() ? "true" : undefined}
         >
-          <div class="terax-pane flex h-full min-h-0 flex-col">
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape leaves whatever is inside. */}
+          <div
+            ref={sidebar.content}
+            class="terax-pane flex h-full min-h-0 flex-col"
+            onKeyDown={(event) => {
+              // What floats over the page sends its keys here as well.
+              if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                !event.currentTarget.contains(event.target)
+              )
+                return;
+              event.preventDefault();
+              sidebar.back();
+            }}
+          >
             <Show when={sidebar.view()} keyed>
               {(view) => (
                 <div class="terax-panel-in min-h-0 flex-1">
@@ -166,7 +208,7 @@ export function Sidebar(props: {
                 </div>
               )}
             </Show>
-            <div class="flex h-9 shrink-0 items-stretch gap-1 border-t border-border/60 bg-foreground/[0.025] px-1.5 py-1">
+            <div class="flex h-9 shrink-0 items-stretch gap-0.5 border-t border-border/60 bg-foreground/[0.025] px-1.5 py-1">
               <For each={views}>
                 {(view) => (
                   <button
@@ -175,7 +217,7 @@ export function Sidebar(props: {
                     aria-pressed={view.id === sidebar.view() ? "true" : "false"}
                     onClick={() => sidebar.selectView(view.id)}
                     class={[
-                      "group relative flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-primary/40",
+                      "group relative flex flex-auto cursor-pointer items-center justify-center gap-1 rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-ring/50",
                       view.id === sidebar.view()
                         ? "bg-foreground/[0.07] text-foreground dark:bg-foreground/[0.09]"
                         : "text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground",
@@ -188,16 +230,9 @@ export function Sidebar(props: {
                       class="shrink-0 transition-[stroke-width] duration-[var(--dur-base)]"
                     />
                     <span>{view.label}</span>
-                    <Show
-                      when={
-                        view.id === "source-control" &&
-                        (props.changedCount ?? 0) > 0
-                      }
-                    >
+                    <Show when={count(view.id) > 0}>
                       <span class="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
-                        {(props.changedCount ?? 0) > 99
-                          ? "99+"
-                          : props.changedCount}
+                        {count(view.id) > 99 ? "99+" : count(view.id)}
                       </span>
                     </Show>
                   </button>
