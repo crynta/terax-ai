@@ -1,5 +1,7 @@
 import { commands } from "@/core/commands";
 import { commands as editorCommands } from "@/core/editorBindings";
+import { errorText } from "@/core/errorText";
+import { formatBytes } from "@/core/formatBytes";
 import { watchPreviewFile } from "@/core/watchPreviewFile";
 import {
   createFileDocument,
@@ -10,6 +12,8 @@ import {
 import { FileMedia } from "@/features/editor/FileMedia";
 import { mediaPreviewKind } from "@/features/editor/lib/mediaPreview";
 import type { PaneContentData } from "@/features/panes";
+import { PaneMessage } from "@/ui/PaneMessage";
+import { Spinner } from "@/ui/spinner";
 import { toast } from "@/ui/toast";
 import {
   createEffect,
@@ -18,7 +22,6 @@ import {
   Loading,
   lazy,
   Match,
-  Show,
   Switch,
 } from "solid-js";
 import type {
@@ -33,16 +36,14 @@ const TextFilePane = lazy(() => import("./TextFilePane"), {
   export: "TextFilePane",
 });
 
-function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
 function LoadingFile() {
   return (
-    <div class="flex h-full items-center justify-center text-xs text-muted-foreground">
-      Loading…
+    <div
+      role="status"
+      aria-label="Opening the file"
+      class="flex h-full items-center justify-center text-muted-foreground"
+    >
+      <Spinner class="size-4" />
     </div>
   );
 }
@@ -94,7 +95,7 @@ export function FilePane(props: FilePaneProps) {
     return jump;
   }
   const reportError = (error: unknown) => {
-    toast.error("Save failed", { description: String(error) });
+    toast.error("Save failed", { description: errorText(error) });
   };
 
   function dirtyChange(dirty: boolean, id: EditorTab["id"]) {
@@ -201,12 +202,14 @@ export function FilePane(props: FilePaneProps) {
         <LoadingFile />
       </Match>
       <Match when={state().kind === "error"}>
-        <div
-          role="alert"
-          class="flex h-full items-center justify-center px-6 text-center text-xs text-destructive"
-        >
-          {(state() as Extract<DocumentState, { kind: "error" }>).message}
-        </div>
+        <PaneMessage
+          failed
+          title="Could not open this file"
+          detail={
+            (state() as Extract<DocumentState, { kind: "error" }>).message
+          }
+          action={{ label: "Retry", run: () => void doc?.load() }}
+        />
       </Match>
       <Match when={media()} keyed>
         {(asset) => (
@@ -225,26 +228,26 @@ export function FilePane(props: FilePaneProps) {
           const canForce = () =>
             file().kind === "toolarge" && file().size <= FORCE_READ_LIMIT;
           return (
-            <div class="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-              <div class="text-sm text-foreground">
-                {file().kind === "binary" ? "Binary file" : "File too large"}
-              </div>
-              <div class="text-xs text-muted-foreground">
-                {formatBytes(file().size)} ·{" "}
-                {canForce()
-                  ? "syntax features disabled"
-                  : "preview not supported"}
-              </div>
-              <Show when={canForce()}>
-                <button
-                  type="button"
-                  onClick={() => void doc?.load(false, true)}
-                  class="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-xs text-foreground hover:bg-accent"
-                >
-                  Open anyway
-                </button>
-              </Show>
-            </div>
+            <PaneMessage
+              title={
+                file().kind === "binary"
+                  ? "This file has no text to show"
+                  : "This file is very large"
+              }
+              detail={
+                canForce()
+                  ? `${formatBytes(file().size)}. It opens without colors and completion.`
+                  : formatBytes(file().size)
+              }
+              action={
+                canForce()
+                  ? {
+                      label: "Open anyway",
+                      run: () => void doc?.load(false, true),
+                    }
+                  : undefined
+              }
+            />
           );
         }}
       </Match>

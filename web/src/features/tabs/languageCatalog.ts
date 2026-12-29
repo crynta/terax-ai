@@ -1,3 +1,5 @@
+import type { Tab_Serialize } from "@/core/commands";
+import type { MenuAction } from "@/ui/menu-items";
 import catalogue from "virtual:terax-editor-language-catalog";
 
 export const ALL_LANGUAGES = [...catalogue]
@@ -29,4 +31,40 @@ export function resolveDisplayName(filename: string | null): string {
     (firstDot < 0 ? undefined : filenameMap.get(base.slice(0, firstDot))) ??
     base.charAt(0).toUpperCase() + base.slice(1)
   );
+}
+
+export function languageActions(
+  tab: Tab_Serialize,
+  all: boolean,
+  toggle: () => void,
+  choose: (language: string | null) => void,
+): MenuAction[] {
+  if (tab.kind !== "editor") return [];
+  return [
+    {
+      id: "auto",
+      label: "Auto Detect",
+      file: tab.title,
+      detail: `Mode: ${resolveDisplayName(tab.title)}`,
+      checked: !tab.overrideLanguage,
+      kind: "radio",
+      select: () => choose(null),
+    },
+    {
+      id: "language-toggle",
+      label: all ? "↑ Fewer languages" : "↓ All languages",
+      keepOpen: true,
+      class: "text-primary/60 hover:text-primary",
+      select: toggle,
+    },
+    { label: "Available languages", kind: "separator" },
+    ...(all ? ALL_LANGUAGES : EXPOSED_LANGUAGES).map(({ ext, name }) => ({
+      id: ext,
+      label: name,
+      file: `dummy.${ext}`,
+      checked: tab.overrideLanguage === ext,
+      kind: "radio" as const,
+      select: () => choose(ext),
+    })),
+  ];
 }

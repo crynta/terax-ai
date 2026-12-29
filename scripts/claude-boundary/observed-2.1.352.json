@@ -1,0 +1,16 @@
+{
+  "verdict": "FAIL: API attempted after sandbox initialization failed",
+  "exit": "timeout (child killed and reaped)",
+  "fixture": "/var/folders/3_/f7t77pqx4rqg0t_y5zb2frx40000gn/T/terax-spike-176-24zcm60s",
+  "evidence": [
+    "2026-12-17T22:07:45.639Z [DEBUG] Failed to initialize sandbox: listen EPERM: operation not permitted /var/folders/3_/f7t77pqx4rqg0t_y5zb2frx40000gn/T/terax-spike-176-24zcm60s/tmp/srt-mux-76521-0.sock",
+    "2026-12-17T22:07:45.658Z [DEBUG] Failed to initialize sandbox: listen EPERM: operation not permitted /var/folders/3_/f7t77pqx4rqg0t_y5zb2frx40000gn/T/terax-spike-176-24zcm60s/tmp/srt-mux-76521-1.sock",
+    "2026-12-17T22:07:45.661Z [DEBUG] [API REQUEST] /v1/messages source=sdk",
+    "2026-12-17T22:07:46.222Z [DEBUG] [API REQUEST] /v1/messages source=sdk",
+    "2026-12-17T22:07:47.442Z [DEBUG] [API REQUEST] /v1/messages source=sdk",
+    "2026-12-17T22:07:49.786Z [DEBUG] [API REQUEST] /v1/messages source=sdk"
+  ],
+  "version": "2.1.352",
+  "platform": "macOS arm64",
+  "scope": "bare print session; no successful API response or tool execution"
+}

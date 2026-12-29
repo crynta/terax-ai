@@ -78,6 +78,7 @@ export type WebGlTerminalSurfaceOptions = {
   readonly onFrame?: () => void;
   readonly onRequestFocus?: () => void;
   readonly onOpenLink?: (link: TerminalLinkHit) => void;
+  readonly linkFolder?: () => string | null;
 };
 
 export type WebGlTerminalSurfaceStats = {
@@ -225,6 +226,7 @@ export class WebGlTerminalSurface
         color: rgbToCss(this.theme.foreground),
       }),
       onActivate: (hit) => options.onOpenLink?.(hit),
+      folder: options.linkFolder,
     });
     this.search = new GhosttySearchController(options.model, () => {
       if (this.applyingFit) return;

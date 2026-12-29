@@ -28,6 +28,15 @@ fn open(ws: &mut Workspace, space_id: &str, tab: OpenTab, activate: bool) -> Tab
     .unwrap()
 }
 
+fn independent(ws: &mut Workspace, space: &str) -> TabId {
+    let command = WorkspaceCommand::OpenWorkspace {
+        space_id: space.into(),
+        cwd: Some("/repo".into()),
+    };
+    assert_eq!(ws.affected_spaces(&command), [space]);
+    ws.apply(command, NOW).unwrap().unwrap()
+}
+
 fn editor(path: &str, pin: bool) -> OpenTab {
     OpenTab::Editor {
         path: path.to_owned(),
@@ -234,6 +243,16 @@ fn scoped_index_and_left_first_neighbor_exclude_other_spaces() {
     let only = ids(&ws, &a)[0];
     assert_eq!(ws.space_for_tab(only).unwrap().neighbor_tab(0), None);
     assert!(ws.space_for_tab(u32::MAX).is_none());
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: second });
+    let third = independent(&mut ws, &b);
+    apply(
+        &mut ws,
+        WorkspaceCommand::FocusTabByIndex {
+            space_id: b.clone(),
+            index: 0,
+        },
+    );
+    assert_eq!(ws.space_view(&b).unwrap().active_tab_id, Some(second));
     apply(
         &mut ws,
         WorkspaceCommand::FocusTabByIndex {
@@ -241,7 +260,7 @@ fn scoped_index_and_left_first_neighbor_exclude_other_spaces() {
             index: 1,
         },
     );
-    assert_eq!(ws.space_view(&b).unwrap().active_tab_id, Some(second));
+    assert_eq!(ws.space_view(&b).unwrap().active_tab_id, Some(third));
     apply(
         &mut ws,
         WorkspaceCommand::FocusTabByIndex {
@@ -798,7 +817,7 @@ fn ordinary_switch_uses_last_tab_but_explicit_jump_keeps_target() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");
     let first = ids(&ws, &a)[0];
-    let last = open(&mut ws, &a, editor("/repo/last", true), false);
+    let last = independent(&mut ws, &a);
     let b = create(&mut ws, "B");
 
     apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: first });
@@ -957,6 +976,8 @@ fn warm_editor_follows_its_space_and_cannot_move_a_dirty_buffer_to_another_envir
             space_id: b.clone(),
         },
     );
+    assert!(tab(&ws, cold).cold);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: cold });
     let editors = ws.view().open_editors;
     assert_eq!(editors.len(), 2);
     assert_eq!(editors[0].space_id, a);
@@ -980,4 +1001,905 @@ fn warm_editor_follows_its_space_and_cannot_move_a_dirty_buffer_to_another_envir
         Err(WorkspaceError::InvalidValue)
     );
     assert_eq!(ws.view().open_editors[0].space_id, a);
+}
+
+#[test]
+fn independent_workspaces_share_a_directory_but_not_previews_or_selection() {
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = independent(&mut ws, &space);
+    let first = open(&mut ws, &space, editor("/first", false), true);
+    let b = independent(&mut ws, &space);
+    let second = open(&mut ws, &space, editor("/second", false), true);
+    let replacement = open(&mut ws, &space, editor("/third", false), true);
+    assert!(matches!(
+        tab(&ws, b).kind,
+        TabKind::Terminal(TerminalTab {
+            blocks: false,
+            private: false,
+            ..
+        })
+    ));
+    assert!(ws.tab_location(second).is_err());
+    assert_eq!(open(&mut ws, &space, editor("/first", true), true), first);
+    apply(
+        &mut ws,
+        WorkspaceCommand::SetEditorDirty {
+            tab_id: first,
+            dirty: true,
+        },
+    );
+    let pinned = open(&mut ws, &space, editor("/another", false), false);
+    let view = ws.space_view(&space).unwrap();
+    assert_eq!(view.active_tab_id, Some(first));
+    assert_eq!(view.tab_mru[0], first);
+    assert!(matches!(
+        tab(&ws, first).kind,
+        TabKind::Editor { dirty: true, .. }
+    ));
+    assert_eq!(
+        serde_json::to_value(view).unwrap()["tabGroups"],
+        serde_json::json!([
+            {"tabs":[a,first,pinned], "activeTabId":first},
+            {"tabs":[b,replacement], "activeTabId":replacement}
+        ])
+    );
+}
+
+#[test]
+fn dragging_a_workspace_or_a_member_preserves_focus_identity_and_mru() {
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let child = open(&mut ws, &space, editor("/first", true), true);
+    let b = independent(&mut ws, &space);
+    let other = open(&mut ws, &space, markdown("/readme.md"), true);
+    let solo = independent(&mut ws, &space);
+    let base = ws.clone();
+    for gap in [0, 1, -3] {
+        apply(
+            &mut ws,
+            WorkspaceCommand::ReorderWorkspaceByGap { tab_id: child, gap },
+        );
+        assert_eq!(ws, base);
+    }
+    let drag = WorkspaceCommand::ReorderWorkspaceByGap {
+        tab_id: child,
+        gap: 2,
+    };
+    assert_eq!(ws.affected_spaces(&drag), std::slice::from_ref(&space));
+    apply(&mut ws, drag);
+    assert_eq!(ids(&ws, &space), [b, other, a, child, solo]);
+    apply(
+        &mut ws,
+        WorkspaceCommand::ReorderTabByGap {
+            tab_id: a,
+            gap: i32::MAX,
+        },
+    );
+    assert_eq!(ids(&ws, &space), [b, other, child, a, solo]);
+    apply(
+        &mut ws,
+        WorkspaceCommand::ReorderWorkspaceByGap {
+            tab_id: solo,
+            gap: 0,
+        },
+    );
+    let view = ws.space_view(&space).unwrap();
+    assert_eq!(ids(&ws, &space), [solo, b, other, child, a]);
+    assert_eq!(view.tab_groups[0].tabs, [b, other]);
+    assert_eq!(view.tab_groups[1].tabs, [child, a]);
+    assert_eq!(view.active_tab_id, Some(solo));
+    assert_eq!(view.tab_mru, base.space_view(&space).unwrap().tab_mru);
+    for id in ids(&ws, &space) {
+        assert_eq!(tab(&ws, id), tab(&base, id));
+    }
+}
+
+#[test]
+fn local_drag_and_move_preserve_interleaved_workspace_positions() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let first = ids(&ws, &a)[0];
+    let child = open(&mut ws, &a, editor("/first", true), true);
+    let b = create(&mut ws, "B");
+    let moved = ids(&ws, &b)[0];
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: moved,
+            target_tab_id: child,
+            edge: TabEdge::Before,
+        },
+    );
+    assert_eq!(ids(&ws, &a), [first, moved, child]);
+    apply(
+        &mut ws,
+        WorkspaceCommand::ReorderTabByGap {
+            tab_id: first,
+            gap: 3,
+        },
+    );
+    assert_eq!(ids(&ws, &a), [child, moved, first]);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: first });
+    apply(
+        &mut ws,
+        WorkspaceCommand::MoveTab {
+            tab_id: first,
+            target_space_id: b.clone(),
+        },
+    );
+    assert_eq!(ws.space_view(&a).unwrap().active_tab_id, Some(child));
+    for space in [&a, &b] {
+        assert!(serde_json::to_value(ws.space_view(space).unwrap())
+            .unwrap()
+            .get("tabGroups")
+            .is_none());
+    }
+}
+
+#[test]
+fn private_and_transient_tabs_never_add_positions_to_saved_groups() {
+    use persistence::{load_workspace, save_workspace};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let private = open(
+        &mut ws,
+        &space,
+        OpenTab::Terminal {
+            cwd: Some("/private".into()),
+            private: true,
+            blocks: false,
+        },
+        true,
+    );
+    let a = open(&mut ws, &space, markdown("/readme.md"), true);
+    open(&mut ws, &space, history("/transient", None), true);
+    let b = open(&mut ws, &space, editor("/doc", true), true);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: a });
+    independent(&mut ws, &space);
+    open(
+        &mut ws,
+        &space,
+        OpenTab::Preview {
+            url: "http://localhost".into(),
+        },
+        true,
+    );
+    let bytes = save_workspace(&ws).unwrap();
+    let disk: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        disk[format!("state:{space}")]["tabGroups"],
+        serde_json::json!([
+            {"tabIndexes":[1,2],"activeTabIndex":1},
+            {"tabIndexes":[3,4],"activeTabIndex":4}
+        ])
+    );
+    assert!(!disk.to_string().contains("/private"));
+    assert!(!disk.to_string().contains("/transient"));
+    assert!(ws.space_for_tab(private).unwrap().group(private).is_none());
+    let restored = load_workspace(&bytes).unwrap();
+    let view = restored.space_view(&space).unwrap();
+    assert_eq!(view.tabs.len(), 5);
+    assert_eq!(view.tab_groups[0].tabs, [view.tabs[1].id, view.tabs[2].id]);
+    assert_eq!(view.tab_groups[0].active_tab_id, view.tabs[1].id);
+    assert_eq!(view.tab_groups[1].active_tab_id, view.tabs[4].id);
+    assert_eq!(view.tabs[2].title, tab(&ws, b).title);
+    assert_eq!(save_workspace(&restored).unwrap(), bytes);
+}
+
+#[test]
+fn switching_spaces_before_the_first_save_preserves_the_local_selection() {
+    use persistence::{load_workspace, save_workspace};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let child = open(&mut ws, &space, editor("/latest", true), true);
+    create(&mut ws, "B");
+    let restored = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
+    let view = restored.space_view(&space).unwrap();
+    assert_eq!(view.tab_groups[0].active_tab_id, view.tabs[1].id);
+    assert_eq!(view.tabs[1].kind, tab(&ws, child).kind);
+}
+
+#[test]
+fn returning_to_a_space_keeps_the_last_workspaces_selected_shell() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let shell = independent(&mut ws, &a);
+    let file = open(&mut ws, &a, editor("/repo/last", true), true);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: shell });
+    let b = create(&mut ws, "B");
+    apply(
+        &mut ws,
+        WorkspaceCommand::SwitchSpace {
+            space_id: a.clone(),
+        },
+    );
+    let view = ws.space_view(&a).unwrap();
+    assert_eq!(view.active_tab_id, Some(shell));
+    assert_eq!(view.tab_groups[0].active_tab_id, shell);
+    assert_eq!(&view.tab_mru[..2], &[shell, file]);
+
+    let moved = independent(&mut ws, &a);
+    apply(
+        &mut ws,
+        WorkspaceCommand::MoveTab {
+            tab_id: moved,
+            target_space_id: b,
+        },
+    );
+    assert_eq!(ws.space_view(&a).unwrap().active_tab_id, Some(shell));
+}
+
+#[test]
+fn returning_to_interleaved_tabs_uses_the_last_visible_workspace() {
+    let mut ws = Workspace::new();
+    let a = create(&mut ws, "A");
+    let child = open(&mut ws, &a, editor("/repo/child", true), true);
+    let b = create(&mut ws, "B");
+    let moved = ids(&ws, &b)[0];
+    independent(&mut ws, &b);
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: moved,
+            target_tab_id: child,
+            edge: TabEdge::Before,
+        },
+    );
+    apply(
+        &mut ws,
+        WorkspaceCommand::SwitchSpace {
+            space_id: a.clone(),
+        },
+    );
+    assert_eq!(ws.space_view(&a).unwrap().active_tab_id, Some(moved));
+    let solo = independent(&mut ws, &a);
+    apply(
+        &mut ws,
+        WorkspaceCommand::MoveTab {
+            tab_id: solo,
+            target_space_id: b,
+        },
+    );
+    assert_eq!(ws.space_view(&a).unwrap().active_tab_id, Some(moved));
+}
+
+#[test]
+fn placing_a_member_across_workspaces_detaches_only_the_dragged_tab() {
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let child = open(&mut ws, &space, editor("/a", true), true);
+    let b = independent(&mut ws, &space);
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: child,
+            target_tab_id: b,
+            edge: TabEdge::After,
+        },
+    );
+    assert_eq!(ids(&ws, &space), [a, b, child]);
+    assert!(ws.space_view(&space).unwrap().tab_groups.is_empty());
+
+    let other = open(&mut ws, &space, editor("/b", true), true);
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: other,
+            target_tab_id: b,
+            edge: TabEdge::Before,
+        },
+    );
+    assert_eq!(ids(&ws, &space), [a, other, b, child]);
+    assert_eq!(
+        ws.space_view(&space).unwrap().tab_groups[0].tabs,
+        [other, b]
+    );
+
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: a });
+    let local = open(&mut ws, &space, editor("/other", true), true);
+    let private = open(
+        &mut ws,
+        &space,
+        OpenTab::Terminal {
+            cwd: None,
+            blocks: false,
+            private: true,
+        },
+        true,
+    );
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: local,
+            target_tab_id: b,
+            edge: TabEdge::Before,
+        },
+    );
+    apply(
+        &mut ws,
+        WorkspaceCommand::PlaceTab {
+            tab_id: b,
+            target_tab_id: private,
+            edge: TabEdge::After,
+        },
+    );
+    assert_eq!(ids(&ws, &space), [a, other, local, child, private, b]);
+    assert_eq!(ws.space_view(&space).unwrap().active_tab_id, Some(private));
+    assert!(ws.space_view(&space).unwrap().tab_groups.is_empty());
+}
+
+#[test]
+fn split_card_keeps_previews_and_close_plans_local() {
+    use close::{ClosePolicy, CloseTarget};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let shell = ids(&ws, &space)[0];
+    let left = open(&mut ws, &space, editor("/left", false), true);
+    let command = serde_json::from_value(serde_json::json!({
+        "kind":"splitCard", "tabId":left, "direction":"row", "cwd":"/repo"
+    }))
+    .unwrap();
+    let right = ws.apply(command, NOW).unwrap().unwrap();
+    let old = open(&mut ws, &space, editor("/old", false), true);
+    let replacement = open(&mut ws, &space, editor("/replacement", false), true);
+    assert!(ws.tab_location(old).is_err());
+    assert_eq!(ids(&ws, &space), [shell, left, right, replacement]);
+    let view = serde_json::to_value(ws.space_view(&space).unwrap()).unwrap();
+    let children = &view["tabGroups"][0]["layout"]["children"];
+    assert_eq!(
+        children[0],
+        serde_json::json!({"kind":"card","tabs":[shell,left],"activeTabId":left})
+    );
+    assert_eq!(
+        children[1],
+        serde_json::json!({"kind":"card","tabs":[right,replacement],"activeTabId":replacement})
+    );
+    let policy = ClosePolicy {
+        confirm_running_terminal: false,
+    };
+    let plan = ws
+        .close_plan(CloseTarget::OtherTabs { anchor_id: right }, policy, |_| {
+            false
+        })
+        .unwrap();
+    assert_eq!(plan.close_tab_ids, [replacement]);
+    let transfer = serde_json::from_value(serde_json::json!({
+        "kind":"moveToCard","tabId":replacement,"targetTabId":left,"targetTabs":[shell,left]
+    }))
+    .unwrap();
+    apply(&mut ws, transfer);
+    let outcome = ws.apply_close(plan, policy, |_| false).unwrap();
+    assert!(outcome.dispose_leaf_ids.is_empty());
+    assert_eq!(
+        ws.space_view(&space).unwrap().active_tab_id,
+        Some(replacement)
+    );
+    assert!(ws.tab_location(replacement).is_ok());
+}
+
+fn split(ws: &mut Workspace, tab_id: TabId, direction: pane::SplitDir) -> TabId {
+    ws.apply(
+        WorkspaceCommand::SplitCard {
+            tab_id,
+            direction,
+            cwd: None,
+        },
+        NOW,
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn card_actions_validate_visible_targets_and_preserve_local_focus() {
+    use pane::{PaneDirection, SplitDir};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let b = split(&mut ws, a, SplitDir::Row);
+    let c = split(&mut ws, b, SplitDir::Col);
+    let d = split(&mut ws, c, SplitDir::Col);
+    let new_tab = ws
+        .apply(
+            WorkspaceCommand::OpenInCard {
+                tab_id: a,
+                tab: editor("/a", true),
+            },
+            NOW,
+        )
+        .unwrap()
+        .unwrap();
+    let group = ws.spaces[0].group(a).unwrap();
+    assert_eq!(group.members(a), [a, new_tab]);
+    assert_eq!(group.layout.as_ref().unwrap().visible(), [new_tab, b, c, d]);
+    let WorkspaceLayout::Split { id, .. } = group.layout.as_ref().unwrap() else {
+        panic!("split")
+    };
+    let split_id = *id;
+    let before = ws.clone();
+    for command in [
+        WorkspaceCommand::OpenInCard {
+            tab_id: a,
+            tab: editor("/hidden", false),
+        },
+        WorkspaceCommand::OpenInCard {
+            tab_id: b,
+            tab: editor("", false),
+        },
+        WorkspaceCommand::SplitCard {
+            tab_id: b,
+            direction: SplitDir::Row,
+            cwd: None,
+        },
+        WorkspaceCommand::ResizeCards {
+            tab_id: b,
+            split_id,
+            ratios: vec![0.0, 1.0],
+        },
+        WorkspaceCommand::MoveToCard {
+            tab_id: c,
+            target_tab_id: a,
+            target_tabs: members(&ws, a),
+            edge: None,
+        },
+    ] {
+        assert_eq!(ws.apply(command, NOW), Err(WorkspaceError::InvalidValue));
+        assert_eq!(ws, before);
+    }
+    apply(
+        &mut ws,
+        WorkspaceCommand::ResizeCards {
+            tab_id: b,
+            split_id,
+            ratios: vec![1.0, 3.0],
+        },
+    );
+    apply(
+        &mut ws,
+        WorkspaceCommand::ReorderTabByGap {
+            tab_id: a,
+            gap: i32::MAX,
+        },
+    );
+    assert_eq!(ids(&ws, &space), [new_tab, a, b, c, d]);
+    apply(
+        &mut ws,
+        WorkspaceCommand::SwapCard {
+            tab_id: b,
+            direction: PaneDirection::Down,
+            bounds: None,
+        },
+    );
+    let layout = ws.spaces[0].group(a).unwrap().layout.as_ref().unwrap();
+    assert_eq!(layout.visible(), [new_tab, c, b, d]);
+    assert!(matches!(layout,WorkspaceLayout::Split {ratios,..} if ratios == &[0.25,0.75]));
+    apply(
+        &mut ws,
+        WorkspaceCommand::CycleCard {
+            tab_id: new_tab,
+            forward: true,
+        },
+    );
+    assert_eq!(ws.spaces[0].active_tab_id, Some(c));
+    let bytes = persistence::save_workspace(&ws).unwrap();
+    let mut restored = persistence::load_workspace(&bytes).unwrap();
+    persistence::boot_workspace(&mut restored, Default::default()).unwrap();
+    assert_eq!(persistence::save_workspace(&restored).unwrap(), bytes);
+    assert_eq!(
+        restored.spaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.cold)
+            .collect::<Vec<_>>(),
+        [false, true, false, false, false]
+    );
+
+    let other = independent(&mut ws, &space);
+    let before = ws.clone();
+    assert_eq!(
+        ws.apply(
+            WorkspaceCommand::OpenInCard {
+                tab_id: b,
+                tab: editor("/wrong", true)
+            },
+            NOW
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    assert_eq!(
+        ws.apply(
+            WorkspaceCommand::MoveToCard {
+                tab_id: b,
+                target_tab_id: other,
+                target_tabs: vec![other],
+                edge: None
+            },
+            NOW
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    assert_eq!(ws, before);
+}
+
+fn members(ws: &Workspace, tab_id: TabId) -> Vec<TabId> {
+    let space = ws.spaces.iter().find_map(|space| space.group(tab_id));
+    space.map_or_else(Vec::new, |group| group.members(tab_id).to_vec())
+}
+
+#[test]
+fn a_drop_aimed_at_a_card_that_changed_since_is_refused() {
+    use pane::PaneDirection::*;
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let b = open(&mut ws, &space, editor("/b", true), true);
+    let c = open(&mut ws, &space, editor("/c", true), true);
+    let seen = members(&ws, c);
+    assert_eq!(seen, [a, b, c]);
+    drop_at(&mut ws, c, c, Right).unwrap();
+
+    // The person still saw one card with three tabs when dropping the second one.
+    let before = ws.clone();
+    let stale = WorkspaceCommand::MoveToCard {
+        tab_id: b,
+        target_tab_id: c,
+        target_tabs: seen,
+        edge: Some(Left),
+    };
+    assert_eq!(ws.apply(stale, NOW), Err(WorkspaceError::LayoutChanged));
+    assert_eq!(ws, before);
+    drop_at(&mut ws, b, c, Left).unwrap();
+}
+
+fn drop_at(
+    ws: &mut Workspace,
+    tab_id: TabId,
+    target_tab_id: TabId,
+    edge: pane::PaneDirection,
+) -> Result<Option<TabId>, WorkspaceError> {
+    let target_tabs = members(ws, target_tab_id);
+    ws.apply(
+        WorkspaceCommand::MoveToCard {
+            tab_id,
+            target_tab_id,
+            target_tabs,
+            edge: Some(edge),
+        },
+        NOW,
+    )
+}
+
+#[test]
+fn dropping_a_tab_at_an_edge_splits_there_without_opening_or_closing_anything() {
+    use pane::{PaneDirection::*, SplitDir};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    assert_eq!(
+        drop_at(&mut ws, a, a, Right),
+        Err(WorkspaceError::InvalidValue)
+    );
+    let b = open(&mut ws, &space, editor("/b", true), true);
+    let c = open(&mut ws, &space, editor("/c", true), true);
+    let kinds: Vec<_> = [a, b, c].map(|id| tab(&ws, id).kind.clone()).into();
+
+    // The selected tab leaves its own card and the previous one takes over.
+    drop_at(&mut ws, c, c, Left).unwrap();
+    let group = ws.spaces[0].group(a).unwrap();
+    assert_eq!(group.layout.as_ref().unwrap().visible(), [c, b]);
+    assert_eq!(group.members(a), [a, b]);
+    assert_eq!(ids(&ws, &space), [c, a, b]);
+    assert_eq!(ws.spaces[0].active_tab_id, Some(c));
+
+    let WorkspaceLayout::Split { id, .. } = group.layout.as_ref().unwrap() else {
+        panic!("split")
+    };
+    let split_id = *id;
+    apply(
+        &mut ws,
+        WorkspaceCommand::ResizeCards {
+            tab_id: b,
+            split_id,
+            ratios: vec![0.6, 0.4],
+        },
+    );
+    // A third column takes half of its target and nothing from the other card.
+    drop_at(&mut ws, a, b, Right).unwrap();
+    let layout = ws.spaces[0].group(a).unwrap().layout.as_ref().unwrap();
+    assert_eq!(layout.visible(), [c, b, a]);
+    assert!(matches!(layout, WorkspaceLayout::Split { ratios, .. } if ratios == &[0.6, 0.2, 0.2]));
+
+    // Moving the only tab of a card removes that card.
+    drop_at(&mut ws, c, a, Down).unwrap();
+    let layout = ws.spaces[0].group(a).unwrap().layout.as_ref().unwrap();
+    assert_eq!(layout.visible(), [b, a, c]);
+    let WorkspaceLayout::Split { children, .. } = layout else {
+        panic!("split")
+    };
+    assert!(matches!(
+        &children[1],
+        WorkspaceLayout::Split {
+            dir: SplitDir::Col,
+            ..
+        }
+    ));
+    for (id, kind) in [a, b, c].into_iter().zip(kinds) {
+        assert_eq!(tab(&ws, id).kind, kind);
+    }
+    let bytes = persistence::save_workspace(&ws).unwrap();
+    let mut restored = persistence::load_workspace(&bytes).unwrap();
+    persistence::boot_workspace(&mut restored, Default::default()).unwrap();
+    assert_eq!(persistence::save_workspace(&restored).unwrap(), bytes);
+}
+
+#[test]
+fn edge_drops_keep_the_four_pane_limit_and_change_nothing_when_refused() {
+    use pane::{PaneDirection::*, SplitDir};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let extra = open(&mut ws, &space, editor("/extra", true), true);
+    let b = split(&mut ws, extra, SplitDir::Row);
+    let c = split(&mut ws, b, SplitDir::Col);
+    let d = split(&mut ws, c, SplitDir::Row);
+    let before = ws.clone();
+    use WorkspaceError::{InvalidValue, LayoutChanged};
+    for (tab_id, target, edge, refused) in [
+        (a, d, Down, LayoutChanged),
+        (a, extra, Left, LayoutChanged),
+        (d, d, Up, InvalidValue),
+        (d, a, Up, InvalidValue),
+    ] {
+        assert_eq!(
+            drop_at(&mut ws, tab_id, target, edge),
+            Err(refused)
+        );
+        assert_eq!(ws, before);
+    }
+    // Rearranging four cards frees a place before it takes one.
+    drop_at(&mut ws, d, extra, Up).unwrap();
+    let group = ws.spaces[0].group(a).unwrap();
+    assert_eq!(group.layout.as_ref().unwrap().visible(), [d, extra, b, c]);
+}
+
+#[test]
+fn managed_groups_respect_the_visible_pane_budget_even_after_tab_switches() {
+    use pane::{PaneAction, SplitDir};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = ids(&ws, &space)[0];
+    let b = split(&mut ws, a, SplitDir::Row);
+    let agents = |instances| OpenTab::AgentGroup {
+        cwd: None,
+        title: "Agents".into(),
+        instances,
+    };
+    let three = open(&mut ws, &space, agents(3), true);
+    assert_eq!(ws.spaces[0].group(a).unwrap().members(b), [b, three]);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: b });
+    assert_eq!(
+        ws.apply(
+            WorkspaceCommand::SplitCard {
+                tab_id: b,
+                direction: SplitDir::Row,
+                cwd: None
+            },
+            NOW
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    assert_eq!(
+        ws.apply_pane(
+            a,
+            PaneAction::Split {
+                direction: SplitDir::Row
+            }
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    let four = open(&mut ws, &space, agents(4), true);
+    assert!(ws.spaces[0].group(four).is_none());
+    assert_eq!(ws.spaces[0].active_tab_id, Some(four));
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: three });
+    assert_eq!(ws.spaces[0].group(three).unwrap().active_tab_id, three);
+    let private = open(
+        &mut ws,
+        &space,
+        OpenTab::Terminal {
+            cwd: None,
+            private: true,
+            blocks: false,
+        },
+        true,
+    );
+    assert_eq!(
+        ws.apply(
+            WorkspaceCommand::SplitCard {
+                tab_id: private,
+                direction: SplitDir::Row,
+                cwd: None
+            },
+            NOW
+        ),
+        Err(WorkspaceError::InvalidValue)
+    );
+    assert!(ws.spaces[0].group(private).is_none());
+}
+
+#[test]
+fn closing_a_neighbor_warms_its_replacement_and_collapses_only_the_empty_card() {
+    use close::{ClosePolicy, CloseTarget};
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let left = ids(&ws, &space)[0];
+    let right = split(&mut ws, left, pane::SplitDir::Row);
+    let replacement = open(
+        &mut ws,
+        &space,
+        OpenTab::Terminal {
+            cwd: None,
+            private: false,
+            blocks: false,
+        },
+        false,
+    );
+    assert!(tab(&ws, replacement).cold);
+    apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: left });
+    let policy = ClosePolicy {
+        confirm_running_terminal: false,
+    };
+    for id in [right, replacement] {
+        let TabKind::Terminal(terminal) = &tab(&ws, id).kind else {
+            panic!("terminal")
+        };
+        let leaves = terminal.tree.leaf_ids();
+        let plan = ws
+            .close_plan(CloseTarget::Tab { tab_id: id }, policy, |_| false)
+            .unwrap();
+        let outcome = ws.apply_close(plan, policy, |_| false).unwrap();
+        assert_eq!(outcome.dispose_leaf_ids, leaves);
+        assert_eq!(ws.spaces[0].active_tab_id, Some(left));
+        if id == right {
+            assert!(!tab(&ws, replacement).cold);
+            assert_eq!(
+                ws.spaces[0]
+                    .group(left)
+                    .unwrap()
+                    .layout
+                    .as_ref()
+                    .unwrap()
+                    .visible(),
+                [left, replacement]
+            );
+        }
+    }
+    assert!(ws.spaces[0].group(left).is_none());
+    assert_eq!(ids(&ws, &space), [left]);
+}
+
+#[test]
+fn nested_agent_divider_and_flat_hidden_agent_tabs_survive_restart() {
+    use pane::{PaneAction, SplitDir};
+    for (with_cards, hidden) in [(true, false), (true, true), (false, true), (false, false)] {
+        let mut ws = Workspace::new();
+        let space = create(&mut ws, "A");
+        let left = ids(&ws, &space)[0];
+        let anchor = if with_cards {
+            split(&mut ws, left, SplitDir::Col)
+        } else {
+            left
+        };
+        let agents = ws
+            .apply(
+                WorkspaceCommand::OpenInCard {
+                    tab_id: anchor,
+                    tab: OpenTab::AgentGroup {
+                        cwd: Some("/work".into()),
+                        title: "Agents".into(),
+                        instances: 2,
+                    },
+                },
+                NOW,
+            )
+            .unwrap()
+            .unwrap();
+        let TabKind::Terminal(terminal) = &tab(&ws, agents).kind else {
+            panic!("terminal")
+        };
+        let PaneNode::Split { id: split_id, .. } = terminal.tree else {
+            panic!("split")
+        };
+        ws.apply_pane(
+            agents,
+            PaneAction::Resize {
+                split_id,
+                ratios: vec![0.25, 0.75],
+            },
+        )
+        .unwrap();
+        ws.apply_pane(agents, PaneAction::Cycle { forward: true })
+            .unwrap();
+        if hidden {
+            apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: anchor });
+        }
+        let bytes = persistence::save_workspace(&ws).unwrap();
+        let mut restored = persistence::load_workspace(&bytes).unwrap();
+        persistence::boot_workspace(&mut restored, Default::default()).unwrap();
+        let view = restored.space_view(&space).unwrap();
+        assert_eq!(view.tabs.len(), if with_cards { 3 } else { 2 });
+        assert_eq!(view.tab_groups[0].layout.is_some(), with_cards);
+        assert_eq!(
+            view.tabs.iter().filter(|tab| !tab.cold).count(),
+            if with_cards { 2 } else { 1 }
+        );
+        let agents = view.tabs.last().unwrap();
+        assert_eq!(agents.cold, hidden);
+        let TabKind::Terminal(terminal) = &agents.kind else {
+            panic!("terminal")
+        };
+        assert_eq!(terminal.active_leaf_id, terminal.tree.leaf_ids()[1]);
+        assert!(
+            matches!(&terminal.tree,PaneNode::Split {dir:SplitDir::Row,ratios,..} if ratios == &[0.25,0.75])
+        );
+        assert_eq!(persistence::save_workspace(&restored).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn cycling_cards_visits_each_visible_agent_leaf_in_both_directions() {
+    let mut ws = Workspace::new();
+    let space = create(&mut ws, "A");
+    let a = open(
+        &mut ws,
+        &space,
+        OpenTab::AgentGroup {
+            cwd: Some("/first".into()),
+            title: "Agents".into(),
+            instances: 2,
+        },
+        true,
+    );
+    let b = split(&mut ws, a, pane::SplitDir::Row);
+    let TabKind::Terminal(agents) = &tab(&ws, a).kind else {
+        panic!("agents")
+    };
+    let leaves = agents.tree.leaf_ids();
+    ws.apply_pane(
+        a,
+        pane::PaneAction::SetCwd {
+            leaf_id: leaves[1],
+            cwd: "/second".into(),
+        },
+    )
+    .unwrap();
+    let file = open(&mut ws, &space, editor("/doc", true), true);
+    for neighbor in [b, file] {
+        apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: neighbor });
+        for (forward, expected) in [
+            (true, Some(0)),
+            (true, Some(1)),
+            (true, None),
+            (true, Some(0)),
+            (false, None),
+            (false, Some(1)),
+            (false, Some(0)),
+            (false, None),
+        ] {
+            let tab_id = ws.spaces[0].active_tab_id.unwrap();
+            apply(&mut ws, WorkspaceCommand::CycleCard { tab_id, forward });
+            if let Some(i) = expected {
+                assert_eq!(ws.spaces[0].active_tab_id, Some(a));
+                let TabKind::Terminal(agents) = &tab(&ws, a).kind else {
+                    panic!("agents")
+                };
+                assert_eq!(agents.active_leaf_id, leaves[i]);
+                assert_eq!(agents.cwd.as_deref(), Some(["/first", "/second"][i]));
+            } else {
+                assert_eq!(ws.spaces[0].active_tab_id, Some(neighbor));
+            }
+        }
+    }
 }

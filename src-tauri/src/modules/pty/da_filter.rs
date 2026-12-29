@@ -269,9 +269,6 @@ impl DaFilter {
                         self.state = State::Idle;
                     } else {
                         // The escape starts a new sequence, as in the model's parser.
-                        if !swallowed {
-                            out.push(ESC);
-                        }
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;

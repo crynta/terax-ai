@@ -1,4 +1,5 @@
-import type { HighlightedNode } from "@/core/codeHighlight";
+import type { ItemDoor } from "@/features/github/door";
+import { numbersIn } from "@/features/github/lib/links";
 import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { dynamic } from "@solidjs/web";
@@ -20,6 +21,9 @@ export type InsertCommand = (
 ) => boolean | void | Promise<boolean> | Promise<void>;
 
 const RunShell = createContext<() => InsertCommand | undefined>();
+/** A number inside a link belongs to that link. */
+const InLink = createContext(false);
+const Items = createContext<() => ItemDoor | undefined>();
 const SHELL_LANGUAGE =
   /^(?:sh|shell|shellscript|console|bash|zsh|fish|posix|ps|ps1|powershell|pwsh|cmd|bat|batch)$/i;
 
@@ -60,6 +64,8 @@ export function ChatMarkdown(props: {
   text: string;
   streaming?: boolean;
   onRunInTerminal?: InsertCommand;
+  /** Where pull requests and issues named in the text can open. */
+  items?: ItemDoor;
   onError?: (error: unknown) => void;
 }) {
   const blocks = createMemo<MarkdownBlocks>((previous) =>
@@ -69,14 +75,16 @@ export function ChatMarkdown(props: {
   );
   return (
     <RunShell value={() => props.onRunInTerminal}>
-      <div class="flex min-w-0 flex-col gap-2 whitespace-normal wrap-anywhere">
-        <TokensView
-          tokens={blocks().settled}
-          highlight
-          onError={props.onError}
-        />
-        <TokensView tokens={blocks().tail} onError={props.onError} />
-      </div>
+      <Items value={() => props.items}>
+        <div class="flex min-w-0 flex-col gap-2 whitespace-normal wrap-anywhere">
+          <TokensView
+            tokens={blocks().settled}
+            highlight
+            onError={props.onError}
+          />
+          <TokensView tokens={blocks().tail} onError={props.onError} />
+        </div>
+      </Items>
     </RunShell>
   );
 }
@@ -107,6 +115,7 @@ function TokenView(props: {
   // Tokens in this list are keyed by identity. A token's contents never change
   // once the lexer returns it, even when an open block is replaced.
   const runInTerminal = useContext(RunShell);
+  const items = useContext(Items);
   const token = () => props.token;
   const children = () => {
     const part = token();
@@ -116,6 +125,8 @@ function TokenView(props: {
         highlight={props.highlight}
         onError={props.onError}
       />
+    ) : part.type === "text" ? (
+      <PlainText text={part.text} />
     ) : "text" in part ? (
       part.text
     ) : null;
@@ -130,12 +141,12 @@ function TokenView(props: {
         class="text-primary underline underline-offset-2"
         onClick={(event) => {
           event.preventDefault();
-          void openUrl(link.href).catch((error: unknown) =>
-            props.onError?.(error),
-          );
+          void Promise.resolve(items?.()?.link(link.href))
+            .then((opened) => (opened ? undefined : openUrl(link.href)))
+            .catch((error: unknown) => props.onError?.(error));
         }}
       >
-        {link.label()}
+        <InLink value={true}>{link.label()}</InLink>
       </a>
     </Show>
   );
@@ -294,26 +305,56 @@ function TokenView(props: {
   return <>{render()}</>;
 }
 
+/** Text with `#123` as a link where that means something. */
+function PlainText(props: { text: string }) {
+  const items = useContext(Items);
+  const inLink = useContext(InLink);
+  const parts = createMemo(() => {
+    const { text } = props;
+    const numbers = !inLink && items?.()?.number ? numbersIn(text) : [];
+    let from = 0;
+    const parts = numbers.flatMap(({ start, end, number }) => {
+      const before = text.slice(from, start);
+      from = end;
+      return [before, number];
+    });
+    return [...parts, text.slice(from)];
+  });
+  return (
+    <For each={parts()}>
+      {(part) =>
+        typeof part === "string" ? (
+          part
+        ) : (
+          <button
+            type="button"
+            class="text-primary underline underline-offset-2"
+            onClick={() => items?.()?.number?.(part)}
+          >
+            #{part}
+          </button>
+        )
+      }
+    </For>
+  );
+}
+
 function FencedCode(props: {
   text: string;
   lang?: string;
   highlight?: boolean;
 }) {
-  const [nodes, setNodes] = createSignal<HighlightedNode[] | null>(null);
+  let code!: HTMLElement;
   createEffect(
-    () =>
-      props.highlight && props.lang && props.text.length <= 100_000
-        ? { text: props.text, lang: props.lang }
-        : undefined,
-    (source) => {
-      setNodes(null);
-      if (!source) return;
+    () => [props.text, props.highlight && props.lang] as const,
+    ([text, lang]) => {
+      code.textContent = text;
+      if (!lang || text.length > 100_000) return;
       let stale = false;
       void import("@/core/codeHighlight")
-        .then(({ highlight }) => highlight(source.text, source.lang))
-        .then((result) => {
-          if (!stale) setNodes(result);
-        })
+        .then(({ highlightInto }) =>
+          highlightInto(code, text, lang, () => stale),
+        )
         .catch(() => {});
       return () => {
         stale = true;
@@ -322,21 +363,7 @@ function FencedCode(props: {
   );
   return (
     <pre class="overflow-auto p-2 font-mono text-[11px]">
-      <code>
-        <Show when={nodes()} fallback={props.text}>
-          {(tokens) => (
-            <For each={tokens()}>
-              {(node) =>
-                node.kind === "break" ? (
-                  "\n"
-                ) : (
-                  <span class={node.cls || undefined}>{node.value}</span>
-                )
-              }
-            </For>
-          )}
-        </Show>
-      </code>
+      <code ref={code} />
     </pre>
   );
 }

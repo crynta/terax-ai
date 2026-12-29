@@ -2663,5 +2663,6 @@ for (const [name, associations] of Object.entries(fileIcons)) {
   for (const extension of associations.fileExtensions ?? []) {
     fileExtensions[extension] = name;
   }
-  for (const filename of associations.fileNames ?? []) fileNames[filename] = name;
+  for (const filename of associations.fileNames ?? [])
+    fileNames[filename] = name;
 }

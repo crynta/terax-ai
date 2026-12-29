@@ -1,3 +1,4 @@
+import { requestTerminalFrame } from "@/features/terminal/ghostty/terminalAnimationFrame";
 import { describe, expect, it, vi } from "vitest";
 import type {
   GhosttySearchStatus,
@@ -35,7 +36,11 @@ describe("GhosttySearchEngine", () => {
       ],
       setSearchQuery: vi.fn(),
     } as unknown as GhosttyTerminalModelApi;
-    const controller = new GhosttySearchEngine(model, vi.fn());
+    const controller = new GhosttySearchEngine(
+      model,
+      vi.fn(),
+      requestTerminalFrame,
+    );
     controller.refresh();
     expect(controller.matchAt(0, 2)).toBe(2);
     expect(model.setSearchQuery).not.toHaveBeenCalled();
@@ -52,7 +57,11 @@ describe("GhosttySearchEngine", () => {
       blockSearchActive: () => true,
       searchViewportMatches: () => spans,
     } as unknown as GhosttyTerminalModelApi;
-    const controller = new GhosttySearchEngine(model, vi.fn());
+    const controller = new GhosttySearchEngine(
+      model,
+      vi.fn(),
+      requestTerminalFrame,
+    );
     expect(controller.viewportMaskBytes()).toBeNull();
     controller.refreshOverlay();
     const revision = controller.maskRevision;
@@ -213,7 +222,11 @@ describe("GhosttySearchEngine", () => {
       selectSearchMatch: vi.fn(() => ({ ...completeStatus, selectedIndex: 0 })),
       searchViewportMatches: () => [],
     } as unknown as GhosttyTerminalModelApi;
-    const search = new GhosttySearchEngine(model, vi.fn());
+    const search = new GhosttySearchEngine(
+      model,
+      vi.fn(),
+      requestTerminalFrame,
+    );
     try {
       search.findNext("ready");
       search.invalidate();

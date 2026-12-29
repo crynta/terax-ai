@@ -1,1 +1,1 @@
-export { UpdaterNotice } from "./UpdaterNotice";
+export const loadUpdaterNotice = () => import("./UpdaterNotice");

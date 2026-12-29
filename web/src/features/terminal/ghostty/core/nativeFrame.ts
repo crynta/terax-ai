@@ -11,7 +11,7 @@ import type { GhosttyTerminalEvent } from "@terax/ghostty-core/protocol";
 
 const HEADER_BYTES = 42;
 export const ROW_SPACE_BOUNDS = 1 << 3;
-const MAX_FRAME_BYTES = 12 * 1024 * 1024;
+const MAX_FRAME_BYTES = 116 * 1024 * 1024;
 const MAX_RETAINED_PACKET_BYTES = 512 * 1024;
 const EMPTY_GLYPHS: readonly GhosttyGpuGlyph[] = [];
 const EMPTY_LINKS: readonly (readonly [number, string])[] = [];
@@ -36,7 +36,18 @@ export type NativeFrameMetadata = {
   searchMatches?: GhosttySearchViewportSpan[];
 };
 
+export type TerminalBitmap = {
+  width: number;
+  height: number;
+  pixels: Uint8Array<ArrayBuffer>;
+};
+export type TerminalImages = {
+  bitmaps: Map<number, TerminalBitmap>;
+  placements: number[][];
+};
+
 export type NativeFrame = {
+  images?: TerminalImages & { live: Set<number> };
   cols: number;
   rows: number;
   epoch: number;
@@ -244,6 +255,35 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
         throw new Error("Invalid native terminal space bounds");
     }
   }
+  let images: NativeFrame["images"];
+  if (flags & 4) {
+    const bitmaps = new Map<number, TerminalBitmap>();
+    for (let n = u32(); n > 0; n--) {
+      const id = u32(),
+        width = u32(),
+        height = u32(),
+        length = u32();
+      if (
+        width > 8192 ||
+        height > 8192 ||
+        ![1, 2, 3, 4].includes(length / (width * height))
+      )
+        throw new Error("Invalid terminal bitmap");
+      const start = skip(length);
+      // The receiver reuses its packet immediately after this callback.
+      bitmaps.set(id, { width, height, pixels: bytes.slice(start, at) });
+    }
+    const live = new Set<number>();
+    for (let n = u32(); n > 0; n--) live.add(u32());
+    const placements: number[][] = [];
+    for (let n = u32(); n > 0; n--) {
+      const quad = Array.from({ length: 12 }, u32);
+      quad[2] |= 0;
+      quad[3] |= 0;
+      placements.push(quad);
+    }
+    images = { bitmaps, live, placements };
+  }
   let metadata: NativeFrameMetadata | null = null;
   if (at < bytes.length) {
     const length = u32();
@@ -271,6 +311,7 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
     data: view,
     rowOffset,
     rowCount,
+    images,
     metadata,
   };
 }
