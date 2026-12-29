@@ -40,7 +40,13 @@ pub(super) fn check_read(
     if path.is_empty() || path.chars().any(|c| c < ' ') {
         return Err("refused invalid AI path".into());
     }
-    let normalized = path.replace('\\', "/");
+    // Project entries come from read_dir. A backslash in a Unix name
+    // is literal, unlike an incoming path that may use either separator.
+    let normalized = if cfg!(unix) && project_entry.is_some() {
+        path.to_owned()
+    } else {
+        path.replace('\\', "/")
+    };
     let basename = normalized.rsplit('/').next().unwrap_or("");
     let project_env = basename == ".env" && project_entry.is_some_and(|kind| kind.is_file());
     if !project_env && patterns.is_match(&basename.replace('\u{feff}', " ")) {

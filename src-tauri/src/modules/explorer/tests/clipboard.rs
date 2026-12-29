@@ -41,7 +41,13 @@ fn pasting_a_project_keeps_git_metadata_and_env_files() {
     let dest = root.join("dest");
     std::fs::create_dir_all(project.join(".git")).unwrap();
     std::fs::create_dir(&dest).unwrap();
-    let files = ["README.md", ".git/HEAD", ".env"];
+    let files = [
+        "README.md",
+        ".git/HEAD",
+        ".env",
+        #[cfg(unix)]
+        r".ssh\key",
+    ];
     for file in files {
         std::fs::write(project.join(file), b"").unwrap();
     }
