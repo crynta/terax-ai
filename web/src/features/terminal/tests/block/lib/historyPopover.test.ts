@@ -61,9 +61,13 @@ test("repeated Up shares one lookup and navigation preserves the rows", async ()
   expect(fetchHistory).toHaveBeenCalledOnce();
   await reply(0, "git status", "git pull");
   const second = rows()[1];
-  key("ArrowDown");
+  key("ArrowUp");
   expect(rows()[1]).toBe(second);
   expect(second.getAttribute("aria-selected")).toBe("true");
+  key("ArrowUp");
+  expect(second.getAttribute("aria-selected")).toBe("true");
+  key("ArrowDown");
+  expect(rows()[0].getAttribute("aria-selected")).toBe("true");
   key("ArrowDown");
   expect(historyOpen(view.state)).toBe(false);
 });
@@ -97,7 +101,7 @@ test("late results cannot replace a newer query or its keyboard selection", asyn
     "sh",
   ]);
   await reply(2, "git show", "sh test");
-  key("ArrowDown");
+  key("ArrowUp");
   await reply(1, "git status");
   expect(key("Enter")).toBe(true);
   expect(view.state.doc.toString()).toBe("sh test");

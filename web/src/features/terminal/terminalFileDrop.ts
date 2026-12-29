@@ -12,6 +12,18 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import { createSignal, onCleanup, onSettled } from "solid-js";
 
+/** An agent that is the terminal's own program. */
+const AGENT = /(^|[\\/])(claude|codex)(\.\w+)?$/i;
+
+/** Where macOS leaves a picture that was dropped before it was saved. */
+const PASSING = /\/TemporaryItems\//;
+
+/** Such a file is soon gone and no program may read it, so take a copy now. */
+const lasting = (paths: string[]) =>
+  paths.some((path) => PASSING.test(path))
+    ? commands.terminalDropPaths(paths).catch(() => paths)
+    : paths;
+
 function leafAt(x: number, y: number) {
   const leaf = document
     .elementFromPoint(x, y)
@@ -59,13 +71,19 @@ export function createTerminalFileDrop() {
       const clear = () => pending.delete(id);
       void lookup.then(clear, clear);
     }
+    // Before the lookup: the file may not wait for it.
+    const settled = lasting(paths);
     void lookup
-      .then((shell) => {
+      .then(async (shell) => {
+        const files = settled instanceof Promise ? await settled : settled;
         if (!isCurrent()) return;
-        const dialect = shellDialect(shell);
+        const dialect =
+          shellDialect(shell) ??
+          // A continued agent runs without a shell and reads the path itself.
+          (AGENT.test(shell) ? (IS_WINDOWS ? "powershell" : "posix") : null);
         if (dialect === null)
           throw new Error("File drops are unavailable for this shell.");
-        pasteIntoGhosttySession(leaf, formatDroppedPaths(paths, dialect));
+        pasteIntoGhosttySession(leaf, formatDroppedPaths(files, dialect));
       })
       .catch((error: unknown) => {
         if (isCurrent()) toast.error(String(error));

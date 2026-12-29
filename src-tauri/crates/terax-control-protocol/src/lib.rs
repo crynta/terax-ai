@@ -1,7 +1,9 @@
+pub mod channel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod hook;
+pub mod orchestration;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;

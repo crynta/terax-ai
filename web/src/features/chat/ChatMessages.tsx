@@ -72,7 +72,7 @@ export function ChatMessages(props: {
   loading: boolean;
   compacted?: number;
   hitStepCap?: boolean;
-  onSuggest?: (text: string) => void;
+  onSuggest: (text: string) => void;
   onContinue: () => void;
   onApprove: (id: string, approved: boolean) => void;
   onDismissCompaction: () => void;
@@ -92,22 +92,7 @@ export function ChatMessages(props: {
       <StickToBottom.Content class="flex min-h-full flex-col gap-5 p-3">
         <Show
           when={props.messages.length || props.busy || props.loading}
-          fallback={
-            <Show
-              when={props.onSuggest}
-              fallback={
-                <div class="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
-                  <h3 class="text-sm font-medium">Ask Terax anything</h3>
-                  <p class="text-sm text-muted-foreground">
-                    Explain command output, fix errors, generate snippets, or
-                    run a task.
-                  </p>
-                </div>
-              }
-            >
-              <EmptyMiniChat onSuggest={(text) => props.onSuggest?.(text)} />
-            </Show>
-          }
+          fallback={<EmptyChat onSuggest={props.onSuggest} />}
         >
           <Show
             when={props.loading && props.messages.length === 0 && !props.busy}
@@ -211,24 +196,24 @@ const SUGGESTIONS = [
   {
     text: "Explain the last error in the terminal.",
     label: "Explain the last error",
-    hint: "Read the terminal buffer",
+    hint: "From the terminal in front of you",
     icon: AlertCircleIcon,
   },
   {
     text: "Give me a command to ",
-    label: "Generate a command",
-    hint: "Tell me what you want to do",
+    label: "Write a command",
+    hint: "Say what you want to do",
     icon: TerminalIcon,
   },
   {
     text: "Summarize what just happened in the terminal.",
-    label: "Summarize buffer",
-    hint: "Recap recent activity",
+    label: "What just happened?",
+    hint: "A short summary of the recent output",
     icon: FilterIcon,
   },
 ];
 
-function EmptyMiniChat(props: { onSuggest: (text: string) => void }) {
+function EmptyChat(props: { onSuggest: (text: string) => void }) {
   return (
     <div class="flex flex-1 flex-col items-center justify-center gap-6 px-8 py-10 text-center">
       <img src="/logo.png" alt="Terax" class="size-14 opacity-90" />
@@ -237,7 +222,8 @@ function EmptyMiniChat(props: { onSuggest: (text: string) => void }) {
           Ask Terax anything
         </p>
         <p class="max-w-72 text-[11.5px] leading-relaxed text-muted-foreground">
-          Terax sees the active terminal — cwd, recent commands, and output.
+          It sees the terminal in front of you: its folder, recent commands and
+          output.
         </p>
       </div>
       <div class="flex w-full flex-col gap-2.5">

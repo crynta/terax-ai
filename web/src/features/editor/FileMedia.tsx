@@ -1,13 +1,12 @@
 import type { WorkspaceEnv } from "@/core/commands";
+import { errorText } from "@/core/errorText";
+import { PaneLoading, PaneMessage } from "@/ui/PaneMessage";
 import { createAssetGrant } from "@/core/assetGrant";
 import {
   bindMediaPlayback,
   type MediaPreviewKind,
 } from "@/features/editor/lib/mediaPreview";
-import {
-  getWindowInactive,
-  subscribeWindowInactive,
-} from "@/features/theme";
+import { getWindowInactive, subscribeWindowInactive } from "@/features/theme";
 import {
   createEffect,
   createMemo,
@@ -88,22 +87,16 @@ export function FileMedia(props: {
     <Show
       when={grant.urlFor(props.path)}
       fallback={
-        <div class="p-4 text-xs text-muted-foreground">
-          <Show when={grant.error()} fallback="Loading media preview…">
-            {(error) => (
-              <>
-                <p role="alert">Media preview unavailable: {error()}</p>
-                <button
-                  type="button"
-                  class="mt-2 underline"
-                  onClick={grant.retry}
-                >
-                  Retry
-                </button>
-              </>
-            )}
-          </Show>
-        </div>
+        <Show when={grant.error()} fallback={<PaneLoading />}>
+          {(error) => (
+            <PaneMessage
+              failed
+              title="Could not show this file"
+              detail={errorText(error())}
+              action={{ label: "Retry", run: grant.retry }}
+            />
+          )}
+        </Show>
       }
     >
       {(src) => (

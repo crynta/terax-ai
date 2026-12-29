@@ -15,6 +15,7 @@ import { FileExplorer, type FileExplorerHandle } from "../FileExplorer";
 const ipc = vi.hoisted(() => ({
   explorerOpen: vi.fn(),
   explorerSetExpanded: vi.fn(),
+  explorerRefresh: vi.fn(),
   explorerSetPreferences: vi.fn(),
   explorerCreate: vi.fn(),
   explorerRename: vi.fn(),
@@ -118,6 +119,7 @@ beforeEach(() => {
   });
   ipc.explorerOpen.mockResolvedValue("root-id");
   ipc.explorerSetExpanded.mockResolvedValue(null);
+  ipc.explorerRefresh.mockResolvedValue(null);
   ipc.explorerSetPreferences.mockResolvedValue(null);
   ipc.explorerCreate.mockResolvedValue(null);
   ipc.explorerRename.mockResolvedValue(null);
@@ -318,7 +320,7 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   });
   await view.findByRole("treeitem", { name: "index.ts" });
   expect(
-    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+    view.getByText("index.ts").classList.contains("dark:text-amber-200/85"),
   ).toBe(false);
   setNodes({
     ...nodes(),
@@ -326,7 +328,7 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   });
   flush();
   expect(
-    view.getByText("index.ts").classList.contains("text-amber-200/85"),
+    view.getByText("index.ts").classList.contains("dark:text-amber-200/85"),
   ).toBe(true);
   setShowHidden(true);
   flush();
@@ -360,6 +362,55 @@ it("reacts to Git decoration frames and releases native work while collapsed", a
   flush();
   await view.findByRole("treeitem", { name: "index.ts" });
   expect(ipc.explorerOpen).toHaveBeenCalledTimes(2);
+});
+
+it("says that a folder is empty and retries one that could not be read", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "index.ts" });
+  setNodes({
+    [root]: { ...empty, children: [folder] },
+    [folder]: node("src", "dir", { error: "Permission denied (os error 13)" }),
+  });
+  setMeta({ root, expanded: [folder], preferences });
+  flush();
+  expect(view.getByText("Permission denied")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  expect(ipc.explorerRefresh).toHaveBeenCalledWith("root-id", folder);
+
+  setNodes({ [root]: { ...empty, children: [] } });
+  flush();
+  expect(view.getByText("No visible files")).toBeTruthy();
+  setMeta({
+    root,
+    expanded: [],
+    preferences: { ...preferences, showHidden: true },
+  });
+  flush();
+  expect(view.getByText("Empty folder")).toBeTruthy();
+});
+
+it("shows a folder found by search in the tree", async () => {
+  const view = mount();
+  await view.findByRole("treeitem", { name: "src" });
+  ipc.fsSearch.mockResolvedValue({
+    hits: [{ path: folder, rel: "src", name: "src", is_dir: true, score: 1 }],
+    cancelled: false,
+    truncated: false,
+  });
+  fireEvent.click(view.getByRole("button", { name: "Search files" }));
+  flush();
+  const input = view.getByRole("textbox", { name: "Search files" });
+  fireEvent.input(input, { target: { value: "sr" } });
+  flush();
+  await view.findByTitle(folder);
+  fireEvent.keyDown(input, { key: "Enter" });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Search files" })).toBeNull();
+  await waitFor(() =>
+    expect(
+      view.getByRole("treeitem", { name: "src" }).getAttribute("aria-selected"),
+    ).toBe("true"),
+  );
 });
 
 it("plans pointer moves and routes Alt-drag and native drops through copy", async () => {

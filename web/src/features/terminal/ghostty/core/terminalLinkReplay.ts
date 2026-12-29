@@ -18,6 +18,8 @@ export type LazyTerminalLinksOptions = {
   readonly scrollbar: Node;
   readonly geometry: () => LinkUnderlineGeometry;
   readonly onActivate: (hit: TerminalLinkHit) => void;
+  /** Where the shell is, which gives `#123` its repository. */
+  readonly folder?: () => string | null;
 };
 
 /** What the lazily loaded link machinery offers its owner. */

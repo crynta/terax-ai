@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RESIZE_PROMPT_HOLD_MS, ResizePromptHold } from "../../../ghostty/core/ResizePromptHold";
+import {
+  RESIZE_PROMPT_HOLD_MS,
+  ResizePromptHold,
+} from "../../../ghostty/core/ResizePromptHold";
 
 afterEach(() => vi.useRealTimers());
 
