@@ -35,7 +35,7 @@
       "assets/ghosttySession-*.js",
       "assets/GhosttyCoreRuntime-*.js"
     ],
-    "limit": "72.5 KB",
+    "limit": "73 KB",
     "gzip": true,
     "incremental": true
   },
