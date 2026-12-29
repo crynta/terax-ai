@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use super::{build_git_command, inspection_command};
+use super::build_git_command;
 use super::{
     availability_for_version, classify_auth_error, decode_text, harden_inspection,
     parse_git_version, prune_expired_availability_entries, version_meets_minimum, Availability,
@@ -121,6 +121,16 @@ fn older_supported_git_keeps_live_diffs_without_tree_attributes() {
 }
 
 #[test]
+fn nul_terminated_worktree_lists_start_at_git_2_36() {
+    for (version, supported) in [("2.23.0", false), ("2.35.9", false), ("2.36.0", true)] {
+        let Availability::Ok(capabilities) = availability_for_version(version.into()) else {
+            panic!("expected supported Git {version}");
+        };
+        assert_eq!(capabilities.worktree_list_z, supported);
+    }
+}
+
+#[test]
 fn prunes_expired_workspace_availability_entries() {
     let mut cache = HashMap::from([
         (
@@ -173,43 +183,6 @@ fn builds_wsl_git_command_with_cd_and_exec() {
             "git",
             "status",
             "--short",
-        ]
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn wsl_inspection_disallows_fetches_without_requiring_git_245() {
-    let cmd = inspection_command(
-        &WorkspaceEnv::Wsl {
-            distro: "Ubuntu".into(),
-        },
-        Some("/home/me/work tree"),
-        &[
-            OsString::from("rev-parse"),
-            OsString::from("--is-shallow-repository"),
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        cmd.get_args().collect::<Vec<_>>(),
-        [
-            "-d",
-            "Ubuntu",
-            "--cd",
-            "/home/me/work tree",
-            "--exec",
-            "/usr/bin/env",
-            "GIT_OPTIONAL_LOCKS=0",
-            "GIT_TERMINAL_PROMPT=0",
-            "GIT_NO_LAZY_FETCH=1",
-            "GIT_ALLOW_PROTOCOL=",
-            "GIT_NO_REPLACE_OBJECTS=1",
-            "git",
-            "-c",
-            "protocol.allow=never",
-            "rev-parse",
-            "--is-shallow-repository"
         ]
     );
 }

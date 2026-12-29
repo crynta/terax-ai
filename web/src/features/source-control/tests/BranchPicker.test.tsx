@@ -2,9 +2,7 @@ import { commands } from "@/core/commands";
 import { BranchPicker, lossOf } from "@/features/source-control/BranchPicker";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-
-beforeAll(() => import("@/ui/AnchoredPopover"));
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 afterEach(() => {
   cleanup();
@@ -159,64 +157,28 @@ it("creates a branch, or a worktree with the files the project names", async () 
 });
 
 it("keeps a worktree that has work of its own and says what", async () => {
-  const remove = vi
-    .spyOn(commands, "gitWorktreeRemove")
-    .mockResolvedValue({ ...report, removed: true });
-  const preview = vi
-    .spyOn(commands, "gitWorktreeRemovePreview")
-    .mockResolvedValue({
-      ...report,
-      blockers: ["dirty", "unmerged"],
-      dirtyTotal: 1,
-      untrackedCount: 1,
-      unmergedCommits: 1,
-    });
+  const remove = vi.spyOn(commands, "gitWorktreeRemove").mockResolvedValue({
+    ...report,
+    blockers: ["dirty", "unmerged"],
+    dirtyTotal: 1,
+    untrackedCount: 1,
+    unmergedCommits: 1,
+  });
   await open();
   const button = screen.getByRole("button", { name: "Remove worktree search" });
   fireEvent.click(button);
   expect(
     await screen.findByText("Kept: 2 changed files, 1 commit"),
   ).toBeTruthy();
-  expect(preview).toHaveBeenCalledWith("/repo", "/trees/search", null, null);
-  expect(remove).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledWith("/repo", "/trees/search", false, null);
 
-  const state = {
-    head: "abc",
-    fingerprint: "checked",
-    options: { defaultRef: null, deleteBranch: false },
-  };
-  preview.mockResolvedValue({
-    ...report,
-    review: {
-      state,
-      safe: true,
-      outcome: "preview",
-      defaultBranch: { kind: "known", reference: "main", commit: "abc" },
-      comparison: { divergence: null, merged: "yes", reason: "sameCommit" },
-      losses: [],
-      uniqueCommits: [],
-      operations: [],
-      submodules: [],
-      nestedRepositories: [],
-      branchDeleted: null,
-      recoveryPath: null,
-      metadataPath: null,
-      recoveryRefPrefix: null,
-      remainder: null,
-    },
-  });
+  remove.mockResolvedValue({ ...report, removed: true });
   vi.mocked(commands.gitListBranches).mockResolvedValue({
     branches: [entry("main"), entry("search")],
   });
   fireEvent.click(button);
   await vi.waitFor(() => {
     flush();
-    expect(remove).toHaveBeenCalledWith(
-      "/repo",
-      "/trees/search",
-      { expected: state, accepted: [] },
-      null,
-    );
     expect(rows()).toEqual(["main", "search"]);
   });
 });

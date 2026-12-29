@@ -198,19 +198,21 @@ fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let from_c = c_path(from)?;
     let to_c = c_path(to)?;
     let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::ENOTSUP) => rename_checked(from, to),
+        error => Err(error),
     }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     let from_c = c_path(from)?;
     let to_c = c_path(to)?;
     let result = unsafe {
@@ -223,9 +225,19 @@ pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
         )
     };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
+    }
+    match io::Error::last_os_error() {
+        // EINVAL is also a folder moved into itself, which fails again below.
+        error
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+            ) =>
+        {
+            rename_checked(from, to)
+        }
+        error => Err(error),
     }
 }
 
@@ -253,35 +265,13 @@ fn move_file_windows(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     move_file_windows(from, to, false)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub(crate) fn rename_exclusive(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-// Only ordinary file moves can fall back to a separate destination check.
-// Restoring a worktree needs the filesystem to refuse a concurrent replacement.
 pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let result = rename_exclusive(from, to);
-    #[cfg(not(target_os = "windows"))]
-    if let Err(error) = &result {
-        #[cfg(target_os = "macos")]
-        let unsupported = error.raw_os_error() == Some(libc::ENOTSUP);
-        #[cfg(target_os = "linux")]
-        let unsupported = matches!(
-            error.raw_os_error(),
-            Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
-        );
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let unsupported = error.kind() == io::ErrorKind::Unsupported;
-        if unsupported {
-            return rename_checked(from, to);
-        }
-    }
-    result
+    rename_checked(from, to)
 }
 
 #[cfg(unix)]

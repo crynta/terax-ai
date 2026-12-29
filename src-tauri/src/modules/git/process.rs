@@ -18,6 +18,7 @@ use crate::modules::workspace::WorkspaceEnv;
 #[derive(Clone)]
 pub(super) struct GitCapabilities {
     pub tree_attributes: bool,
+    pub worktree_list_z: bool,
 }
 
 #[derive(Clone)]
@@ -114,6 +115,7 @@ fn availability_for_version(version: String) -> Availability {
     }
     Availability::Ok(GitCapabilities {
         tree_attributes: version_meets_minimum(&version, "2.41"),
+        worktree_list_z: version_meets_minimum(&version, "2.36"),
     })
 }
 
@@ -242,7 +244,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_git_with(workspace, cwd, args, timeout_secs, RunOptions::default())
+    run_git_uncached(workspace, cwd, args, timeout_secs, MAX_OUTPUT_BYTES, false)
 }
 
 /// Like `run_git`, but kills git once it has produced `stdout_cap` bytes. For
@@ -258,15 +260,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_git_full(
-        workspace,
-        cwd,
-        args,
-        timeout_secs,
-        stdout_cap,
-        RunMode::Capped,
-        RunOptions::default(),
-    )
+    run_git_uncached(workspace, cwd, args, timeout_secs, stdout_cap, true)
 }
 
 /// Extras for the few invocations that need environment variables (a private
@@ -295,115 +289,30 @@ where
     } else {
         options.stdout_cap
     };
+    run_git_full(workspace, cwd, args, timeout_secs, cap, false, options)
+}
+
+fn run_git_uncached<I, S>(
+    workspace: &WorkspaceEnv,
+    cwd: Option<&str>,
+    args: I,
+    timeout_secs: u64,
+    stdout_cap: usize,
+    stop_on_stdout_cap: bool,
+) -> Result<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     run_git_full(
         workspace,
         cwd,
         args,
         timeout_secs,
-        cap,
-        RunMode::Normal,
-        options,
+        stdout_cap,
+        stop_on_stdout_cap,
+        RunOptions::default(),
     )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RunMode {
-    Normal,
-    Capped,
-    InspectLocal,
-}
-
-const LOCAL_ENV: [(&str, &str); 5] = [
-    ("GIT_OPTIONAL_LOCKS", "0"),
-    ("GIT_TERMINAL_PROMPT", "0"),
-    ("GIT_NO_LAZY_FETCH", "1"),
-    ("GIT_ALLOW_PROTOCOL", ""),
-    ("GIT_NO_REPLACE_OBJECTS", "1"),
-];
-
-fn inspection_command(
-    workspace: &WorkspaceEnv,
-    cwd: Option<&str>,
-    args: &[OsString],
-) -> Result<Command> {
-    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &LOCAL_ENV)?;
-    cmd.args(["-c", "protocol.allow=never"]);
-    #[cfg(windows)]
-    if !workspace.is_wsl() {
-        cmd.args(["-c", "core.longpaths=true"]);
-    }
-    cmd.args(args);
-    Ok(cmd)
-}
-
-pub(super) fn inspect_local(
-    repo: &super::utils::ResolvedGitDirectory,
-    args: Vec<OsString>,
-    stdin: Option<Vec<u8>>,
-    cap: usize,
-) -> Result<GitOutput> {
-    let result = run_git_full(
-        &repo.workspace,
-        Some(&repo.git_path),
-        args,
-        DEFAULT_TIMEOUT_SECS,
-        cap,
-        RunMode::InspectLocal,
-        RunOptions {
-            stdin,
-            ..Default::default()
-        },
-    );
-    #[cfg(windows)]
-    if !repo.workspace.is_wsl()
-        && repo.git_path.encode_utf16().count() >= 260
-        && matches!(&result, Err(GitError::Io(e)) if matches!(e.raw_os_error(), Some(206 | 267)))
-    {
-        return Err(GitError::Unsupported(
-            "Git cannot open this long worktree root. Move the checkout to a shorter path.",
-        ));
-    }
-    result
-}
-
-pub(super) fn local_command(
-    repo: &super::utils::ResolvedGitDirectory,
-    args: Vec<OsString>,
-) -> Result<Command> {
-    configured_command(
-        &repo.workspace,
-        Some(&repo.git_path),
-        args,
-        RunMode::InspectLocal,
-    )
-}
-
-fn configured_command(
-    workspace: &WorkspaceEnv,
-    cwd: Option<&str>,
-    mut args: Vec<OsString>,
-    mode: RunMode,
-) -> Result<Command> {
-    harden_inspection(&mut args);
-    let mut cmd = if mode == RunMode::InspectLocal {
-        inspection_command(workspace, cwd, &args)?
-    } else {
-        build_git_command(workspace, cwd, &args)?
-    };
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "")
-        .env("SSH_ASKPASS", "")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GCM_INTERACTIVE", "Never")
-        .env("GCM_PROVIDER", "")
-        .env("LC_ALL", "C")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
-        cmd.env_remove(name);
-    }
-    crate::modules::proc::hide_console(&mut cmd);
-    Ok(cmd)
 }
 
 pub(super) fn run_git_full<I, S>(
@@ -412,7 +321,7 @@ pub(super) fn run_git_full<I, S>(
     args: I,
     timeout_secs: u64,
     stdout_cap: usize,
-    mode: RunMode,
+    stop_on_stdout_cap: bool,
     options: RunOptions,
 ) -> Result<GitOutput>
 where
@@ -427,11 +336,27 @@ where
             "environment overrides are not supported in WSL workspaces",
         ));
     }
-    let args = args
+    let mut args: Vec<OsString> = args
         .into_iter()
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
-    let mut cmd = configured_command(workspace, cwd, args, mode)?;
+    harden_inspection(&mut args);
+    let mut cmd = build_git_command(workspace, cwd, &args)?;
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .env("GCM_PROVIDER", "")
+        .env("LC_ALL", "C")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A repository or configuration redirect inherited from the launching shell
+    // must never steer an invocation; callers that want one pass it in
+    // `options.env`.
+    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+        cmd.env_remove(name);
+    }
     for (key, value) in &options.env {
         cmd.env(key, value);
     }
@@ -440,13 +365,15 @@ where
     } else {
         Stdio::null()
     });
+    crate::modules::proc::hide_console(&mut cmd);
+
     let captured = capture::run_with_input(
         &mut cmd,
         dur,
         Limits {
             stdout: stdout_cap,
             stderr: MAX_OUTPUT_BYTES,
-            stop_on_stdout_cap: mode != RunMode::Normal,
+            stop_on_stdout_cap,
         },
         options.stdin,
     )
@@ -530,20 +457,9 @@ pub(crate) fn inherited_git_env_to_strip(
 }
 
 fn build_git_command(
-    workspace: &WorkspaceEnv,
-    cwd: Option<&str>,
-    args: &[OsString],
-) -> Result<Command> {
-    let mut cmd = workspace_command(workspace, cwd, OsStr::new("git"), &[])?;
-    cmd.args(args);
-    Ok(cmd)
-}
-
-pub(crate) fn workspace_command(
     _workspace: &WorkspaceEnv,
     cwd: Option<&str>,
-    program: &OsStr,
-    env: &[(&str, &str)],
+    args: &[OsString],
 ) -> Result<Command> {
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
@@ -554,17 +470,13 @@ pub(crate) fn workspace_command(
         if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
             cmd.arg("--cd").arg(cwd);
         }
-        cmd.arg("--exec");
-        if !env.is_empty() {
-            cmd.arg("/usr/bin/env");
-            cmd.args(env.iter().map(|(key, value)| format!("{key}={value}")));
-        }
-        cmd.arg(program);
+        cmd.arg("--exec").arg("git");
+        cmd.args(args);
         return Ok(cmd);
     }
 
-    let mut cmd = Command::new(program);
-    cmd.envs(env.iter().copied());
+    let mut cmd = Command::new("git");
+    cmd.args(args);
     if let Some(dir) = cwd.filter(|s| !s.is_empty()) {
         cmd.current_dir(Path::new(dir));
     }
