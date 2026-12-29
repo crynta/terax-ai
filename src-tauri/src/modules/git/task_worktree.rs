@@ -7,11 +7,10 @@ use serde::{Deserialize, Serialize};
 use super::checkpoint::{self, Skipped};
 use super::errors::{GitError, Result};
 use super::plumbing::{
-    check_branch_name, common_dir, lock_for_repo, open_worktree, os_args, resolve_commit, run_ok,
-    stdout_text,
+    branch_exists, check_branch_name, lock_for_repo, open_worktree, os_args, resolve_commit, run_ok,
 };
 use super::process::{ensure_success, run_git};
-use super::project_config::{self, worktree_key, Ports};
+use super::project_config::{self, Ports};
 use super::task_state::{lock_operation, Store};
 pub use super::task_state::{TaskRecord, TaskSnapshot, TaskStatus};
 use super::utils::ResolvedGitDirectory;
@@ -105,202 +104,48 @@ pub fn environment(task: &TaskRecord) -> BTreeMap<String, String> {
     env
 }
 
-fn exact_head(repo: &ResolvedGitDirectory) -> Result<String> {
-    let output = run_ok(
-        repo,
-        os_args(["show-ref", "--verify", "--hash", "HEAD"]),
-        "task HEAD lookup failed",
-    )?;
-    let id = stdout_text(&output);
-    if output.truncated
-        || !matches!(id.len(), 40 | 64)
-        || !id.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(GitError::InvalidRef("HEAD".into()));
-    }
-    Ok(id)
-}
-
-// Git matches both the named ref and descendants that would prevent its creation.
-fn ref_or_descendant(repo: &ResolvedGitDirectory, reference: &str) -> Result<String> {
-    let output = run_ok(
-        repo,
-        os_args([
-            "for-each-ref",
-            "--count=1",
-            "--format=%(refname) %(objectname)",
-            reference,
-        ]),
-        "task reference lookup failed",
-    )?;
-    if output.truncated {
-        return Err(GitError::InvalidRef(reference.into()));
-    }
-    Ok(stdout_text(&output))
-}
-
-// Read the single update from this fetch. Both the tracking ref and FETCH_HEAD
-// may already describe a different fetch by the time the command returns.
-pub(super) fn fetched_tip<'a>(
-    output: &'a super::types::GitOutput,
-    reference: &str,
-) -> Option<&'a str> {
-    if output.truncated || output.timed_out || output.exit_code != Some(0) {
-        return None;
-    }
-    let line = std::str::from_utf8(&output.stdout)
-        .ok()?
-        .strip_suffix('\n')?;
-    // The fast-forward flag is itself a space. Do not trim the record.
-    let (flag, fields) = line.split_at_checked(2)?;
-    let (old, rest) = fields.split_once(' ')?;
-    let (new, name) = rest.split_once(' ')?;
-    (matches!(flag, "* " | "= " | "  " | "+ ")
-        && name == reference
-        && matches!(new.len(), 40 | 64)
-        && old.len() == new.len()
-        && old
-            .bytes()
-            .chain(new.bytes())
-            .all(|b| b.is_ascii_hexdigit())
-        && new.bytes().any(|b| b != b'0'))
-    .then_some(new)
-}
-
 fn select_base(repo: &ResolvedGitDirectory, base: Option<&TaskBase>) -> Result<String> {
-    let reference = match base {
+    match base {
         Some(TaskBase::Branch { name }) => {
             check_branch_name(repo, name)?;
-            format!("refs/heads/{name}")
+            resolve_commit(repo, &format!("refs/heads/{name}"))
         }
         Some(TaskBase::Origin { branch }) => {
             check_branch_name(repo, branch)?;
-            let reference = format!("refs/remotes/origin/{branch}");
-            let refspec = format!("+refs/heads/{branch}:{reference}");
+            let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
             let output = run_git(
                 &repo.workspace,
                 Some(&repo.git_path),
-                os_args([
-                    "fetch",
-                    "--porcelain",
-                    "--verbose",
-                    "--no-tags",
-                    "--no-recurse-submodules",
-                    "--refmap=",
-                    "--",
-                    "origin",
-                    &refspec,
-                ]),
+                os_args(["fetch", "--no-tags", "--", "origin", &refspec]),
                 super::types::NETWORK_TIMEOUT_SECS,
             )?;
-            if output.exit_code == Some(129) && !output.timed_out {
-                return Err(GitError::Unsupported(
-                    "Selecting an origin task base requires Git with fetch --porcelain support.",
-                ));
-            }
             ensure_success(&output, "task base fetch failed")?;
-            let id = fetched_tip(&output, &reference).ok_or(GitError::Unsupported(
-                "Git did not confirm the requested origin branch and commit.",
-            ))?;
-            let commit = resolve_commit(repo, id)?;
-            if commit != id {
-                return Err(GitError::InvalidRef(reference));
-            }
-            return Ok(commit);
+            resolve_commit(repo, &format!("refs/remotes/origin/{branch}"))
         }
-        _ => return exact_head(repo),
-    };
-    // Revision lookup can fall back to a tag even for a fully qualified
-    // branch. Match the exact spelling before pinning the commit.
-    let found = ref_or_descendant(repo, &reference)?;
-    let (_, id) = found
-        .split_once(' ')
-        .filter(|(name, _)| *name == reference)
-        .ok_or(GitError::InvalidRef(reference))?;
-    resolve_commit(repo, id)
+        _ => resolve_commit(repo, "HEAD"),
+    }
 }
 
 fn choose_branch(repo: &ResolvedGitDirectory, wanted: &str) -> Result<String> {
-    if !super::refs::is_plausible_ref_name(wanted) {
-        return Err(GitError::InvalidRef(wanted.into()));
-    }
-    let reference = format!("refs/heads/{wanted}");
-    let mut args = os_args(["for-each-ref", "--format=%(refname)"]);
-    if cfg!(any(windows, target_os = "macos")) {
-        args.push("--ignore-case".into());
-    }
-    args.extend(os_args([
-        reference.as_str(),
-        &format!("{reference}-*"),
-        &format!("{reference}-*/**"),
-    ]));
-    for (end, _) in wanted.match_indices('/') {
-        args.push(format!("refs/head[s]/{}", &wanted[..end]).into());
-    }
-    let output = run_ok(repo, args, "task branch lookup failed")?;
-    if output.truncated {
-        return Err(GitError::Unsupported("The task branch list is incomplete."));
-    }
-    let mut occupied = std::collections::HashSet::new();
-    for line in output
-        .stdout
-        .split(|&b| b == b'\n')
-        .filter(|line| !line.is_empty())
-    {
-        let Some(suffix) = line.get(reference.len()..) else {
-            return Err(GitError::Unsupported(
-                "A branch occupies the task branch prefix. Choose a different prefix.",
-            ));
-        };
-        occupied.insert(suffix.split(|&b| b == b'/').next().unwrap_or_default());
-    }
     for attempt in 1..=1000 {
-        let suffix = if attempt == 1 {
-            String::new()
+        let name = if attempt == 1 {
+            wanted.to_string()
         } else {
-            format!("-{attempt}")
+            format!("{wanted}-{attempt}")
         };
-        if !occupied.contains(suffix.as_bytes()) {
-            let name = format!("{wanted}{suffix}");
-            check_branch_name(repo, &name)?;
+        check_branch_name(repo, &name)?;
+        if !branch_exists(repo, &name)? {
             return Ok(name);
         }
     }
     Err(GitError::command("task branch", "no free branch name"))
 }
 
-fn claim(
-    config: &project_config::WorktreeConfig,
-    task: &str,
-    repo: &Path,
-    home: &Path,
-    store: &Store,
-    registered: &[worktree::WorktreeEntry],
-) -> Result<PathBuf> {
-    // The generic worktree command can remove a checkout without retiring its task.
-    let reserved: std::collections::BTreeSet<_> = store
-        .tasks()
-        .iter()
-        .filter(|t| t.status != TaskStatus::Archived)
-        .map(|t| worktree_key(Path::new(&t.path)))
-        .chain(
-            registered
-                .iter()
-                .map(|entry| worktree_key(Path::new(&entry.path))),
-        )
-        .collect();
-    let path = project_config::location(config, repo, home, task, &reserved)?;
-    let claimed = worktree::claim_directory_if(
+fn claim(path: &Path, repo: &Path, home: &Path) -> Result<PathBuf> {
+    let claimed = worktree::claim_directory(
         path.parent()
-            .ok_or_else(|| GitError::InvalidPath(to_canon(&path)))?,
+            .ok_or_else(|| GitError::InvalidPath(to_canon(path)))?,
         &path.file_name().unwrap_or_default().to_string_lossy(),
-        |candidate| {
-            let key = worktree_key(candidate);
-            !reserved
-                .range::<PathBuf, _>(&key..)
-                .next()
-                .is_some_and(|entry| entry.starts_with(&key))
-        },
     )?;
     if let Err(error) = project_config::validate_location(&claimed, repo, home) {
         let _ = std::fs::remove_dir(&claimed);
@@ -439,17 +284,10 @@ fn create_locked(
         &format!("{}{branch_slug}", config.worktree.branch_prefix),
     )?;
     let id = new_id()?;
-    let registered = worktree::registered_entries(&repo)?;
     let mut store = Store::open(home)?;
     let port = store.allocate(&config.ports, None)?;
-    let path = claim(
-        &config.worktree,
-        &name,
-        &repo.local_path,
-        home,
-        &store,
-        &registered,
-    )?;
+    let target = project_config::location(&config.worktree, &repo.local_path, home, &name)?;
+    let path = claim(&target, &repo.local_path, home)?;
     let task = TaskRecord {
         id,
         name,
@@ -490,41 +328,6 @@ fn create_locked(
     )
 }
 
-pub(super) fn checkout_matches(
-    registry: &WorkspaceRegistry,
-    repo: &ResolvedGitDirectory,
-    task: &TaskRecord,
-    base: &str,
-) -> Result<bool> {
-    let checkout = open_worktree(registry, &task.path, &repo.workspace)?;
-    Ok(to_canon(&checkout.local_path) == task.path
-        && common_dir(&checkout)? == common_dir(repo)?
-        && super::branch::current_branch(&checkout)?.as_deref() == Some(task.branch.as_str())
-        && exact_head(&checkout)? == base)
-}
-
-fn verify_checkout(
-    registry: &WorkspaceRegistry,
-    repo: &ResolvedGitDirectory,
-    task: &TaskRecord,
-    creation_base: Option<&str>,
-) -> Result<()> {
-    let (context, base) = match &task.snapshot {
-        Some(snapshot) => ("task restore", snapshot.parent.as_str()),
-        None => ("task create", creation_base.unwrap_or_default()),
-    };
-    if !matches!(checkout_matches(registry, repo, task, base), Ok(true)) {
-        return Err(GitError::command(
-            context,
-            format!(
-                "could not verify the checkout at {}. Inspect the incomplete task before retrying.",
-                task.path
-            ),
-        ));
-    }
-    Ok(())
-}
-
 fn materialize(
     registry: &WorkspaceRegistry,
     repo: &ResolvedGitDirectory,
@@ -553,8 +356,6 @@ fn materialize(
         }
         return Err(err);
     }
-    let creation_base = request.base.as_deref();
-    verify_checkout(registry, repo, &task, creation_base)?;
     let result = (|| {
         let target = std::fs::canonicalize(&task.path)?;
         if let Some(snapshot) = snapshot {
@@ -583,6 +384,8 @@ fn materialize(
                     .map(|target| (relative, to_canon(target)))
             })
             .collect::<std::io::Result<_>>()?;
+        task.status = TaskStatus::Active;
+        Store::open(home)?.put(task.clone())?;
         Ok(TaskCreated {
             env: environment(&task),
             task: task.clone(),
@@ -593,31 +396,12 @@ fn materialize(
             include_truncated: copy.truncated,
         })
     })();
-    finish_materialization(registry, repo, home, task, creation_base, result)
-}
-
-pub(super) fn finish_materialization(
-    registry: &WorkspaceRegistry,
-    repo: &ResolvedGitDirectory,
-    home: &Path,
-    mut task: TaskRecord,
-    creation_base: Option<&str>,
-    prepared: Result<TaskCreated>,
-) -> Result<TaskCreated> {
-    // Preparation can race a branch switch. An unverified checkout must
-    // reach neither activation nor the existing preparation cleanup.
-    verify_checkout(registry, repo, &task, creation_base)?;
-    let result = prepared.and_then(|mut created| {
-        created.task.status = TaskStatus::Active;
-        Store::open(home)?.put(created.task.clone())?;
-        Ok(created)
-    });
     if result.is_err() {
         // Keep the recorded task and port reservation if cleanup cannot complete.
         if worktree::remove(registry, &task.root, &task.path, true, &repo.workspace)
             .is_ok_and(|r| r.removed)
         {
-            if task.snapshot.is_some() {
+            if snapshot.is_some() {
                 task.status = TaskStatus::Archived;
                 Store::open(home)?.put(task)?;
             } else {
@@ -1073,12 +857,11 @@ pub fn restore(
         task.snapshot = Some(snapshot.clone());
     }
     let config = project_config::read(registry, root, workspace)?;
-    let registered = worktree::registered_entries(&repo)?;
     let reusable =
         super::plumbing::resolve_commit_opt(&repo, &format!("refs/heads/{}", task.branch))?
             .as_deref()
             == Some(snapshot.parent.as_str())
-            && !registered
+            && !worktree::list(registry, root, workspace)?
                 .iter()
                 .any(|e| e.branch.as_deref() == Some(task.branch.as_str()));
     let branch = if reusable {
@@ -1091,6 +874,7 @@ pub fn restore(
             name: task.branch.clone(),
         }
     };
+    let target = project_config::location(&config.worktree, &repo.local_path, home, &task.name)?;
     let mut store = Store::open(home)?;
     task.port = store.allocate(
         &Ports {
@@ -1099,14 +883,7 @@ pub fn restore(
         },
         Some(task.port),
     )?;
-    task.path = to_canon(claim(
-        &config.worktree,
-        &task.name,
-        &repo.local_path,
-        home,
-        &store,
-        &registered,
-    )?);
+    task.path = to_canon(claim(&target, &repo.local_path, home)?);
     task.status = TaskStatus::Creating;
     if let Err(error) = store.put(task.clone()) {
         let _ = std::fs::remove_dir(&task.path);
