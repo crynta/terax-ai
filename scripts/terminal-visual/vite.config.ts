@@ -51,7 +51,6 @@ export default defineConfig({
         : [
             { find: "@/features/terminal", replacement: path.join(source, "src/modules/terminal") },
             { find: "@/core/terminalResizeGesture", replacement: path.join(source, "src/modules/terminal/lib/terminalResizeGesture") },
-            { find: "@/core/terminalResizeInteraction", replacement: path.join(source, "src/modules/terminal/lib/terminalResizeInteraction") },
             { find: "@/core/windowPresentation", replacement: path.join(source, "src/modules/terminal/ghostty/windowPresentation") },
             { find: "@/core", replacement: path.join(source, "src/lib") },
             { find: "@/app/styles", replacement: path.join(source, "src/styles") },
