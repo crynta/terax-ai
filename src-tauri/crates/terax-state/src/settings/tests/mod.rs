@@ -409,3 +409,18 @@ fn chat_model_selection_follows_custom_endpoint_lifetime() {
         Settings::default().default_model_id
     );
 }
+
+#[test]
+fn the_deepseek_model_keeps_its_place_under_its_new_name() {
+    let settings = Settings::from_store(object(json!({
+        "defaultModelId": "deepseek-v4-flash",
+        "favoriteModelIds": ["deepseek-v4-flash"],
+        "recentModelIds": ["deepseek-v4-flash", "gpt-5.4-mini"]
+    })));
+    assert_eq!(settings.default_model_id, "deepseek-flash");
+    assert_eq!(settings.favorite_model_ids, ["deepseek-flash"]);
+    assert_eq!(
+        settings.recent_model_ids,
+        ["deepseek-flash", "gpt-5.4-mini"]
+    );
+}
