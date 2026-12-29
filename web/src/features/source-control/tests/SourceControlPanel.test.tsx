@@ -849,9 +849,7 @@ it("refreshes WSL history on commit, pull and checkout but not stage or discard"
   expect(commands.gitPullFfOnly).toHaveBeenCalledOnce();
   expect.soft(history).toHaveBeenCalledTimes(3);
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "feature" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "feature" }));
   await settle();
   expect(commands.gitCheckoutBranch).toHaveBeenCalledOnce();
   expect(history).toHaveBeenCalledTimes(4);
