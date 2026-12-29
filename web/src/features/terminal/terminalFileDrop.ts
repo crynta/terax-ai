@@ -166,15 +166,15 @@ export function createTerminalFileDrop(
         return false;
       const next = options.focus?.(leaf);
       const env = options.workspace?.();
+      // A paste can focus its split and its card in either order.
+      const ownFocus = queue.focusedLeaf === leaf;
       return (
         focus?.spaceId === next?.spaceId &&
         focus?.tabId === next?.tabId &&
-        ((focus?.activeTabId === next?.activeTabId &&
-          focus?.activeLeafId === next?.activeLeafId) ||
-          (queue.focusedLeaf === leaf &&
-            next?.activeLeafId === leaf &&
-            (next.activeTabId === next.tabId ||
-              next.activeTabId === focus?.activeTabId))) &&
+        (focus?.activeTabId === next?.activeTabId ||
+          (ownFocus && next?.activeTabId === next?.tabId)) &&
+        (focus?.activeLeafId === next?.activeLeafId ||
+          (ownFocus && next?.activeLeafId === leaf)) &&
         workspace?.kind === env?.kind &&
         (workspace?.kind !== "wsl" ||
           (env?.kind === "wsl" && workspace.distro === env.distro))

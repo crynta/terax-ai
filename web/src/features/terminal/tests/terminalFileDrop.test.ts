@@ -143,7 +143,10 @@ it.each([
   { from: 4, tab: 4, leaf: 7, keep: true },
   { from: 4, tab: 4, leaf: 9, keep: false },
   { from: 3, tab: 3, leaf: 7, keep: true },
+  { from: 3, tab: 4, leaf: 8, keep: true },
   { from: 3, tab: 4, leaf: 7, keep: true },
+  { from: 3, tab: 4, leaf: 9, keep: false },
+  { from: 3, tab: 5, leaf: 8, keep: false },
   { from: 3, tab: 5, leaf: 7, keep: false },
 ])(
   "checks a queued drop when focus moves from card $from to card $tab, split $leaf",
@@ -178,7 +181,6 @@ it.each([
     await vi.waitFor(() =>
       expect(mocks.terminalDriveRoots).toHaveBeenCalledTimes(2),
     );
-    // A split can receive focus before its card becomes active.
     activeLeafId = leaf;
     activeTabId = tab;
     resolve(["/data/d"]);
