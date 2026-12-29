@@ -623,7 +623,9 @@ it("persists a new session before mounting its history", async () => {
   const view = fixture();
   await view.findByText("Ask Terax anything");
   fireEvent.click(view.getByRole("button", { name: "Switch session" }));
-  fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+  // A chat without a title has the same name and stands below.
+  const [create] = await screen.findAllByRole("button", { name: "New chat" });
+  fireEvent.click(create);
   await waitFor(() => {
     expect(view.client.aiSessionCreate).toHaveBeenCalledOnce();
     expect(view.client.aiSessionLoadConversation).toHaveBeenCalledWith("new");
@@ -937,10 +939,14 @@ it("lets users configure a keyless provider or manage agent profiles", async () 
   );
   await view.findByText("Ask Terax anything");
   fireEvent.click(view.getByRole("button", { name: "Model" }));
-  fireEvent.keyDown(
-    await screen.findByRole("searchbox", { name: "Search models" }),
-    { key: "Enter" },
-  );
+  const search = await screen.findByRole("searchbox", {
+    name: "Search models",
+  });
+  expect(screen.queryByRole("button", { name: "Add OpenAI key" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+  flush();
+  expect(screen.getByRole("button", { name: "Add OpenAI key" })).toBeDefined();
+  fireEvent.keyDown(search, { key: "Enter" });
   expect(onOpenSettings).toHaveBeenCalledWith("models");
   expect(view.client.settingsUpdate).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: "Assistant profile" }));

@@ -34,7 +34,8 @@
 .workspace-surface {
   --card-bar: 32px;
   --gutter: 3px;
-  overflow: hidden;
+  /* Not hidden: focusing a card that still slides in would scroll the others. */
+  overflow: clip;
   border-radius: var(--pane-radius);
   background: var(--background);
 }
