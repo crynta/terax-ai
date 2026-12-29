@@ -139,16 +139,23 @@ function setupGuest() {
   };
 }
 
-it.each([7, 9])(
-  "keeps a second drive drop only after the pane's own focus transfer to %i",
-  async (active) => {
+it.each([
+  { from: 4, tab: 4, leaf: 7, keep: true },
+  { from: 4, tab: 4, leaf: 9, keep: false },
+  { from: 3, tab: 3, leaf: 7, keep: true },
+  { from: 3, tab: 4, leaf: 7, keep: true },
+  { from: 3, tab: 5, leaf: 7, keep: false },
+])(
+  "checks a queued drop when focus moves from card $from to card $tab, split $leaf",
+  async ({ from, tab, leaf, keep }) => {
+    let activeTabId = from;
     let activeLeafId = 8;
     const drop = setupPanes({
       workspace: () => ({ kind: "wsl", distro: "Ubuntu" }),
       focus: () => ({
         spaceId: "work",
         tabId: 4,
-        activeTabId: 4,
+        activeTabId,
         activeLeafId,
       }),
     });
@@ -171,11 +178,13 @@ it.each([7, 9])(
     await vi.waitFor(() =>
       expect(mocks.terminalDriveRoots).toHaveBeenCalledTimes(2),
     );
-    activeLeafId = active;
+    // A split can receive focus before its card becomes active.
+    activeLeafId = leaf;
+    activeTabId = tab;
     resolve(["/data/d"]);
     await new Promise((done) => setTimeout(done, 0));
     expect(mocks.paste.mock.calls).toEqual(
-      active === 7
+      keep
         ? [
             [7, "/data/c/one "],
             [7, "/data/d/two "],
@@ -280,14 +289,20 @@ it.each([
   },
 );
 
-it("does not substitute a guessed mount after WSL fails", async () => {
-  const drop = setupGuest();
-  mocks.terminalDriveRoots.mockRejectedValueOnce("Drive unavailable");
-  drop.dropPath(["C:/notes", "/tmp/file"], 1, 2);
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(mocks.paste).not.toHaveBeenCalled();
-  expect(mocks.error).toHaveBeenCalledOnce();
-});
+it.each([
+  "Drive unavailable",
+  "WSL drive lookup timed out. Drop the files again.",
+])(
+  "reports %s without guessing a mount or pasting a partial drop",
+  async (message) => {
+    const drop = setupGuest();
+    mocks.terminalDriveRoots.mockRejectedValueOnce(message);
+    drop.dropPath(["C:/notes", "/tmp/file"], 1, 2);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.paste).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith(message);
+  },
+);
 
 it.each(["replaced", "hidden", "focus moved"])(
   "discards a pending drop when the destination changes (%s)",

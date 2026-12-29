@@ -172,8 +172,9 @@ export function createTerminalFileDrop(
         ((focus?.activeTabId === next?.activeTabId &&
           focus?.activeLeafId === next?.activeLeafId) ||
           (queue.focusedLeaf === leaf &&
-            next?.activeTabId === next?.tabId &&
-            next?.activeLeafId === leaf)) &&
+            next?.activeLeafId === leaf &&
+            (next.activeTabId === next.tabId ||
+              next.activeTabId === focus?.activeTabId))) &&
         workspace?.kind === env?.kind &&
         (workspace?.kind !== "wsl" ||
           (env?.kind === "wsl" && workspace.distro === env.distro))

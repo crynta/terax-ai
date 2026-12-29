@@ -1,6 +1,8 @@
 use super::{main_app, terminal_leaf, PtyState, Workspace, WorkspaceEnv, WorkspaceService};
 use tauri::{Manager, Webview};
 
+#[cfg(any(windows, test))]
+const TIMEOUT: &str = "WSL drive lookup timed out. Drop the files again.";
 const INVALID: &str = "Could not locate this drive in WSL. Drop its Linux path instead.";
 
 fn owns_leaf(model: &Workspace, tab: u32, leaf: u32, distro: &str) -> bool {
@@ -92,9 +94,7 @@ fn mount(distro: &str, drive: &str, deadline: std::time::Instant) -> Result<Stri
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_console(&mut command);
-    let timeout = deadline
-        .checked_duration_since(std::time::Instant::now())
-        .ok_or(INVALID)?;
+    let timeout = remaining(deadline)?;
     let result = capture::run(
         &mut command,
         timeout,
@@ -105,8 +105,21 @@ fn mount(distro: &str, drive: &str, deadline: std::time::Instant) -> Result<Stri
         },
     )
     .map_err(|_| INVALID)?;
+    mount_root(&result)
+}
+
+#[cfg(any(windows, test))]
+fn remaining(deadline: std::time::Instant) -> Result<std::time::Duration, &'static str> {
+    let time = deadline.saturating_duration_since(std::time::Instant::now());
+    (!time.is_zero()).then_some(time).ok_or(TIMEOUT)
+}
+
+#[cfg(any(windows, test))]
+fn mount_root(result: &crate::modules::proc::capture::Captured) -> Result<String, String> {
+    if result.timed_out {
+        return Err(TIMEOUT.into());
+    }
     if result.exit_code != Some(0)
-        || result.timed_out
         || result.stdout_truncated
         || result.stderr_truncated
         || !result.stderr.is_empty()
@@ -217,6 +230,23 @@ mod tests {
             .switch_environment(&id, WorkspaceEnv::Local, "/local".into(), 5.0)
             .unwrap();
         assert!(!owns_leaf(&model, tab, leaf, "Demo"));
+    }
+
+    #[test]
+    fn report_timeouts_even_if_wsl_printed_a_mount() {
+        use crate::modules::proc::capture::Captured;
+
+        assert_eq!(remaining(std::time::Instant::now()), Err(TIMEOUT));
+        let mut result = Captured {
+            timed_out: true,
+            stdout: b"/mnt/c\n".to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(mount_root(&result).unwrap_err(), TIMEOUT);
+        result.timed_out = false;
+        assert_eq!(mount_root(&result).unwrap_err(), INVALID);
+        result.exit_code = Some(0);
+        assert_eq!(mount_root(&result).unwrap(), "/mnt/c");
     }
 
     #[test]
