@@ -580,13 +580,13 @@ fn run<T>(app: &AppHandle, action: impl FnOnce(&mut Runtime) -> Result<T>) -> Re
     result
 }
 
-fn has_orchestration_demand(topics: &BTreeSet<(String, String)>) -> bool {
+pub(crate) fn has_orchestration_demand(topics: &BTreeSet<(String, String)>) -> bool {
     topics
         .iter()
         .any(|(_, topic)| topic != super::attention::TOPIC)
 }
 
-fn update_demand(
+pub(crate) fn update_demand(
     topics: &mut BTreeSet<(String, String)>,
     label: &str,
     topic: &str,
@@ -599,20 +599,6 @@ fn update_demand(
         topics.remove(&key);
     }
     has_orchestration_demand(topics)
-}
-
-#[cfg(test)]
-#[test]
-fn closing_settings_keeps_main_orchestration_demand_and_attention_alone_does_not() {
-    let mut topics = BTreeSet::new();
-    assert!(update_demand(&mut topics, "main", SUMMARY, true));
-    assert!(update_demand(&mut topics, "settings", SUMMARY, true));
-    assert!(update_demand(&mut topics, "main", super::attention::TOPIC, true));
-    // Unsubscribing settings must not clear main's summary demand.
-    assert!(update_demand(&mut topics, "settings", SUMMARY, false));
-    // Removing the final non-attention subscription drops demand even if attention stays.
-    assert!(!update_demand(&mut topics, "main", SUMMARY, false));
-    assert!(topics.contains(&("main".into(), super::attention::TOPIC.into())));
 }
 
 pub(super) fn subscribe(app: &AppHandle, label: &str, topic: &str, subscribed: bool) -> bool {
