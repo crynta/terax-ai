@@ -221,6 +221,23 @@ pub async fn palette_record_use(app: AppHandle, id: String) -> Result<(), String
     .await
 }
 
+fn record_recent_file(
+    store: &HistoryStore,
+    root: &str,
+    path: &str,
+    workspace: &WorkspaceEnv,
+) -> Result<(), String> {
+    if [root, path]
+        .iter()
+        .any(|entry| super::fs::check_ai_path(std::path::Path::new(entry)).is_err())
+    {
+        return Ok(());
+    }
+    store
+        .record_recent_file(root, path, &workspace_key(workspace))
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn palette_record_recent_file(
@@ -230,9 +247,8 @@ pub async fn palette_record_recent_file(
     workspace: WorkspaceEnv,
 ) -> Result<(), String> {
     blocking(move || {
-        history_store(&app)?
-            .record_recent_file(&root, &path, &workspace_key(&workspace))
-            .map_err(|e| e.to_string())
+        let store = history_store(&app)?;
+        record_recent_file(&store, &root, &path, &workspace)
     })
     .await
 }

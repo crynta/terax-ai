@@ -1,8 +1,5 @@
 import { commands, type Tab_Serialize } from "@/core/commands";
-import {
-  createEditorOpener,
-  openPinnedEditor,
-} from "@/features/panes/openEditor";
+import { createEditorOpener } from "@/features/panes/openEditor";
 import { createRoot, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 
@@ -48,7 +45,6 @@ it("records opens after success and delivers a location once its matching editor
     expect(commands.paletteRecordRecentFile).not.toHaveBeenCalled();
     vi.mocked(commands.workspaceCommand).mockResolvedValue(2);
     await open("/work/result", 3, 8);
-    await vi.dynamicImportSettled();
     expect(commands.paletteRecordRecentFile).toHaveBeenCalledExactlyOnceWith(
       "/work",
       "/work/result",
@@ -80,27 +76,6 @@ it("records opens after success and delivers a location once its matching editor
   } finally {
     dispose();
   }
-});
-
-it("keeps protected file paths and roots out of recent files without blocking opens", async () => {
-  vi.mocked(commands.paletteRecordRecentFile).mockClear();
-  const env = { kind: "local" } as const;
-  for (const [root, path] of [
-    ["/work", "/work/.env.local"],
-    ["/work", "/work/.ssh/config"],
-    ["/work/.ssh", "/work/notes.txt"],
-  ]) {
-    vi.mocked(commands.workspaceCommand).mockResolvedValueOnce(2);
-    expect(await openPinnedEditor("a", root, env, path)).toBe(2);
-    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
-      kind: "openTab",
-      spaceId: "a",
-      activate: true,
-      tab: { kind: "editor", path, pin: true },
-    });
-  }
-  await vi.dynamicImportSettled();
-  expect(commands.paletteRecordRecentFile).not.toHaveBeenCalled();
 });
 
 it("delivers a Windows jump only to the matching path and committed tab ID", async () => {

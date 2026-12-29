@@ -55,7 +55,6 @@ import {
   type PaneContentData,
   type PaneContentRegistry,
   PaneTree,
-  recordRecentEditorFile,
 } from "@/features/panes";
 import {
   CardHeaders,
@@ -603,7 +602,8 @@ export function App(props: {
     const paletteRoot = root();
     const env = environment();
     const tabId = await previews.openFile(path);
-    if (tabId != null) await recordRecentEditorFile(paletteRoot, path, env);
+    if (tabId != null && paletteRoot && env)
+      await commands.paletteRecordRecentFile(paletteRoot, path, env);
   }
   const terminalFeature = props.terminals?.({
     space,
