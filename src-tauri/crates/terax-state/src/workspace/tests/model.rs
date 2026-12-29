@@ -842,6 +842,33 @@ fn ordinary_switch_uses_last_tab_but_explicit_jump_keeps_target() {
 }
 
 #[test]
+fn switching_environment_before_save_preserves_the_selected_workspace() {
+    use persistence::{boot_workspace, load_workspace, save_workspace, BootOptions};
+
+    let mut ws = Workspace::new();
+    let local = create(&mut ws, "Local");
+    let project = independent(&mut ws, &local);
+    assert_eq!(ws.space_view(&local).unwrap().active_tab_id, Some(project));
+    ws.switch_environment(
+        &local,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        "/distro".into(),
+        NOW,
+    )
+    .unwrap();
+    let wsl = ws.active_id().unwrap().to_owned();
+    let mut restored = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
+    boot_workspace(&mut restored, BootOptions::default()).unwrap();
+    restored
+        .switch_environment(&wsl, WorkspaceEnv::Local, "/local".into(), NOW)
+        .unwrap();
+    let view = restored.space_view(&local).unwrap();
+    assert_eq!(view.active_tab_id, Some(view.tabs[1].id));
+}
+
+#[test]
 fn switching_environment_preserves_tabs_and_warm_terminals() {
     let mut ws = Workspace::new();
     let a = create(&mut ws, "A");
@@ -950,10 +977,13 @@ fn switching_environment_reuses_the_matching_distro_after_restart() {
     let second = ws.active_id().unwrap().to_owned();
     let mut restored = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
     assert!(restored
-        .switch_environment(&second, distro("Ubuntu"), "/one".into(), NOW)
+        .switch_environment(&second, distro("ubuntu"), "/one".into(), NOW)
         .unwrap()
         .is_empty());
     assert_eq!(restored.active_id(), Some(first.as_str()));
+    assert!(!restored
+        .environment_change_needed(&first, &distro("UBUNTU"))
+        .unwrap());
     assert_eq!(restored.spaces.len(), 3);
     let view = restored.space_view(&first).unwrap();
     let active = tab(&restored, view.active_tab_id.unwrap());
@@ -963,6 +993,11 @@ fn switching_environment_reuses_the_matching_distro_after_restart() {
 
 #[test]
 fn switching_environment_opens_a_terminal_in_an_empty_restored_space() {
+    check_empty_restored_space(None, "/local");
+    check_empty_restored_space(Some("D:/Project"), "D:/Project");
+}
+
+fn check_empty_restored_space(root: Option<&str>, expected: &str) {
     use persistence::{load_workspace, save_workspace};
 
     let mut ws = Workspace::new();
@@ -979,6 +1014,7 @@ fn switching_environment_opens_a_terminal_in_an_empty_restored_space() {
     let wsl = ws.active_id().unwrap().to_owned();
     let mut disk: serde_json::Value =
         serde_json::from_slice(&save_workspace(&ws).unwrap()).unwrap();
+    disk["spaces"][0]["root"] = serde_json::json!(root);
     disk[format!("state:{local}")]["tabs"] = serde_json::json!([]);
     let mut restored = load_workspace(&serde_json::to_vec(&disk).unwrap()).unwrap();
     assert!(restored
@@ -991,7 +1027,7 @@ fn switching_environment_opens_a_terminal_in_an_empty_restored_space() {
     assert_eq!(view.tabs.len(), 1);
     let current = tab(&restored, view.active_tab_id.unwrap());
     assert!(!current.cold);
-    assert!(matches!(&current.kind, TabKind::Terminal(t) if t.cwd.as_deref() == Some("/local")));
+    assert!(matches!(&current.kind, TabKind::Terminal(t) if t.cwd.as_deref() == Some(expected)));
 }
 
 #[test]
@@ -1973,4 +2009,30 @@ fn cycling_cards_visits_each_visible_agent_leaf_in_both_directions() {
             }
         }
     }
+}
+
+#[test]
+fn switching_environment_returns_to_the_last_local_project_after_boot() {
+    use persistence::{boot_workspace, load_workspace, save_workspace, BootOptions};
+
+    let mut ws = Workspace::new();
+    let first = create(&mut ws, "First");
+    let last = create(&mut ws, "Last");
+    ws.switch_environment(
+        &last,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+        "/distro".into(),
+        NOW,
+    )
+    .unwrap();
+    let wsl = ws.active_id().unwrap().to_owned();
+    let mut restored = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
+    boot_workspace(&mut restored, BootOptions::default()).unwrap();
+    assert_eq!(restored.spaces[0].meta.id, first);
+    restored
+        .switch_environment(&wsl, WorkspaceEnv::Local, "D:/local".into(), NOW)
+        .unwrap();
+    assert_eq!(restored.active_id(), Some(last.as_str()));
 }

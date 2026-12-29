@@ -531,7 +531,7 @@ impl Workspace {
             return Err(WorkspaceError::InvalidValue);
         }
         validate_env(env)?;
-        if &space.meta.env == env {
+        if space.meta.env.same_switch_target(env) {
             return Ok(false);
         }
         if self
@@ -558,19 +558,19 @@ impl Workspace {
         validate_name(&resolved_home)?;
         validate_time(now)?;
         // A running terminal belongs to the environment where it started.
-        // On restore only the active space is in the recent list.
+        // Older saves only remember the active space.
         let target = self
             .space_mru
             .iter()
             .filter_map(|id| self.space_index(id).ok())
             .chain(0..self.spaces.len())
-            .find(|&index| self.spaces[index].meta.env == env);
+            .find(|&index| self.spaces[index].meta.env.same_switch_target(&env));
         match target {
             Some(index) if self.spaces[index].tabs.is_empty() => {
                 self.open_tab(
                     index,
                     OpenTab::Terminal {
-                        cwd: Some(resolved_home),
+                        cwd: self.spaces[index].meta.root.clone().or(Some(resolved_home)),
                         blocks: false,
                         private: false,
                     },
@@ -1488,6 +1488,14 @@ impl Workspace {
 }
 
 impl WorkspaceEnv {
+    // Match WSL registration names without changing stored names or path comparisons.
+    fn same_switch_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Wsl { distro: a }, Self::Wsl { distro: b }) => a.eq_ignore_ascii_case(b),
+            _ => self == other,
+        }
+    }
+
     pub fn from_option(env: Option<Self>) -> Self {
         env.unwrap_or_default()
     }
