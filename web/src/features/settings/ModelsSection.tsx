@@ -19,7 +19,7 @@ import { ModelMenu } from "./models/controls";
 import { endpointAccount, useCredentials } from "./models/credentials";
 import { Defaults } from "./models/Defaults";
 import { EndpointCard, localMeta, ProviderCard } from "./models/ProviderCards";
-import { ProviderIcon } from "./models/ProviderIcon";
+import { ProviderIcon } from "@/features/chat/ProviderIcon";
 import { VoiceInput } from "./models/VoiceInput";
 
 const PROVIDER_ACCOUNTS = PROVIDERS.filter((provider) =>

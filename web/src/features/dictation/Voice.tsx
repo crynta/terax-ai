@@ -1,9 +1,4 @@
-import {
-  Cancel01Icon,
-  ClaudeIcon,
-  Mic01Icon,
-  StopIcon,
-} from "@hugeicons/core-free-icons";
+import { Cancel01Icon, Mic01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import {
   createEffect,
   createSignal,
@@ -149,9 +144,12 @@ export default function Voice(props: {
         <Match when={as("claude")}>
           {(now) => (
             <>
-              <span class="voice-claude" title="Claude is listening">
-                <Icon icon={ClaudeIcon} size={13} aria-label="Claude" />
-              </span>
+              <span
+                class="voice-live terax-blink"
+                role="img"
+                aria-label="Claude is listening"
+                title="Claude is listening"
+              />
               <Time since={now().since} />
               <Stop label="Stop" shortcut={props.shortcut} />
             </>

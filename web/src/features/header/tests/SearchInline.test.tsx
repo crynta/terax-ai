@@ -29,3 +29,19 @@ it("leaves Enter and Escape to the input method during composition", () => {
   expect(target.clearQuery).toHaveBeenCalledTimes(1);
   expect(target.focus).toHaveBeenCalledTimes(1);
 });
+
+it("writes only a short shortcut into the field", () => {
+  const target = { kind: "terminal" as const, clearQuery: vi.fn() } as never;
+  for (const [shortcut, text] of [
+    ["⌘F", "Search (⌘F)"],
+    ["Ctrl+Shift+F", "Search"],
+  ]) {
+    const view = render(() => (
+      <SearchInline compact={false} target={target} shortcut={shortcut} />
+    ));
+    const input = view.getByLabelText<HTMLInputElement>(`Search (${shortcut})`);
+    expect(input.placeholder).toBe(text);
+    expect(input.title).toBe(`Search (${shortcut})`);
+    view.unmount();
+  }
+});
