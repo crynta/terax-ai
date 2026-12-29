@@ -12,8 +12,8 @@ use crate::modules::git::worktree::{self, RemoveBlocker, WorktreeAddRequest, Wor
 
 #[path = "tests/checkpoint_refusals.rs"]
 mod checkpoint_refusals;
-#[path = "tests/delivery.rs"]
-mod delivery;
+#[path = "tests/commit_check.rs"]
+mod commit_check;
 
 fn add_request(branch: WorktreeBranch, task: &str) -> WorktreeAddRequest {
     WorktreeAddRequest {
