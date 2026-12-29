@@ -10,6 +10,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { errorText } from "@/core/errorText";
+import { toast } from "@/ui/toast";
 import { isAllowedPreviewUrl } from "./previewUrl";
 
 type PortPreset = {
@@ -20,9 +22,9 @@ type PortPreset = {
 // Curated dev-server ports. Ordered by frontend frequency, then backend.
 const PORT_PRESETS: readonly PortPreset[] = [
   { port: 5173, label: "Vite" },
-  { port: 5174, label: "Vite (alt)" },
+  { port: 5174, label: "Vite" },
   { port: 3000, label: "Next.js" },
-  { port: 3001, label: "Next.js (alt)" },
+  { port: 3001, label: "Next.js" },
   { port: 4173, label: "Vite preview" },
   { port: 4200, label: "Angular" },
   { port: 4321, label: "Astro" },
@@ -36,6 +38,14 @@ const PORT_PRESETS: readonly PortPreset[] = [
   { port: 7860, label: "Gradio" },
   { port: 11434, label: "Ollama" },
 ];
+
+export function openInBrowser(url: string) {
+  void openUrl(url).catch((error) =>
+    toast.error("Could not open the browser", {
+      description: errorText(error),
+    }),
+  );
+}
 
 export function PreviewAddressBar(props: {
   url: string;
@@ -63,7 +73,11 @@ export function PreviewAddressBar(props: {
     setCheckingPort(null);
     const next = normalizeUrl(draft());
     if (!next) {
-      setNotice("Enter a URL or pick a port preset.");
+      setNotice("Type an address or pick a port.");
+      return;
+    }
+    if (!isAllowedPreviewUrl(next)) {
+      setNotice("This is not an address a preview can show.");
       return;
     }
     setNotice(null);
@@ -80,7 +94,7 @@ export function PreviewAddressBar(props: {
     if (generation !== request) return;
     setCheckingPort(null);
     if (!ok) {
-      setNotice(`No server listening on :${port}.`);
+      setNotice(`Nothing is running on port ${port}.`);
       return;
     }
     setDraft(url);
@@ -96,20 +110,22 @@ export function PreviewAddressBar(props: {
           size="icon"
           onClick={props.onReload}
           title="Reload"
+          aria-label="Reload"
+          disabled={!props.url}
           class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <Icon icon={ArrowReloadHorizontalIcon} size={14} strokeWidth={1.75} />
         </Button>
         <DropdownMenu
-          label="Common dev-server ports"
+          label="Ports of local servers"
           class="[--menu-content-min-width:14rem] [--menu-content-max-height:20rem]"
           trigger={(trigger) => (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              title="Common dev-server ports"
-              aria-label="Common dev-server ports"
+              title="Ports of local servers"
+              aria-label="Ports of local servers"
               aria-haspopup="menu"
               aria-expanded={trigger.open() ? "true" : "false"}
               aria-controls={trigger.id}
@@ -130,7 +146,7 @@ export function PreviewAddressBar(props: {
                   <span class="flex-1">{preset.label}</span>
                   <span class="text-xs text-muted-foreground">
                     {checkingPort() === preset.port
-                      ? "checking…"
+                      ? "Checking…"
                       : `:${preset.port}`}
                   </span>
                 </MenuItem>
@@ -142,10 +158,11 @@ export function PreviewAddressBar(props: {
           <Input
             ref={input}
             value={draft()}
+            aria-label="Address"
             placeholder="http://localhost:3000"
             spellcheck={false}
             autocomplete="off"
-            class="h-7 w-full bg-muted/60 px-2 text-xs placeholder:text-muted-foreground/70 focus-visible:ring-0"
+            class="h-7 w-full bg-muted/60 px-2 text-xs placeholder:text-muted-foreground focus-visible:ring-0"
             onInput={(e) => setDraft(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.isComposing || e.keyCode === 229) return;
@@ -164,11 +181,9 @@ export function PreviewAddressBar(props: {
           type="button"
           variant="ghost"
           size="icon"
-          onClick={() => {
-            if (isAllowedPreviewUrl(props.url))
-              void openUrl(props.url).catch(console.error);
-          }}
-          title="Open in system browser"
+          onClick={() => openInBrowser(props.url)}
+          title="Open in browser"
+          aria-label="Open in browser"
           class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           disabled={!isAllowedPreviewUrl(props.url)}
         >
@@ -176,12 +191,12 @@ export function PreviewAddressBar(props: {
         </Button>
       </div>
       <Show when={notice()}>
-        <div class="flex items-center gap-1.5 bg-amber-500/8 px-3 py-1 text-[11px] text-amber-600 dark:text-amber-400">
+        <div class="flex items-center gap-1.5 bg-amber-500/8 px-3 py-1 text-[11px] text-amber-700 dark:text-amber-400">
           <span class="truncate">{notice()}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            class="ml-auto rounded px-1 text-[10px] opacity-80 hover:bg-accent hover:opacity-100"
+            class="ml-auto shrink-0 rounded px-1 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             Dismiss
           </button>
@@ -213,5 +228,6 @@ function normalizeUrl(raw: string): string | null {
   if (/^\d{1,3}(\.\d{1,3}){3}(:|\/|$)/.test(trimmed))
     return `http://${trimmed}`;
   if (/^[\w.-]+\.[a-z]{2,}/i.test(trimmed)) return `https://${trimmed}`;
+  if (/^[\w-]+:\d+(\/|$)/.test(trimmed)) return `http://${trimmed}`;
   return trimmed;
 }

@@ -14,6 +14,7 @@ name = "terax-cli"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "3"
 dirs = "7"
 serde_json = "1"
 terax-control-protocol = { path = "../terax-control-protocol" }
@@ -26,6 +27,3 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
-
-[dev-dependencies]
-tempfile = "3"

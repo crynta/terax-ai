@@ -145,15 +145,15 @@ function setup(options: { scale?: number } = {}) {
     },
   );
   const rectReads = vi.fn();
-  const area = {
+  const area = Object.assign(new EventTarget(), {
     rect: { left: 0, top: 0, width: 800, height: 600 } as CssRect,
     insertBefore: vi.fn(),
     firstChild: null,
-    getBoundingClientRect() {
+    getBoundingClientRect(): CssRect {
       rectReads();
       return area.rect;
     },
-  };
+  });
   const requestFrame = vi.fn();
   const device = { limits: { maxTextureDimension2D: 16384 } } as GPUDevice;
   const canvas = new WebGpuWindowCanvas(
@@ -497,6 +497,62 @@ describe("WebGpuWindowCanvas", () => {
   });
 
   describe("geometry check", () => {
+    it("wakes for a position-only swap and measures both panes in the next frame", () => {
+      const t = setup();
+      const left = t.host({ left: 0, top: 0, width: 400, height: 600 });
+      const right = t.host({ ...left.rect, left: 400 });
+      const a = t.pane();
+      const b = t.pane();
+      t.canvas.addPane(a, left as never);
+      t.canvas.addPane(b, right as never);
+      t.canvas.verifyGeometry(0);
+      t.canvas.beginFrame();
+      t.canvas.consumeDirty();
+      t.requestFrame.mockClear();
+      t.rectReads.mockClear();
+
+      [left.rect, right.rect] = [right.rect, left.rect];
+      t.area.dispatchEvent(new Event("terax:layout"));
+      expect(t.requestFrame).toHaveBeenCalledOnce();
+      expect(t.rectReads).not.toHaveBeenCalled();
+      t.canvas.verifyGeometry(16);
+      expect(t.canvas.beginFrame()).toEqual({
+        moved: [a, b],
+        reallocated: false,
+      });
+      t.canvas.encode(t.encoder, t.resources);
+      expect(t.pass.setViewport.mock.calls).toEqual([
+        [400, 0, 400, 600, 0, 1],
+        [0, 0, 400, 600, 0, 1],
+      ]);
+      t.canvas.consumeDirty();
+      t.canvas.verifyGeometry(32);
+      expect(t.rectReads).toHaveBeenCalledTimes(3);
+      expect(t.canvas.isDirty).toBe(false);
+      expect(t.requestFrame).toHaveBeenCalledOnce();
+    });
+
+    it("listens only on the current area until disposal", () => {
+      const t = setup();
+      t.canvas.addPane(t.pane(), t.host(t.area.rect) as never);
+      const next = Object.assign(new EventTarget(), {
+        firstChild: null,
+        insertBefore: vi.fn(),
+        getBoundingClientRect: () => t.area.rect,
+      });
+      const remove = vi.spyOn(next, "removeEventListener");
+      t.canvas.mount(next as unknown as HTMLElement);
+      t.requestFrame.mockClear();
+      t.area.dispatchEvent(new Event("terax:layout"));
+      expect(t.requestFrame).not.toHaveBeenCalled();
+      next.dispatchEvent(new Event("terax:layout"));
+      expect(t.requestFrame).toHaveBeenCalledOnce();
+      t.canvas.dispose();
+      expect(remove).toHaveBeenCalledWith("terax:layout", expect.any(Function));
+      next.dispatchEvent(new Event("terax:layout"));
+      expect(t.requestFrame).toHaveBeenCalledOnce();
+    });
+
     it("reads no layout until the interval has passed, then finds a pane that moved without resizing", () => {
       const t = setup();
       const p = t.pane();

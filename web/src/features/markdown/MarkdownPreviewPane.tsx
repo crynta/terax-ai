@@ -1,15 +1,22 @@
 import "./markdownPreview.css";
 import type { WorkspaceEnv } from "@/core/commands";
+import { errorText } from "@/core/errorText";
+import { formatBytes } from "@/core/formatBytes";
+import { PaneLoading, PaneMessage } from "@/ui/PaneMessage";
 import { createAssetGrant } from "@/core/assetGrant";
 import { previewBoundary } from "@/features/markdown/lib/assetPath";
 import { findMarkdownFragment } from "@/features/markdown/lib/headingAnchors";
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Match,
+  Show,
+  Switch,
+} from "solid-js";
 import { type MarkdownView, MarkdownViewToggle } from "@/ui/MarkdownViewToggle";
 import { parseMarkdown } from "./markdownContent";
-import {
-  createMarkdownDocument,
-  type MarkdownStatus,
-} from "./markdownDocument";
+import { createMarkdownDocument } from "./markdownDocument";
 import { renderMarkdown } from "./renderMarkdown";
 
 export type MarkdownPreviewProps = {
@@ -24,28 +31,27 @@ export type MarkdownPreviewProps = {
   onRunCommand?: (command: string) => boolean;
 };
 
-function documentMessage(status: MarkdownStatus) {
-  switch (status.kind) {
-    case "loading":
-      return "Loading…";
-    case "error":
-      return `Failed to read file: ${status.message}`;
-    case "binary":
-      return "Binary file — cannot render as markdown.";
-    case "toolarge":
-      return `File is ${status.size} bytes; limit ${status.limit}.`;
-    case "ready":
-      return null;
-  }
-}
-
 export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
   const workspace = () => props.workspace ?? null;
+  const [attempt, setAttempt] = createSignal(0);
   const status = createMarkdownDocument(
-    () => props.path,
+    () => {
+      attempt();
+      return props.path;
+    },
     () => props.visible,
     workspace,
   );
+  const failure = () => {
+    const current = status();
+    return current.kind === "error" ? current.message : undefined;
+  };
+  const unreadable = () => {
+    const current = status();
+    if (current.kind === "binary") return "This file has no text to show";
+    if (current.kind === "toolarge")
+      return `This file is too large to show (${formatBytes(current.size)})`;
+  };
   const content = createMemo(() => {
     const current = status();
     return current.kind === "ready" ? current.content : null;
@@ -154,34 +160,43 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
         mode="rendered"
         onChange={(mode) => props.onSetView(mode)}
       />
+      <Switch>
+        <Match when={status().kind === "loading"}>
+          <PaneLoading />
+        </Match>
+        <Match when={failure()}>
+          {(message) => (
+            <PaneMessage
+              failed
+              title="Could not open this file"
+              detail={message()}
+              action={{
+                label: "Retry",
+                run: () => setAttempt((value) => value + 1),
+              }}
+            />
+          )}
+        </Match>
+        <Match when={unreadable()}>
+          {(detail) => <PaneMessage title={detail()} />}
+        </Match>
+      </Switch>
       <div
         ref={scroll}
         onScroll={() => {
           scrollTop = scroll.scrollTop;
         }}
-        class="flex-1 overflow-auto"
+        class={["flex-1 overflow-auto", content() === null && "hidden"]}
       >
-        <div class="px-8 py-6">
-          <Show when={documentMessage(status())}>
-            {(message) => (
-              <p
-                class={[
-                  "text-[12px]",
-                  status().kind === "error"
-                    ? "text-destructive"
-                    : "text-muted-foreground",
-                ]}
-              >
-                {message()}
-              </p>
-            )}
-          </Show>
+        <div class="px-8 pb-6 pt-2">
           <Show when={grant.error()}>
             {(error) => (
               <div class="mb-3 text-xs text-muted-foreground">
-                <p role="alert">Local images unavailable: {error()}</p>
+                <p role="alert">
+                  Pictures could not be loaded: {errorText(error())}
+                </p>
                 <button type="button" class="underline" onClick={grant.retry}>
-                  Retry images
+                  Retry
                 </button>
               </div>
             )}

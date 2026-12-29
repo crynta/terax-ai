@@ -3,11 +3,14 @@ use std::fs::File;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
-use windows_sys::Wdk::Storage::FileSystem::{NtCreateFile, FILE_OPEN, FILE_OPEN_REPARSE_POINT};
+use windows_sys::Wdk::Storage::FileSystem::{
+    NtCreateFile, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+    FILE_SYNCHRONOUS_IO_NONALERT,
+};
 use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, UNICODE_STRING};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetFinalPathNameByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -15,6 +18,25 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 // Inspect the handle opened with no reparse traversal, never reopen its path
 // for metadata or canonicalization. A check-then-follow would race renames.
 pub(super) fn open(path: &str, workspace: &WorkspaceEnv) -> Result<File, String> {
+    open_no_reparse(path, workspace, FILE_READ_ATTRIBUTES, 0)
+}
+
+pub(super) fn open_icon(path: &str) -> Result<File, String> {
+    // std::fs::File seeks and reads synchronously on the original handle.
+    open_no_reparse(
+        path,
+        &WorkspaceEnv::Local,
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+    )
+}
+
+fn open_no_reparse(
+    path: &str,
+    workspace: &WorkspaceEnv,
+    access: u32,
+    options: u32,
+) -> Result<File, String> {
     let (path, wsl) = match workspace {
         WorkspaceEnv::Local => (path.replace('/', "\\"), false),
         WorkspaceEnv::Wsl { distro } => {
@@ -67,14 +89,14 @@ pub(super) fn open(path: &str, workspace: &WorkspaceEnv) -> Result<File, String>
     let result = unsafe {
         NtCreateFile(
             &mut handle,
-            FILE_READ_ATTRIBUTES,
+            access,
             &attributes,
             &mut status,
             std::ptr::null(),
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OPEN,
-            FILE_OPEN_REPARSE_POINT,
+            FILE_OPEN_REPARSE_POINT | options,
             std::ptr::null(),
             0,
         )

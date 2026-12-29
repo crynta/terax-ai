@@ -1,4 +1,3 @@
-import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
 import type {
   Attachment,
   QueuedEdit_Serialize,
@@ -15,9 +14,10 @@ import {
   type ProviderId,
 } from "@/features/chat/config";
 import { Button } from "@/ui/button";
-import { Popover } from "@/ui/Popover";
-import { DropdownMenu } from "@/ui/menu-popup";
 import { Icon } from "@/ui/Icon";
+import { MenuItem, MenuLabel, MenuSeparator } from "@/ui/menu-items";
+import { DropdownMenu } from "@/ui/menu-popup";
+import { Popover } from "@/ui/Popover";
 import {
   AbsoluteIcon,
   Add01Icon,
@@ -40,6 +40,7 @@ import {
   createSignal,
   For,
   onCleanup,
+  onSettled,
   Show,
   untrack,
 } from "solid-js";
@@ -73,17 +74,15 @@ export interface ChatPaneProps {
   onSelectionConsumed?: () => void;
   attachmentPath?: string;
   onAttachmentConsumed?: () => void;
-  composerHost?: HTMLElement;
-  controlsHost?: HTMLElement;
+  /** No provider is set up, so there is nobody to ask yet. */
+  connect?: boolean;
   providerAvailable?: (provider: ProviderId) => boolean;
   onAgentStatus?: (
     state: { label: string; error?: boolean } | undefined,
   ) => void;
   onApprovalPending?: () => void;
-  onOpenConversation?: () => void;
-  onExpand?: () => void;
   onClose: () => void;
-  onOpenSettings: (section?: "models" | "agents") => void;
+  onOpenSettings: (section?: "models" | "assistant") => void;
   onRunInTerminal?: InsertCommand;
   onReviewEdit?: (
     sessionId: string,
@@ -372,121 +371,115 @@ export default function ChatPane(props: ChatPaneProps) {
     >
       <div
         data-drag-chat=""
-        class={cn(
-          "flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3",
-          props.onExpand && "cursor-grab touch-none",
-        )}
+        class="flex h-11 shrink-0 cursor-grab touch-none items-center justify-between gap-2 border-b border-border/60 px-3"
       >
-        <div class="flex min-w-0 items-center gap-1.5">
-          <DropdownMenu
-            label="Assistant profile"
-            class="[--menu-content-min-width:15rem]"
-            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                aria-label="Assistant profile"
-                aria-haspopup="menu"
-                aria-controls={id}
-                aria-expanded={open() ? "true" : "false"}
-                disabled={profilePending()}
-                id={triggerId}
-                onKeyDown={onKeyDown}
-                onClick={toggle}
-              >
-                <Icon
-                  icon={profileIcons[activeProfile()?.icon ?? "spark"]}
-                  size={11}
-                />
-                <span class="max-w-28 truncate">
-                  {activeProfile()?.name ?? "Terax"}
-                </span>
-                <Icon icon={ArrowDown01Icon} size={10} />
-              </Button>
-            )}
-          >
-            {() => (
-              <>
-                <For each={managedGroups}>
-                  {(builtIn) => {
-                    const options = () =>
-                      profiles().filter((item) => item.builtIn === builtIn);
-                    return (
-                      <Show when={options().length}>
-                        <Show when={!builtIn}>
-                          <MenuSeparator />
-                        </Show>
-                        <MenuLabel class="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                          {builtIn ? "Built-in" : "Custom"}
-                        </MenuLabel>
-                        <For each={options()} keyed={(item) => item.id}>
-                          {(item) => (
-                            <MenuItem
-                              class={cn(
-                                "items-start gap-2 text-xs",
-                                item().id === profileId() && "bg-accent/40",
-                              )}
-                              onSelect={() => void profile(item().id)}
-                            >
-                              <Icon
-                                icon={profileIcons[item().icon]}
-                                size={13}
-                                class="mt-0.5 shrink-0 text-muted-foreground"
-                              />
-                              <span class="flex min-w-0 flex-1 flex-col">
-                                <span class="truncate">{item().name}</span>
-                                <span class="truncate text-[10.5px] text-muted-foreground">
-                                  {item().description}
-                                </span>
-                              </span>
-                              <Show when={item().id === profileId()}>
-                                <Icon icon={Tick02Icon} size={12} />
-                              </Show>
-                            </MenuItem>
-                          )}
-                        </For>
-                      </Show>
-                    );
-                  }}
-                </For>
-                <MenuSeparator />
-                <MenuItem
-                  class="gap-2 text-xs text-muted-foreground"
-                  onSelect={() => props.onOpenSettings("agents")}
+        <Show
+          when={!props.connect}
+          fallback={<span class="px-1 text-xs font-medium">Ask Terax</span>}
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <DropdownMenu
+              label="Assistant profile"
+              class="[--menu-content-min-width:15rem]"
+              trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Assistant profile"
+                  aria-haspopup="menu"
+                  aria-controls={id}
+                  aria-expanded={open() ? "true" : "false"}
+                  disabled={profilePending()}
+                  id={triggerId}
+                  onKeyDown={onKeyDown}
+                  onClick={toggle}
                 >
-                  <Icon icon={Settings01Icon} size={12} />
-                  Manage agents…
-                </MenuItem>
-              </>
-            )}
-          </DropdownMenu>
-          {contextHost}
-        </div>
-        <div class="flex min-w-0 items-center gap-1">
-          <SessionPicker
-            sessions={sessions()?.sessions ?? []}
-            activeId={sessionId()}
-            disabled={changingSession()}
-            onSelect={(id) => void switchSession(id)}
-            onNew={() => void newSession()}
-            onRemove={(id) => void deleteSession(id)}
-            onRename={(id, title) => {
-              void client()
-                .aiSessionRename(id, title)
-                .then(refreshSessions)
-                .catch(failed);
-            }}
-          />
-          <Show when={props.onExpand}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => props.onExpand?.()}
+                  <Icon
+                    icon={profileIcons[activeProfile()?.icon ?? "spark"]}
+                    size={11}
+                  />
+                  <span class="max-w-28 truncate">
+                    {activeProfile()?.name ?? "Terax"}
+                  </span>
+                  <Icon icon={ArrowDown01Icon} size={10} />
+                </Button>
+              )}
             >
-              Expand
-            </Button>
+              {() => (
+                <>
+                  <For each={managedGroups}>
+                    {(builtIn) => {
+                      const options = () =>
+                        profiles().filter((item) => item.builtIn === builtIn);
+                      return (
+                        <Show when={options().length}>
+                          <Show when={!builtIn}>
+                            <MenuSeparator />
+                          </Show>
+                          <MenuLabel class="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                            {builtIn ? "Built-in" : "Custom"}
+                          </MenuLabel>
+                          <For each={options()} keyed={(item) => item.id}>
+                            {(item) => (
+                              <MenuItem
+                                class={cn(
+                                  "items-start gap-2 text-xs",
+                                  item().id === profileId() && "bg-accent/40",
+                                )}
+                                onSelect={() => void profile(item().id)}
+                              >
+                                <Icon
+                                  icon={profileIcons[item().icon]}
+                                  size={13}
+                                  class="mt-0.5 shrink-0 text-muted-foreground"
+                                />
+                                <span class="flex min-w-0 flex-1 flex-col">
+                                  <span class="truncate">{item().name}</span>
+                                  <span class="truncate text-[10.5px] text-muted-foreground">
+                                    {item().description}
+                                  </span>
+                                </span>
+                                <Show when={item().id === profileId()}>
+                                  <Icon icon={Tick02Icon} size={12} />
+                                </Show>
+                              </MenuItem>
+                            )}
+                          </For>
+                        </Show>
+                      );
+                    }}
+                  </For>
+                  <MenuSeparator />
+                  <MenuItem
+                    class="gap-2 text-xs text-muted-foreground"
+                    onSelect={() => props.onOpenSettings("assistant")}
+                  >
+                    <Icon icon={Settings01Icon} size={12} />
+                    Manage personas
+                  </MenuItem>
+                </>
+              )}
+            </DropdownMenu>
+            {contextHost}
+          </div>
+        </Show>
+        <div class="flex min-w-0 items-center gap-1">
+          <Show when={!props.connect}>
+            <SessionPicker
+              sessions={sessions()?.sessions ?? []}
+              activeId={sessionId()}
+              disabled={changingSession()}
+              onSelect={(id) => void switchSession(id)}
+              onNew={() => void newSession()}
+              onRemove={(id) => void deleteSession(id)}
+              onRename={(id, title) => {
+                void client()
+                  .aiSessionRename(id, title)
+                  .then(refreshSessions)
+                  .catch(failed);
+              }}
+            />
           </Show>
           <Button
             type="button"
@@ -528,23 +521,27 @@ export default function ChatPane(props: ChatPaneProps) {
         }}
       </For>
       <Show
-        when={sessionId()}
+        when={!props.connect && sessionId()}
         keyed
         fallback={
-          <p class="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
-            <Show when={error()} fallback="Loading sessions…">
-              <Button
-                type="button"
-                size="xs"
-                onClick={() => {
-                  setError(undefined);
-                  void refreshSessions().catch(failed);
-                }}
-              >
-                Retry loading sessions
-              </Button>
-            </Show>
-          </p>
+          props.connect ? (
+            <Connect onConnect={() => props.onOpenSettings("models")} />
+          ) : (
+            <p class="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
+              <Show when={error()} fallback="Loading sessions…">
+                <Button
+                  type="button"
+                  size="xs"
+                  onClick={() => {
+                    setError(undefined);
+                    void refreshSessions().catch(failed);
+                  }}
+                >
+                  Retry loading sessions
+                </Button>
+              </Show>
+            </p>
+          )
         }
       >
         {(id) => (
@@ -554,11 +551,9 @@ export default function ChatPane(props: ChatPaneProps) {
             planMode={planMode()}
             onDraft={setDraft}
             onPlanMode={setPlanMode}
-            onExpand={props.onExpand}
             contextHost={contextHost}
             onRunInTerminal={props.onRunInTerminal}
             providerAvailable={props.providerAvailable}
-            controlsHost={props.controlsHost}
             onAgentStatus={setViewStatus}
             onApproval={
               props.onApprovalPending
@@ -584,13 +579,30 @@ export default function ChatPane(props: ChatPaneProps) {
             }
             onStartTurn={startTurn}
             onOpenSettings={props.onOpenSettings}
-            composerHost={props.composerHost}
-            onOpenConversation={props.onOpenConversation}
             onReviewEdit={props.onReviewEdit}
           />
         )}
       </Show>
     </section>
+  );
+}
+
+function Connect(props: { onConnect: () => void }) {
+  return (
+    <div class="flex flex-1 flex-col items-center justify-center gap-4 px-10 text-center">
+      <img src="/logo.png" alt="" class="size-14 opacity-90" />
+      <div class="space-y-1.5">
+        <p class="text-[14px] font-semibold tracking-tight">
+          Ask Terax anything
+        </p>
+        <p class="max-w-72 text-xs leading-relaxed text-muted-foreground">
+          Use your own API key or a model that runs on this computer.
+        </p>
+      </div>
+      <Button type="button" size="sm" onClick={() => props.onConnect()}>
+        Choose a model
+      </Button>
+    </div>
   );
 }
 
@@ -618,7 +630,14 @@ function ChatSession(
   const [view, setView] = createSignal<TurnView>();
   const [submitting, setSubmitting] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
-  const [answered, setAnswered] = createSignal<string>();
+  const [approvalDecision, setApprovalDecision] = createSignal<{
+    id: string;
+    error?: string;
+  }>();
+  const answeredId = () =>
+    approvalDecision()?.error === undefined
+      ? approvalDecision()?.id
+      : undefined;
   const [failure, setFailure] = createSignal<string>();
   const [dismissed, setDismissed] = createSignal<string>();
   const [compactDismissed, setCompactDismissed] = createSignal<string>();
@@ -886,7 +905,7 @@ function ChatSession(
       const approval =
         turn?.pendingApproval?.id ??
         string(record(turn?.approval?.approval)?.id);
-      return busy() && approval !== answered() ? approval : undefined;
+      return busy() && approval !== answeredId() ? approval : undefined;
     },
     (approval) => {
       if (approval) props.onApproval?.(approval);
@@ -927,8 +946,16 @@ function ChatSession(
       ? user
       : undefined;
   };
+  const approvalId = () => string(record(currentApproval()?.approval)?.id);
+  const approvalError = () => {
+    const decision = approvalDecision();
+    return decision?.error && decision.id === approvalId()
+      ? decision.error
+      : undefined;
+  };
   const visibleError = () => {
     if (historyError()) return historyError();
+    if (approvalError()) return approvalError();
     if (failure()) return failure();
     if (!busy() && lastFailedUser()?.id !== dismissed())
       return lastFailedUser()?.turnError;
@@ -976,11 +1003,10 @@ function ChatSession(
     launch = launchState;
     setSubmitting(true);
     const selectedModel = modelId();
-    props.onOpenConversation?.();
     setFailure(undefined);
     setRetryDraft(undefined);
     setDismissed(undefined);
-    setAnswered(undefined);
+    setApprovalDecision(undefined);
     if (!retryUserId) props.onDraft(emptyDraft());
     let failed = false;
     try {
@@ -1056,14 +1082,14 @@ function ChatSession(
   };
 
   const approve = async (id: string, approved: boolean) => {
-    if (answered() === id || record(currentApproval()?.approval)?.id !== id)
-      return;
-    setAnswered(id);
+    if (answeredId() === id || approvalId() !== id) return;
+    const request = { id };
+    setApprovalDecision(request);
     try {
       await props.client.aiApprovalDecision(props.sessionId, id, approved);
     } catch (error) {
-      if (!disposed) setAnswered(undefined);
-      setError(error);
+      if (!disposed && approvalDecision() === request)
+        setApprovalDecision({ id, error: message(error) });
     }
   };
 
@@ -1093,6 +1119,13 @@ function ChatSession(
     }
   };
 
+  let composer!: HTMLDivElement;
+  onSettled(() => {
+    // The first conversation can arrive after the window took the keyboard.
+    const active = document.activeElement;
+    if (active?.matches("[data-ask-terax]") && active.contains(composer))
+      composer.querySelector("textarea")?.focus({ preventScroll: true });
+  });
   const Composer = () => (
     <ChatComposer
       workspace={props.workspace}
@@ -1111,7 +1144,6 @@ function ChatSession(
       modelId={modelId()}
       favoriteModelIds={favorites()}
       recentModelIds={recents()}
-      controlsHost={props.controlsHost}
       providerAvailable={props.providerAvailable}
       planMode={props.planMode}
       pendingEdits={plan().length}
@@ -1120,7 +1152,6 @@ function ChatSession(
       onFavoriteModel={(id) => void toggleFavoriteModel(id)}
       onPlanMode={props.onPlanMode}
       onReview={() => {
-        props.onOpenConversation?.();
         setReview(true);
         void loadPlan();
       }}
@@ -1152,21 +1183,16 @@ function ChatSession(
       <ChatMessages
         messages={visibleMessages()}
         onRunInTerminal={props.onRunInTerminal}
-        onSuggest={
-          props.onExpand
-            ? (text) => {
-                props.onDraft({ ...props.draft, text });
-                props.composerHost?.querySelector("textarea")?.focus();
-              }
-            : undefined
-        }
+        onSuggest={(text) => {
+          props.onDraft({ ...props.draft, text });
+          composer.querySelector("textarea")?.focus();
+        }}
         busy={busy()}
         streamingId={liveMessages().at(-1)?.id}
         step={view()?.step}
         approval={currentApproval()}
         approvalBusy={
-          answered() === record(currentApproval()?.approval)?.id &&
-          answered() !== undefined
+          answeredId() !== undefined && answeredId() === approvalId()
         }
         compacted={
           view()?.attempt === compactDismissed() ? undefined : view()?.compacted
@@ -1183,6 +1209,10 @@ function ChatSession(
         onApprove={(id, approved) => void approve(id, approved)}
         onDismissCompaction={() => setCompactDismissed(view()?.attempt)}
         onDismissError={() => {
+          if (approvalError()) {
+            setApprovalDecision(undefined);
+            return;
+          }
           setFailure(undefined);
           setDismissed(lastFailedUser()?.id);
         }}
@@ -1202,13 +1232,9 @@ function ChatSession(
         onError={setError}
       />
       <TodoStrip items={todos()} />
-      <Show when={props.composerHost} fallback={<Composer />}>
-        {(host) => (
-          <Portal mount={host()}>
-            <Composer />
-          </Portal>
-        )}
-      </Show>
+      <div ref={composer}>
+        <Composer />
+      </div>
       <Show when={review()}>
         <ReviewPlan
           edits={plan()}
@@ -1235,6 +1261,9 @@ function ChatSession(
   );
 }
 
+const sessionRow =
+  "flex h-8 w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-xs font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:opacity-50";
+
 function SessionPicker(props: {
   sessions: SessionList_Serialize["sessions"];
   activeId?: string;
@@ -1252,7 +1281,7 @@ function SessionPicker(props: {
     <Popover
       label="Chat sessions"
       align="end"
-      class="w-60 p-1"
+      class="w-64 gap-0.5 rounded-2xl p-1.5"
       onOpen={() => setRenaming(undefined)}
       trigger={({ id, open, toggle }) => (
         <button
@@ -1269,104 +1298,139 @@ function SessionPicker(props: {
             {props.sessions.find((session) => session.id === props.activeId)
               ?.title || "New chat"}
           </span>
-          <Icon icon={ArrowDown01Icon} size={10} strokeWidth={2} />
+          <Icon
+            icon={ArrowDown01Icon}
+            size={11}
+            strokeWidth={2}
+            class="shrink-0"
+          />
         </button>
       )}
     >
       {(close) => (
         <>
-          <Button
+          <button
             type="button"
-            size="xs"
-            variant="ghost"
-            class="w-full justify-start"
+            class={sessionRow}
             disabled={props.disabled}
             onClick={() => {
               props.onNew();
               close();
             }}
           >
-            <Icon icon={Add01Icon} size={12} strokeWidth={1.75} />
-            New session
-          </Button>
+            <Icon icon={Add01Icon} size={14} strokeWidth={1.75} />
+            New chat
+          </button>
           <Show when={sessions().length}>
-            <hr class="my-1 border-border" />
+            <hr class="-mx-1.5 my-1 border-border/70" />
           </Show>
-          <For each={sessions()} keyed={(item) => item.id}>
-            {(item) => (
-              <Show
-                when={renaming() === item().id}
-                fallback={
-                  <div
-                    class={cn(
-                      "flex items-center rounded-md",
-                      item().id === props.activeId && "bg-accent/40",
-                    )}
+          <div class="flex max-h-80 min-h-0 flex-col gap-0.5 overflow-y-auto">
+            <For each={sessions()} keyed={(item) => item.id}>
+              {(item) => {
+                const title = () => item().title || "New chat";
+                return (
+                  <Show
+                    when={renaming() === item().id}
+                    fallback={
+                      <div
+                        class={[
+                          "group/session relative flex shrink-0 items-center rounded-lg hover:bg-accent",
+                          item().id === props.activeId && "bg-accent/60",
+                        ]}
+                      >
+                        <button
+                          type="button"
+                          class={[
+                            sessionRow,
+                            "group-focus-within/session:pr-15 group-hover/session:pr-15 hover:bg-transparent",
+                          ]}
+                          aria-current={
+                            item().id === props.activeId ? "true" : undefined
+                          }
+                          disabled={props.disabled}
+                          onClick={() => {
+                            props.onSelect(item().id);
+                            close();
+                          }}
+                        >
+                          <span class="truncate">{title()}</span>
+                        </button>
+                        <span class="absolute right-1 flex opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100">
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            class="rounded-md text-muted-foreground"
+                            aria-label={`Rename ${title()}`}
+                            title="Rename"
+                            disabled={props.disabled}
+                            onClick={() => setRenaming(item().id)}
+                          >
+                            <Icon
+                              icon={Edit02Icon}
+                              size={13}
+                              strokeWidth={1.75}
+                            />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            class="rounded-md text-muted-foreground"
+                            aria-label={`Delete ${title()}`}
+                            title="Delete"
+                            disabled={props.disabled}
+                            onClick={() => props.onRemove(item().id)}
+                          >
+                            <Icon
+                              icon={Delete02Icon}
+                              size={13}
+                              strokeWidth={1.75}
+                            />
+                          </Button>
+                        </span>
+                      </div>
+                    }
                   >
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      class="min-w-0 flex-1 justify-start rounded-md"
-                      disabled={props.disabled}
-                      onClick={() => {
-                        props.onSelect(item().id);
-                        close();
+                    <form
+                      class="flex shrink-0"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const field =
+                          event.currentTarget.elements.namedItem("title");
+                        if (
+                          field instanceof HTMLInputElement &&
+                          field.value.trim()
+                        ) {
+                          props.onRename(item().id, field.value.trim());
+                        }
+                        setRenaming(undefined);
                       }}
                     >
-                      <span class="truncate">{item().title || "New chat"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Rename ${item().title}`}
-                      disabled={props.disabled}
-                      onClick={() => setRenaming(item().id)}
-                    >
-                      <Icon icon={Edit02Icon} size={11} strokeWidth={1.75} />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Delete ${item().title}`}
-                      disabled={props.disabled}
-                      onClick={() => props.onRemove(item().id)}
-                    >
-                      <Icon icon={Delete02Icon} size={11} strokeWidth={1.75} />
-                    </Button>
-                  </div>
-                }
-              >
-                <form
-                  class="flex gap-1"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const field =
-                      event.currentTarget.elements.namedItem("title");
-                    if (
-                      field instanceof HTMLInputElement &&
-                      field.value.trim()
-                    ) {
-                      props.onRename(item().id, field.value.trim());
-                    }
-                    setRenaming(undefined);
-                  }}
-                >
-                  <input
-                    name="title"
-                    aria-label="Session title"
-                    value={item().title}
-                    class="min-w-0 flex-1 rounded border border-border bg-background px-1 text-xs"
-                  />
-                  <Button type="submit" size="xs">
-                    Save
-                  </Button>
-                </form>
-              </Show>
-            )}
-          </For>
+                      <input
+                        ref={(field) =>
+                          queueMicrotask(() => {
+                            field.focus();
+                            field.select();
+                          })
+                        }
+                        name="title"
+                        aria-label="Session title"
+                        value={item().title}
+                        class="h-8 min-w-0 flex-1 rounded-lg border border-border bg-background px-2 text-xs outline-none focus-visible:border-ring"
+                        onKeyDown={(event) => {
+                          if (event.key !== "Escape" || event.isComposing)
+                            return;
+                          event.stopPropagation();
+                          setRenaming(undefined);
+                        }}
+                      />
+                    </form>
+                  </Show>
+                );
+              }}
+            </For>
+          </div>
         </>
       )}
     </Popover>
