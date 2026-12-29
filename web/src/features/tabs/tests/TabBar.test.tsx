@@ -658,3 +658,51 @@ it("keeps the active workspace and add control reachable after a member switch",
     tabId: 2,
   });
 });
+
+it("keeps an editor tab's layout stable while auto-save toggles its dirty indicator", () => {
+  const editor = (
+    dirty: boolean,
+  ): Extract<Tab_Serialize, { kind: "editor" }> => ({
+    id: 2,
+    title: "spec.md",
+    cold: false,
+    kind: "editor",
+    path: "/spec.md",
+    dirty,
+    preview: false,
+    overrideLanguage: null,
+  });
+  const [tabs, setTabs] = createSignal<Tab_Serialize[]>([editor(false)]);
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs()}
+      activeId={2}
+      spaces={[]}
+      spaceId="a"
+      onClose={vi.fn()}
+    />
+  ));
+  flush();
+  const tab = ui.getByRole("tab", { name: "spec.md" });
+  const layout = () =>
+    Array.from(tab.children).map(
+      (child) => `${child.tagName}:${child.className}`,
+    );
+  const cleanLayout = layout();
+  const slot = tab.querySelector("[data-dirty-indicator]");
+  expect(slot).not.toBeNull();
+
+  setTabs([editor(true)]);
+  flush();
+  expect(layout()).toEqual(cleanLayout);
+  expect(
+    slot?.querySelector('[role="img"][aria-label="Unsaved changes"]'),
+  ).not.toBeNull();
+
+  setTabs([editor(false)]);
+  flush();
+  expect(layout()).toEqual(cleanLayout);
+  expect(
+    slot?.querySelector('[role="img"][aria-label="Unsaved changes"]'),
+  ).toBeNull();
+});
