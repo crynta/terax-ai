@@ -375,6 +375,56 @@ fn unstage_of_a_deleted_child_cannot_remove_a_staged_parent() {
 }
 
 #[test]
+fn unstage_rename_replacing_an_ancestor_preserves_other_staged_edits() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    let from = "bundle/nested/file";
+    repo.write(from, "payload\n");
+    repo.commit_all("nested file");
+    repo.git(&["rm", "-qr", "bundle"]);
+    repo.write("bundle", "payload\n");
+    repo.write("README.md", "staged\n");
+    repo.git(&["add", "--", "bundle", "README.md"]);
+    repo.write("README.md", "later\n");
+
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
+    reset(&[renamed(from, "bundle")]).unwrap();
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        "README.md\n"
+    );
+    assert_eq!(repo.staged(from), "payload\n");
+    assert_eq!(repo.read("bundle"), "payload\n");
+    assert_eq!(repo.staged("README.md"), "staged\n");
+    assert_eq!(repo.read("README.md"), "later\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn unstage_rename_does_not_follow_a_link_replacing_its_ancestor() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    let from = "bundle/nested/file";
+    repo.write(from, "payload\n");
+    repo.commit_all("nested file");
+    repo.git(&["rm", "-qr", "bundle"]);
+    repo.write("bundle", "payload\n");
+    repo.git(&["add", "--", "bundle"]);
+    let path = repo.root.join("bundle");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("README.md", &path).unwrap();
+
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+    assert!(unstage(
+        &repo.registry,
+        &repo.path(),
+        &[renamed(from, "bundle")],
+        &repo.ws,
+    )
+    .is_err());
+    assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+    assert!(path.is_symlink());
+}
+
+#[test]
 fn unstage_rename_keeps_other_index_entries() {
     let repo = crate::modules::git::testutil::TestRepo::new();
     repo.git(&["mv", "README.md", "new[1].md"]);

@@ -384,7 +384,10 @@ pub fn stage(
     if paths.is_empty() {
         return Ok(());
     }
-    let mut selected = index_paths(&repo_root, paths)?;
+    let mut selected = paths
+        .iter()
+        .map(|path| index_path(&repo_root, path, None))
+        .collect::<Result<Vec<_>>>()?;
     let mut replaced = replaced_files(&repo_root, paths, &selected)?;
     check_index_selection(&repo_root, &selected, false)?;
     if !replaced.is_empty() {
@@ -450,12 +453,13 @@ pub fn unstage(
     if entries.is_empty() {
         return Ok(());
     }
-    let selected: Vec<_> = entries
-        .iter()
-        .flat_map(|entry| std::iter::once(&entry.path).chain(&entry.renamed_from))
-        .cloned()
-        .collect();
-    let paths = index_paths(&repo_root, &selected)?;
+    let mut paths = Vec::with_capacity(entries.len());
+    for entry in entries {
+        paths.push(index_path(&repo_root, &entry.path, None)?);
+        if let Some(from) = &entry.renamed_from {
+            paths.push(index_path(&repo_root, from, Some(&entry.path))?);
+        }
+    }
     check_index_selection(&repo_root, &paths, true)?;
     check_staged_renames(&repo_root, entries)?;
     let output = run_git(
@@ -526,21 +530,37 @@ fn check_staged_renames(repo: &ResolvedGitDirectory, entries: &[UnstageEntry]) -
     Ok(())
 }
 
-fn index_paths(repo: &ResolvedGitDirectory, paths: &[String]) -> Result<Vec<String>> {
+fn index_path(repo: &ResolvedGitDirectory, path: &str, renamed_to: Option<&str>) -> Result<String> {
     use crate::modules::git::plumbing::{forward_slashes, relative_spec};
 
-    paths
-        .iter()
-        .map(|path| {
-            let path = forward_slashes(path);
-            if path.starts_with(['/', '\\']) || path.contains("//") {
-                return Err(GitError::InvalidPath(path));
-            }
-            let name = path.trim_end_matches('/');
-            relative_spec(repo, name)?;
-            Ok(name.to_owned())
-        })
-        .collect()
+    let path = forward_slashes(path);
+    if path.starts_with(['/', '\\']) || path.contains("//") {
+        return Err(GitError::InvalidPath(path));
+    }
+    let name = path.trim_end_matches('/');
+    if let Err(error) = relative_spec(repo, name) {
+        let blocked =
+            matches!(&error, GitError::Io(e) if e.kind() == std::io::ErrorKind::NotADirectory);
+        if !blocked || !renamed_to.is_some_and(|to| replaces_parent(repo, name, to)) {
+            return Err(error);
+        }
+    }
+    Ok(name.to_owned())
+}
+
+// Moving a file over its own parent makes the old directory unresolvable.
+// Require the exact destination on disk. check_staged_renames checks the pair.
+fn replaces_parent(repo: &ResolvedGitDirectory, from: &str, to: &str) -> bool {
+    if !from
+        .strip_prefix(to)
+        .is_some_and(|tail| tail.starts_with('/'))
+    {
+        return false;
+    }
+    let Ok(file) = resolve_within_repo(&repo.local_path, to) else {
+        return false;
+    };
+    file == repo.local_path.join(to) && file.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
 fn replaced_files(
