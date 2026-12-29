@@ -35,6 +35,13 @@ function comparableFrames(first, second) {
   return [a, b];
 }
 
+function hasPattern({ rgba }) {
+  for (let i = 4; i < rgba.length; i += 4) {
+    if (rgba[i] !== rgba[0] || rgba[i + 1] !== rgba[1] || rgba[i + 2] !== rgba[2]) return true;
+  }
+  return false;
+}
+
 function crc32(buffer) {
   let crc = ~0;
   for (const byte of buffer) {
@@ -248,6 +255,8 @@ if (command === "png") {
       if (expected !== null) {
         if (!positive(expected?.pixels) || !Number.isFinite(expected.maxDelta)) {
           failures.push("Incomplete sprite comparison");
+        } else if (!positive(expected.cells) || expected.cells !== expected.expectedCells) {
+          failures.push(`Compared ${expected.cells ?? 0} of ${expected.expectedCells ?? "unknown"} sprite cells`);
         } else if (expected.mismatched !== 0) {
           failures.push(`Mismatched sprite pixels: ${expected.mismatched ?? "unknown"}`);
         }
@@ -265,8 +274,20 @@ if (command === "png") {
 } else if (command === "parity") {
   const [glName, gpuName] = rest;
   const [a, b] = comparableFrames(glName, gpuName);
+  const tagged = [a, b].some(({ meta }) => "renderer" in meta || "pattern" in meta);
+  if (tagged) {
+    const renderers = new Set([a.meta.renderer, b.meta.renderer]);
+    if (!renderers.has("webgl") || !renderers.has("webgpu") ||
+        typeof a.meta.pattern !== "string" || !a.meta.pattern.trim() || a.meta.pattern !== b.meta.pattern) {
+      throw new Error("Compare WebGL and WebGPU captures of the same pattern");
+    }
+    if (a.meta.pattern !== "empty" && (!hasPattern(a) || !hasPattern(b))) {
+      throw new Error("A solid frame cannot verify this pattern");
+    }
+  }
+  const label = tagged ? "PARITY" : "PIXELS ONLY";
   if (a.width !== b.width || a.height !== b.height) {
-    console.log(`PARITY FAILED: size ${a.width}x${a.height} vs ${b.width}x${b.height}`);
+    console.log(`${label} FAILED: size ${a.width}x${a.height} vs ${b.width}x${b.height}`);
     process.exit(1);
   }
   let different = 0;
@@ -279,7 +300,7 @@ if (command === "png") {
     if (delta > 1) different += 1;
     maxDelta = Math.max(maxDelta, delta);
   }
-  console.log(`${different === 0 ? "PARITY PASSED" : "PARITY FAILED"} ${glName} vs ${gpuName}: ${different} px differ by more than 1 (max ${maxDelta}) at dpr ${a.meta.dpr}`);
+  console.log(`${label} ${different === 0 ? "PASSED" : "FAILED"} ${glName} vs ${gpuName}: ${different} px differ by more than 1 (max ${maxDelta}) at dpr ${a.meta.dpr}`);
   process.exit(different === 0 ? 0 : 1);
 } else {
   console.error("usage: compare.mjs diff|png|crisp|check|parity|grid <dir> ...");

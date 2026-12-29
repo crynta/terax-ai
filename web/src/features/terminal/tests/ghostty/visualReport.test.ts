@@ -81,3 +81,49 @@ it("requires complete, distinct frames at a matching scale", () => {
   for (const bad of ["partial", "zoom", "left"])
     expect(compare("parity", "left", bad).status, bad).toBe(1);
 });
+
+it("requires a mask for a procedural glyph but skips ordinary text", () => {
+  const text = "──A\u{1fb00}";
+  const rows = [[{ text, fg: [255, 255, 255] as const }]];
+  const geometry = { cellWidth: 1, cellHeight: 1 };
+  const frame = { width: 4, height: 1, rgba: new Uint8Array(16).fill(255) };
+  const seams = checkSeams(frame, rows, geometry);
+  for (const available of [true, false]) {
+    const expected = checkExpected(frame, rows, geometry, (point) =>
+      point === 0x2500 || (available && point === 0x1fb00)
+        ? Uint8Array.of(255)
+        : null,
+    );
+    writeFileSync(
+      join(dir, "symbols.check.json"),
+      JSON.stringify({ seams, expected }),
+    );
+    expect(compare("check", "symbols").status).toBe(available ? 0 : 1);
+  }
+});
+
+it("reserves parity for one pattern captured by both renderers", () => {
+  function capture(name: string, renderer?: string, pattern?: string) {
+    writeFileSync(
+      join(dir, `${name}.json`),
+      JSON.stringify({ width: 2, height: 1, dpr: 1, renderer, pattern }),
+    );
+    writeFileSync(
+      join(dir, `${name}.rgba`),
+      Uint8Array.of(0, 0, 0, 255, 1, 2, 3, 255),
+    );
+  }
+  capture("gl", "webgl", "icons");
+  capture("gpu", "webgpu", "icons");
+  capture("other", "webgl", "icons");
+  capture("different", "webgpu", "cursor");
+  capture("legacy");
+  capture("older");
+  expect(compare("parity", "gl", "gpu").stdout).toContain("PARITY PASSED");
+  for (const name of ["other", "different", "legacy"])
+    expect(compare("parity", "gl", name).status, name).toBe(1);
+  const old = compare("parity", "legacy", "older");
+  expect(old.status).toBe(0);
+  expect(old.stdout).toContain("PIXELS ONLY");
+  expect(old.stdout).not.toContain("PARITY");
+});

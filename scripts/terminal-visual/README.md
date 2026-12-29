@@ -171,7 +171,8 @@ node scripts/terminal-visual/compare.mjs parity /tmp/visual icons-gl-125 icons-g
 ```
 
 `parity` requires a `renderer=webgl` and a WebGPU capture of one pattern at one ratio to match pixel for
-pixel. Run both over `dpr=1`, `1.25`, `1.5` and `2`, and again with
+pixel. Captures without renderer and pattern metadata still compare as `PIXELS ONLY`. They cannot establish renderer parity.
+Run both over `dpr=1`, `1.25`, `1.5` and `2`, and again with
 `localStorage["terax:terminal-text-contrast"] = "on"`: both renderers apply the same curve.
 
 ## Window canvas and split panes
