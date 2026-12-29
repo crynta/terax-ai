@@ -40,6 +40,62 @@ pub(super) fn acp_command(binary: &Path, read_only: bool, cwd: Option<&str>) -> 
     cmd
 }
 
+fn take_frame(buf: &mut Vec<u8>, scan_from: &mut usize) -> Result<Option<Value>> {
+    loop {
+        let start = (*scan_from).min(buf.len());
+        let Some(rel) = buf[start..].iter().position(|&b| b == b'\n') else {
+            *scan_from = buf.len();
+            if buf.len() > MAX_LINE_BYTES {
+                return Err(error(
+                    Code::ConnectorDown,
+                    "agy acp frame exceeded size limit",
+                ));
+            }
+            return Ok(None);
+        };
+        let end = start + rel;
+        let raw: Vec<u8> = buf.drain(..=end).collect();
+        *scan_from = 0;
+        if raw.len() > MAX_LINE_BYTES {
+            return Err(error(
+                Code::ConnectorDown,
+                "agy acp frame exceeded size limit",
+            ));
+        }
+        let line = std::str::from_utf8(&raw)
+            .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
+            .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parsed = serde_json::from_str::<Value>(line)
+            .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
+        return Ok(Some(parsed));
+    }
+}
+
+fn finish_eof(buf: &mut Vec<u8>) -> Result<Option<Value>> {
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    let raw = std::mem::take(buf);
+    if raw.len() > MAX_LINE_BYTES {
+        return Err(error(
+            Code::ConnectorDown,
+            "agy acp frame exceeded size limit",
+        ));
+    }
+    let line = std::str::from_utf8(&raw)
+        .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
+        .trim();
+    if line.is_empty() {
+        return Ok(None);
+    }
+    let parsed = serde_json::from_str::<Value>(line)
+        .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
+    Ok(Some(parsed))
+}
+
 pub(super) struct Process {
     child: Child,
     stdin: ChildStdin,
@@ -47,6 +103,7 @@ pub(super) struct Process {
     next_id: u64,
     // Retained across cancelled select! polls so partial frames are never dropped.
     buf: Vec<u8>,
+    scan_from: usize,
 }
 
 impl Process {
@@ -68,6 +125,7 @@ impl Process {
             stdout,
             next_id: 1,
             buf: Vec::new(),
+            scan_from: 0,
         })
     }
 
@@ -101,23 +159,8 @@ impl Process {
 
     pub(super) async fn read(&mut self) -> Result<Option<Value>> {
         loop {
-            if let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-                let raw: Vec<u8> = self.buf.drain(..=pos).collect();
-                let line = std::str::from_utf8(&raw)
-                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
-                    .trim();
-                if line.is_empty() {
-                    continue;
-                }
-                let parsed = serde_json::from_str::<Value>(line)
-                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
-                return Ok(Some(parsed));
-            }
-            if self.buf.len() > MAX_LINE_BYTES {
-                return Err(error(
-                    Code::ConnectorDown,
-                    "agy acp frame exceeded size limit",
-                ));
+            if let Some(frame) = take_frame(&mut self.buf, &mut self.scan_from)? {
+                return Ok(Some(frame));
             }
             // read_buf appends in place and is cancellation-safe under tokio::select!.
             let n = self
@@ -126,19 +169,8 @@ impl Process {
                 .await
                 .map_err(|e| error(Code::ConnectorDown, format!("agy acp read failed: {e}")))?;
             if n == 0 {
-                if self.buf.is_empty() {
-                    return Ok(None);
-                }
-                let raw = std::mem::take(&mut self.buf);
-                let line = std::str::from_utf8(&raw)
-                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp UTF-8: {e}")))?
-                    .trim();
-                if line.is_empty() {
-                    return Ok(None);
-                }
-                let parsed = serde_json::from_str::<Value>(line)
-                    .map_err(|e| error(Code::ConnectorDown, format!("Invalid agy acp JSON: {e}")))?;
-                return Ok(Some(parsed));
+                self.scan_from = 0;
+                return finish_eof(&mut self.buf);
             }
         }
     }
@@ -201,4 +233,52 @@ pub(super) async fn probe(binary: &Path) -> Result<String> {
     let version = proc.initialize().await;
     proc.kill().await;
     version
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_preserves_partial_frames_and_handles_edges() {
+        let mut buf = Vec::new();
+        let mut scan_from = 0;
+
+        // Split frame across two reads.
+        buf.extend_from_slice(br#"{"id":1,"ok":"#);
+        assert_eq!(take_frame(&mut buf, &mut scan_from).unwrap(), None);
+        assert_eq!(scan_from, buf.len());
+        buf.extend_from_slice(b"true}\n");
+        assert_eq!(
+            take_frame(&mut buf, &mut scan_from).unwrap(),
+            Some(json!({ "id": 1, "ok": true }))
+        );
+        assert!(buf.is_empty());
+        assert_eq!(scan_from, 0);
+
+        // Blank lines skipped and two frames in one read drained in order.
+        buf.extend_from_slice(b"\n  \n{\"n\":1}\n{\"n\":2}\n");
+        assert_eq!(
+            take_frame(&mut buf, &mut scan_from).unwrap(),
+            Some(json!({ "n": 1 }))
+        );
+        assert_eq!(
+            take_frame(&mut buf, &mut scan_from).unwrap(),
+            Some(json!({ "n": 2 }))
+        );
+        assert_eq!(take_frame(&mut buf, &mut scan_from).unwrap(), None);
+
+        // EOF tail without trailing newline, then empty EOF.
+        buf.extend_from_slice(br#"{"tail":true}"#);
+        assert_eq!(
+            finish_eof(&mut buf).unwrap(),
+            Some(json!({ "tail": true }))
+        );
+        assert_eq!(finish_eof(&mut buf).unwrap(), None);
+
+        // Oversize frame rejected.
+        buf = vec![b'x'; MAX_LINE_BYTES + 1];
+        scan_from = 0;
+        assert!(take_frame(&mut buf, &mut scan_from).is_err());
+    }
 }
