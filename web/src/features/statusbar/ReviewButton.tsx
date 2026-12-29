@@ -1,3 +1,5 @@
+import { Icon } from "@/ui/Icon";
+import { GitCompareIcon } from "@hugeicons/core-free-icons";
 import { Show } from "solid-js";
 
 export type ReviewButtonProps = {
@@ -33,6 +35,7 @@ export function ReviewButton(props: ReviewButtonProps) {
       title={`Review (${props.shortcut})`}
       onClick={() => props.onToggle()}
     >
+      <Icon icon={GitCompareIcon} size={13} strokeWidth={1.75} />
       <span>Review</span>
       <Show when={lines()}>
         <span class="text-emerald-600 dark:text-emerald-400">

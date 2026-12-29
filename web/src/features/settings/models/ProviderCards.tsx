@@ -20,7 +20,7 @@ import {
   useEndpointTest,
 } from "./controls";
 import { KeyEditor } from "./KeyEditor";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "@/features/chat/ProviderIcon";
 
 const LOCAL_META = {
   lmstudio: {

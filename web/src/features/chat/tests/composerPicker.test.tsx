@@ -301,3 +301,29 @@ it.each(["Enter", "Tab", "click"])(
     expect(draft().paths).toEqual(["/work/beta.txt"]);
   },
 );
+
+it("keeps the active suggestion in view while arrowing through the list", async () => {
+  vi.spyOn(commands, "fsSearch").mockResolvedValue({
+    hits: Array.from({ length: 12 }, (_, index) => ({
+      path: `/work/src/file-${index}.ts`,
+      rel: `src/file-${index}.ts`,
+      name: `file-${index}.ts`,
+      is_dir: false,
+      score: 1,
+    })),
+    cancelled: false,
+    truncated: false,
+  });
+  const { input } = renderComposer();
+  fireEvent.input(input, { target: { value: "@file" } });
+  await screen.findByRole("option", { name: "src/file-0.ts" });
+  const intoView = screen.getAllByRole("option").map((option) => {
+    const spy = vi.fn();
+    option.scrollIntoView = spy;
+    return spy;
+  });
+  for (let step = 0; step < 11; step++)
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+  flush();
+  expect(intoView.at(-1)).toHaveBeenCalled();
+});

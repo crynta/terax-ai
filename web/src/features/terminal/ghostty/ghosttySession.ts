@@ -37,6 +37,7 @@ import type {
   GhosttyTerminalModelOptions,
 } from "./GhosttyTerminalModel";
 import {
+  fontCss,
   fontSpecKey,
   measureTerminalFont,
   readTerminalGpuTheme,
@@ -801,6 +802,7 @@ async function initializeSessionGeneration(
     cursorStyle: preferences.terminalCursorStyle,
     onResize: (cols: number, rows: number) => {
       if (alive() && !connectOutput) session.ptyResize.send(cols, rows);
+      session.input?.layoutChanged();
     },
     onFirstFrame: () => mark("firstFrameMs"),
     onFrame: () => {
@@ -993,6 +995,7 @@ function createGhosttyInput(
   return new GhosttyInputController({
     model,
     input: surface.inputElement(),
+    imeFont: () => fontCss(session.font, false, false),
     pointerTarget: surface.eventTarget(),
     cellSize: () => ({
       width: surface.cellSize().width,
@@ -1308,6 +1311,7 @@ async function applySessionFont(
     return;
   }
   session.surface.setFontMetrics(metrics);
+  session.input?.layoutChanged();
   ghosttyBlocks(session.leafId)?.changed();
   if (session.surfaceOptions)
     session.surfaceOptions = { ...session.surfaceOptions, metrics };
