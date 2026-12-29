@@ -661,6 +661,34 @@ fn list_branches_keeps_current_branch_local_and_surfaces_worktrees() {
 }
 
 #[test]
+fn list_branches_keeps_detached_worktrees_at_the_same_commit() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.run_git(&["commit", "--allow-empty", "-qm", "seed"]);
+    let tmp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let paths = ["first", "second"].map(|name| to_canon(root.join(name)));
+    for path in &paths {
+        fx.run_git(&["worktree", "add", "-q", "--detach", path, "HEAD"]);
+    }
+
+    let result = operations::list_branches(&fx.registry, &fx.repo_str(), &fx.workspace).unwrap();
+    let detached: Vec<_> = result
+        .branches
+        .iter()
+        .filter(|entry| entry.kind == "worktree" && entry.is_detached)
+        .collect();
+    assert_eq!(detached.len(), 2);
+    for path in &paths {
+        assert!(detached
+            .iter()
+            .any(|entry| entry.worktree_path.as_ref() == Some(path)));
+    }
+}
+
+#[test]
 fn passive_inspection_never_runs_repository_helpers() {
     if skip_if_no_git() {
         return;

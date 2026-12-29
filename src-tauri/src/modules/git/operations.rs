@@ -1342,7 +1342,12 @@ pub fn list_branches(
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut deduped: Vec<GitBranchEntry> = Vec::with_capacity(branches.len());
     for b in branches {
-        if let Some(&existing_idx) = seen.get(&b.name) {
+        // Detached worktrees can share a commit and therefore a display name.
+        let key = match (&b.worktree_path, b.is_detached) {
+            (Some(path), true) => path,
+            _ => &b.name,
+        };
+        if let Some(&existing_idx) = seen.get(key) {
             let existing = &deduped[existing_idx];
             let should_replace = b.kind == "worktree"
                 && existing.kind == "local"
@@ -1357,7 +1362,7 @@ pub fn list_branches(
                 deduped[existing_idx] = updated;
             }
         } else {
-            seen.insert(b.name.clone(), deduped.len());
+            seen.insert(key.clone(), deduped.len());
             deduped.push(b);
         }
     }
