@@ -197,8 +197,9 @@ open "http://localhost:5199/grid.html?grid=2x2&exact=1&cols=40&rows=12&dpr=2&gap
 node scripts/terminal-visual/compare.mjs grid /tmp/visual split-d2 single-d2
 ```
 
-It requires every pane's grid area to equal the single pane byte for byte (no bleed across
-the scissor edges), every pixel outside the grid areas to be the clear colour, the
-canvas rectangle of each pane to equal its DOM box snapped to device pixels, and the
-dividers to abut the panes on both sides. `left` and `top` shift the grid by fractions of a
+The reference grid must contain at least two colours. Each split pane must match the
+reference across the grid and the shared part of the gutter. Extra rows or columns
+from rounding and pixels outside the panes must be clear. Each canvas rectangle
+must match its DOM box snapped to device pixels. Dividers must meet both panes.
+`left` and `top` shift the grid by fractions of a
 pixel to exercise the origin snapping.

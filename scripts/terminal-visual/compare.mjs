@@ -35,9 +35,14 @@ function comparableFrames(first, second) {
   return [a, b];
 }
 
-function hasPattern({ rgba }) {
-  for (let i = 4; i < rgba.length; i += 4) {
-    if (rgba[i] !== rgba[0] || rgba[i + 1] !== rgba[1] || rgba[i + 2] !== rgba[2]) return true;
+function hasPattern(frame, { x = 0, y = 0, width, height } = frame) {
+  const { rgba } = frame;
+  const first = (y * frame.width + x) * 4;
+  for (let row = 0; row < height; row += 1) {
+    const start = first + row * frame.width * 4;
+    for (let i = start; i < start + width * 4; i += 4) {
+      if (rgba[i] !== rgba[first] || rgba[i + 1] !== rgba[first + 1] || rgba[i + 2] !== rgba[first + 2]) return true;
+    }
   }
   return false;
 }
@@ -189,6 +194,9 @@ if (command === "png") {
   const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}` };
   const referenceWidth = reference.cols * cellW;
   const referenceHeight = reference.rows * cellH;
+  if (!hasPattern(single, { ...ref, width: referenceWidth, height: referenceHeight })) {
+    throw new Error("No pattern in the reference grid");
+  }
   for (const [index, pane] of split.meta.panes.entries()) {
     const v = pane.viewport;
     const width = pane.cols * cellW;
@@ -205,8 +213,11 @@ if (command === "png") {
         const pixel = (v.y + row) * split.width + v.x + col;
         if (covered[pixel]) throw new Error(`Pane ${index} overlaps another viewport`);
         covered[pixel] = 1;
-        if (col >= ref.width || row >= ref.height) continue;
         const a = pixel * 4;
+        if (col >= ref.width || row >= ref.height) {
+          if (split.rgba[a] !== cr || split.rgba[a + 1] !== cg || split.rgba[a + 2] !== cb) differing += 1;
+          continue;
+        }
         const b = ((ref.y + row) * single.width + ref.x + col) * 4;
         if (split.rgba[a] !== single.rgba[b] || split.rgba[a + 1] !== single.rgba[b + 1] ||
             split.rgba[a + 2] !== single.rgba[b + 2]) differing += 1;

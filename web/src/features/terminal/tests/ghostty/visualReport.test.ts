@@ -97,6 +97,23 @@ it("compares the shared gutter when panes round to different widths", () => {
   expect(compare("grid", "bleed", "wide").status).toBe(1);
 });
 
+it("rejects a solid grid even with a different colour in its gutter", () => {
+  grid("blank", [64, 64, 0], [pane(0, 3)]);
+  grid("blanks", [64, 64, 0, 64, 64, 0], [pane(0, 3), pane(3, 3)]);
+  const result = compare("grid", "blanks", "blank");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("No pattern in the reference grid");
+});
+
+it("checks the extra column when a split pane is wider than its reference", () => {
+  const panes = [pane(0), pane(2, 3)];
+  grid("exact", [255, 64], [pane(0)]);
+  grid("extra", [255, 64, 255, 64, 0], panes);
+  grid("stray", [255, 64, 255, 64, 83], panes);
+  expect(compare("grid", "extra", "exact").status).toBe(0);
+  expect(compare("grid", "stray", "exact").status).toBe(1);
+});
+
 it("requires a split and exactly one reference pane", () => {
   grid("none", [0, 0], []);
   grid("one", [255, 64], [pane(0)]);
