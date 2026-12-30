@@ -8,34 +8,45 @@ use super::history::HistorySnapshot;
 use super::{FileTarget, PaletteCommand, PaletteFileHit, PaletteTheme};
 
 pub(super) fn rank_commands(
-    commands: Vec<PaletteCommand>,
+    mut commands: Vec<PaletteCommand>,
     term: &str,
     history: &HistorySnapshot,
-) -> Vec<PaletteCommand> {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
-    let mut items: Vec<_> = commands
-        .into_iter()
-        .filter(|command| seen.insert(command.id.clone()))
-        .collect();
-    if term.is_empty() {
-        items.sort_by_cached_key(|command| Reverse(history.mru_rank(&command.id)));
-        return items;
-    }
-    let mut matcher = PaletteMatcher::new(term);
-    let mut scored: Vec<_> = items
-        .into_iter()
-        .filter_map(|item| {
-            let score = matcher.best(
+    let mut matcher = (!term.is_empty()).then(|| PaletteMatcher::new(term));
+    let mut scored = Vec::new();
+    for (index, item) in commands.iter().enumerate() {
+        if cancelled() {
+            return None;
+        }
+        if !seen.insert(item.id.as_str()) {
+            continue;
+        }
+        let score = if let Some(matcher) = &mut matcher {
+            let Some(score) = matcher.best(
                 [item.title.as_str(), item.group.as_str()]
                     .into_iter()
                     .chain(item.keywords.iter().map(String::as_str)),
-            )?;
-            let rank = history.mru_rank(&item.id);
-            Some((Reverse((score, rank)), item))
-        })
-        .collect();
-    scored.sort_by_key(|(key, _)| *key);
-    scored.into_iter().map(|(_, item)| item).collect()
+            ) else {
+                continue;
+            };
+            score
+        } else {
+            0
+        };
+        scored.push((Reverse((score, history.mru_rank(&item.id))), index));
+    }
+    if cancelled() {
+        return None;
+    }
+    scored.sort_unstable();
+    Some(
+        scored
+            .into_iter()
+            .map(|(_, index)| std::mem::take(&mut commands[index].id))
+            .collect(),
+    )
 }
 
 pub(super) fn rank_themes(themes: Vec<PaletteTheme>, term: &str) -> Vec<PaletteTheme> {

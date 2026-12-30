@@ -203,7 +203,7 @@ fn run_query(
         }
         _ => {}
     }
-    Ok((!cancelled()).then(|| query.rank(plan, sources)))
+    Ok(query.rank(plan, sources, cancelled))
 }
 
 #[tauri::command]
