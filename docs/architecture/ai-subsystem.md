@@ -29,7 +29,9 @@ profiles are unsupported.
 The native transport signs the serialized request for
 `https://bedrock-runtime.{region}.amazonaws.com/openai/v1/chat/completions`.
 It requests usage and waits for the finish reason and `[DONE]` before
-asking for tool approval. This route does not implement Converse or Mantle.
+asking for tool approval. For GPT-OSS it removes leading reasoning
+blocks and preserves the exact answer, including indentation in code
+completions. This route does not implement Converse or Mantle.
 
 For a Bedrock API key, add an **OpenAI Compatible** endpoint with a
 base URL such as `https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1`.

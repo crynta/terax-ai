@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "terax"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aws-credential-types",
  "aws-runtime",
@@ -5451,7 +5451,7 @@ dependencies = [
 
 [[package]]
 name = "terax-ai"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5468,7 +5468,7 @@ dependencies = [
 
 [[package]]
 name = "terax-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "dirs 7.0.0",
  "libc",
@@ -5480,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "terax-control-protocol"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "libc",
  "serde",
@@ -5490,7 +5490,7 @@ dependencies = [
 
 [[package]]
 name = "terax-orchestrator"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "log",
  "serde",
@@ -5501,7 +5501,7 @@ dependencies = [
 
 [[package]]
 name = "terax-state"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "indexmap 2.15.0",
  "log",

@@ -41,6 +41,7 @@ struct Call {
 #[derive(Default)]
 struct ReasoningPrefix {
     pending: String,
+    whitespace: usize,
     inside: bool,
     seen: bool,
 }
@@ -50,9 +51,10 @@ impl ReasoningPrefix {
         const OPEN: &str = "<reasoning>";
         const CLOSE: &str = "</reasoning>";
         self.pending.push_str(text);
+        let mut start = 0;
         loop {
             if self.inside {
-                let Some(end) = self.pending.find(CLOSE) else {
+                let Some(end) = self.pending[start..].find(CLOSE) else {
                     let keep = self
                         .pending
                         .rfind('<')
@@ -61,23 +63,22 @@ impl ReasoningPrefix {
                     self.pending.drain(..keep);
                     return None;
                 };
-                self.pending.drain(..end + CLOSE.len());
+                start += end + CLOSE.len();
                 self.inside = false;
                 self.seen = true;
             }
-            let content = self.pending.trim_start();
+            let content = self.pending[start + self.whitespace..].trim_start();
             if content.len() < OPEN.len() && OPEN.starts_with(content) {
+                self.whitespace = self.pending.len() - start - content.len();
+                self.pending.drain(..start);
                 return None;
             }
             if !content.starts_with(OPEN) {
-                return Some(if self.seen {
-                    content.to_owned()
-                } else {
-                    std::mem::take(&mut self.pending)
-                });
+                self.pending.drain(..start);
+                return Some(std::mem::take(&mut self.pending));
             }
-            self.pending
-                .drain(..self.pending.len() - content.len() + OPEN.len());
+            start = self.pending.len() - content.len() + OPEN.len();
+            self.whitespace = 0;
             self.inside = true;
         }
     }

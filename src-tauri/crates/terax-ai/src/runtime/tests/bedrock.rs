@@ -108,6 +108,20 @@ async fn assert_dispatch(role: &str, finish: &str, done: bool, extra: Option<Val
 }
 
 #[test]
+fn bedrock_preserves_whitespace_across_many_deltas() {
+    let hidden = sse(json!({"content":"<reasoning>hidden</reasoning>"}), None);
+    let spaces = sse(json!({"content":"    "}), None);
+    let mut decoder = Decoder::for_target(&target());
+    assert!(decoder.push(&hidden).is_empty());
+    for _ in 0..4096 {
+        assert!(decoder.push(&spaces).is_empty());
+    }
+    let value = format!("{}return value", "    ".repeat(4096));
+    let visible = decoder.push(&sse(json!({"content":"return value"}), Some("stop")));
+    assert_eq!(visible, [WireEvent::TextDelta(value)]);
+}
+
+#[test]
 fn bedrock_gpt_oss_separates_leading_reasoning_from_the_answer() {
     for (chunks, finish, expected) in [
         (
@@ -123,6 +137,35 @@ fn bedrock_gpt_oss_separates_leading_reasoning_from_the_answer() {
         (vec!["<rea", "dme>"], "stop", Some("<readme>")),
         (vec!["<reasoni"], "stop", Some("<reasoni")),
         (vec!["  code"], "stop", Some("  code")),
+        (
+            vec!["<reasoning>hidden</reasoning>", "    return value"],
+            "stop",
+            Some("    return value"),
+        ),
+        (
+            vec![
+                "<reasoning>hidden</reasoning>\n<reasoning>more</reasoning>",
+                "\t",
+                "return value",
+            ],
+            "stop",
+            Some("\treturn value"),
+        ),
+        (
+            vec!["<reasoning>hidden</reasoning>  <", "readme>"],
+            "stop",
+            Some("  <readme>"),
+        ),
+        (
+            vec!["<reasoning>hidden</reasoning>\r", "\n\u{2003}", "<p>"],
+            "stop",
+            Some("\r\n\u{2003}<p>"),
+        ),
+        (
+            vec!["<reasoning>hidden</reasoning>", "  <"],
+            "stop",
+            Some("  <"),
+        ),
         (vec!["<reasoning>hidden"], "length", None),
         (vec!["<reasoning>"], "stop", None),
         (
@@ -143,6 +186,14 @@ fn bedrock_gpt_oss_separates_leading_reasoning_from_the_answer() {
             Some(answer) => {
                 assert!(matches!(events.last(), Some(WireEvent::Finish { .. })));
                 assert_eq!(decoder.assistant_parts()[0]["text"], answer);
+                let visible: String = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        WireEvent::TextDelta(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(visible, answer);
             }
             None => assert!(
                 matches!(events.last(), Some(WireEvent::Error(message)) if finish != "length" || message.contains("length"))
