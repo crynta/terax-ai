@@ -72,6 +72,7 @@ it("applies terminal preferences, zoom, theme font variants and symbol font upda
     expect(view.font()).toMatchObject({
       family: "Detected Mono",
       size: 14,
+      lineHeight: 1.2,
       symbols: 0,
     });
 
@@ -84,6 +85,7 @@ it("applies terminal preferences, zoom, theme font variants and symbol font upda
       terminalFontSize: 16,
       terminalFontWeight: "bold",
       terminalLetterSpacing: -1,
+      terminalLineHeight: 1.5,
       zoomLevel: 1.25,
     });
     flush();
@@ -95,6 +97,7 @@ it("applies terminal preferences, zoom, theme font variants and symbol font upda
     expect(view.font()).toMatchObject({
       family: "Configured Mono",
       size: 20,
+      lineHeight: 1.5,
       letterSpacing: -1,
       weight: "bold",
     });
