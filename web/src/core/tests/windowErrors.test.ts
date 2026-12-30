@@ -156,6 +156,8 @@ describe("release logs", () => {
     const failure = new Error("offline");
     failure.stack = [
       "    at load (https://a.test/app.js?v=1:10:5)",
+      "    at eval (eval at load (https://a.test/app.js?v=1:10:5), <anonymous>:4:5)",
+      "global code@https://a.test/app.js?v=1:10:5",
       "    at render (https://a.test/app.js?v=1:12:8)",
       "    at start (https://a.test/app.js?v=2:10:5)",
     ].join("\n");
@@ -170,6 +172,8 @@ describe("release logs", () => {
     await vi.dynamicImportSettled();
     expect(error).toHaveBeenCalledWith(
       "[webview] error:     at load (https://a.test/app.js?[redacted]:10:5)\n" +
+        "    at eval (eval at load (https://a.test/app.js?[redacted]:10:5), <anonymous>:4:5)\n" +
+        "global code@https://a.test/app.js?[redacted]:10:5\n" +
         "    at render (https://a.test/app.js?[redacted])\n" +
         "    at start (https://a.test/app.js?[redacted])",
     );
