@@ -572,6 +572,67 @@ fn lifecycle_preserves_dirty_work_and_reallocates_ports() {
 }
 
 #[test]
+fn restore_refuses_a_branch_that_moved_after_selection() {
+    use super::worktree::{WorktreeAddRequest, WorktreeBranch};
+
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let task = create(&repo, &home, "resume").task;
+    std::fs::write(Path::new(&task.path).join("README.md"), "saved\n").unwrap();
+    let archive = tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &task.id,
+        true,
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    let mut task = archive.task;
+    let snapshot = archive.snapshot;
+    let request = WorktreeAddRequest {
+        path: None,
+        task_slug: None,
+        branch: WorktreeBranch::ExistingBranch {
+            name: task.branch.clone(),
+        },
+        base: Some(snapshot.parent.clone()),
+        include: vec![],
+    };
+
+    // Another Git client advances the selected branch before worktree add.
+    repo.write("README.md", "new tip\n");
+    let tip = repo.commit_all("advance the branch");
+    let branch = format!("refs/heads/{}", task.branch);
+    repo.git(&["update-ref", &branch, &tip, &snapshot.parent]);
+    let path = Path::new(&task.path);
+    std::fs::create_dir(path).unwrap();
+    task.status = TaskStatus::Creating;
+    Store::open(&home).unwrap().put(task.clone()).unwrap();
+
+    let result = tasks::materialize(
+        &repo.registry,
+        &source,
+        &home,
+        task.clone(),
+        request,
+        Some(&snapshot),
+        "",
+    );
+    assert!(result.is_err());
+    assert_eq!(git_in(path, &["rev-parse", "HEAD"]).trim(), tip);
+    assert_eq!(std::fs::read(path.join("README.md")).unwrap(), b"new tip\n");
+    let saved = Store::open(&home)
+        .unwrap()
+        .task(&task.root, &task.id)
+        .unwrap();
+    assert_eq!(saved.status, TaskStatus::Creating);
+    assert_eq!(saved.port, task.port);
+    assert_eq!(saved.snapshot.unwrap().commit, snapshot.commit);
+}
+
+#[test]
 fn clean_archive_always_snapshots_and_restore_keeps_free_ports() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
