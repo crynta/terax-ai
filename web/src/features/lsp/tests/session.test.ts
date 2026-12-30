@@ -1,6 +1,7 @@
 import { lintGutter } from "@codemirror/lint";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import type { Channel } from "@tauri-apps/api/core";
+import type { LanguageServerClient } from "codemirror-languageserver";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChannelLspTransport } from "../channelTransport";
 import {
@@ -33,7 +34,10 @@ const range = {
 
 function fakeServer(
   definition = { uri: "file:///project/definition.ts", range },
-  options: { deferInitialize?: boolean } = {},
+  options: {
+    deferInitialize?: boolean;
+    sync?: LanguageServerClient["capabilities"]["textDocumentSync"];
+  } = {},
 ) {
   let receive: Channel<ArrayBuffer>;
   let finishInitialize: (() => void) | undefined;
@@ -71,7 +75,7 @@ function fakeServer(
               documentFormattingProvider: true,
               definitionProvider: true,
               referencesProvider: true,
-              textDocumentSync: 2,
+              textDocumentSync: options.sync ?? 2,
             },
           },
         });
@@ -145,7 +149,79 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
+async function syncDocument(
+  sync: LanguageServerClient["capabilities"]["textDocumentSync"],
+) {
+  const server = fakeServer(undefined, { sync });
+  const service = controller(server);
+  const handle = await service.acquireDocExtension(doc(file));
+  if (!handle) throw new Error("expected a session");
+  view = new EditorView({ doc: "a\nβ", extensions: handle.extension });
+  await Promise.resolve();
+  view.dispatch({ changes: { from: 3, insert: "!" } });
+  view.dispatch({ changes: { from: 0, to: 1, insert: "A" } });
+  handle.saved("a\nβ!");
+  handle.release();
+  await service.restartPresetSessions("typescript");
+  return (name: string) =>
+    server.messages
+      .filter((m) => m.method === `textDocument/${name}`)
+      .map((m) => m.params);
+}
+
 describe("editor language server", () => {
+  it.each([1, { openClose: true, change: 1, save: true }] as const)(
+    "sends the whole document for sync %j",
+    async (sync) => {
+      const sent = await syncDocument(sync);
+      expect(sent("didOpen")).toMatchObject([
+        { textDocument: { uri, version: 0 } },
+      ]);
+      expect(sent("didChange")).toEqual([
+        {
+          textDocument: { uri, version: 1 },
+          contentChanges: [{ text: "a\nβ!" }],
+        },
+        {
+          textDocument: { uri, version: 2 },
+          contentChanges: [{ text: "A\nβ!" }],
+        },
+      ]);
+      expect(sent("didSave")).toEqual([{ textDocument: { uri } }]);
+      expect(sent("didClose")).toEqual([{ textDocument: { uri } }]);
+    },
+  );
+
+  it("includes the saved snapshot even if the buffer changed again", async () => {
+    const sent = await syncDocument({
+      openClose: true,
+      change: 2,
+      save: { includeText: true },
+    });
+    expect(sent("didChange")[0]).toMatchObject({
+      textDocument: { uri, version: 1 },
+      contentChanges: [{ text: "!", range: expect.anything() }],
+    });
+    expect(sent("didSave")).toEqual([{ textDocument: { uri }, text: "a\nβ!" }]);
+  });
+
+  it.each([0, { openClose: false, change: 0, save: false }] as const)(
+    "skips disabled document notifications for sync %j",
+    async (sync) => {
+      const sent = await syncDocument(sync);
+      for (const name of ["didOpen", "didChange", "didSave", "didClose"])
+        expect(sent(name)).toEqual([]);
+    },
+  );
+
+  it("keeps open and close independent of edits and saves", async () => {
+    const sent = await syncDocument({ openClose: true });
+    expect(sent("didOpen")).toHaveLength(1);
+    expect(sent("didClose")).toHaveLength(1);
+    expect(sent("didChange")).toEqual([]);
+    expect(sent("didSave")).toEqual([]);
+  });
+
   it("shares a server and completes the editor request and document sync flows", async () => {
     const server = fakeServer();
     const navigate = vi.fn();
@@ -170,6 +246,21 @@ describe("editor language server", () => {
         server.messages.some(({ method }) => method === "textDocument/didOpen"),
       ).toBe(true),
     );
+    expect(
+      server.messages.find(({ method }) => method === "initialize")?.params,
+    ).toMatchObject({
+      capabilities: {
+        textDocument: {
+          synchronization: { dynamicRegistration: false, didSave: true },
+          formatting: { dynamicRegistration: false },
+          rangeFormatting: { dynamicRegistration: false },
+          completion: {
+            dynamicRegistration: false,
+            completionItem: { snippetSupport: false },
+          },
+        },
+      },
+    });
     expect(server.spawn).toHaveBeenCalledTimes(1);
     expect(server.spawn.mock.calls[0][0]).toMatchObject({
       presetId: "typescript",
@@ -227,7 +318,7 @@ describe("editor language server", () => {
     );
     references[1].dispatchEvent(new MouseEvent("mousedown"));
     expect(navigate).toHaveBeenLastCalledWith("/project/definition.ts", 17, 13);
-    opened.saved();
+    opened.saved(view.state.doc.toString());
     view.destroy();
     view = undefined;
     opened.release();
@@ -371,7 +462,7 @@ describe("editor language server", () => {
             ]),
           );
         }
-        handles[0].saved();
+        handles[0].saved(views[0].state.doc.toString());
         await vi.waitFor(() =>
           expect(
             servers[0].messages.some(
@@ -442,7 +533,7 @@ describe("editor language server", () => {
       ).toEqual([0, 1, 2, 3]);
       handles[0]?.release();
       const second = await open(2);
-      second?.saved();
+      second?.saved("second");
       await vi.waitFor(() =>
         expect(
           servers.map(({ messages }) =>
@@ -482,7 +573,7 @@ describe("editor language server", () => {
         doc("/project/util.ts", 3),
       );
       expect(other).not.toBeNull();
-      other?.saved();
+      other?.saved("util");
       await vi.waitFor(() =>
         expect(second.messages).toContainEqual(
           expect.objectContaining({
@@ -519,8 +610,8 @@ describe("editor language server", () => {
         );
       handles[0]?.release();
       handles[0]?.release();
-      handles[0]?.saved();
-      handles[1]?.saved();
+      handles[0]?.saved("first");
+      handles[1]?.saved("second");
       handles[1]?.release();
       await vi.waitFor(() =>
         expect(

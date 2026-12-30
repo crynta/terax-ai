@@ -41,7 +41,7 @@ type DocumentEvents = {
   state(state: DocumentState): void;
   dirty(dirty: boolean): void;
   conflict(conflict: DocumentConflict | null): void;
-  saved(): void;
+  saved(snapshot: string): void;
   error(reason: unknown): void;
   autoSaveDelay(): number | null;
 };
@@ -184,7 +184,7 @@ export function createFileDocument(
       saved = snapshot;
       updateDirty();
       setConflict(null);
-      events.saved();
+      events.saved(snapshot);
     }
     if (format) {
       await format();

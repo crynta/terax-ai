@@ -17,6 +17,7 @@ import {
   LanguageServerClient,
   languageServerPlugin,
   renameSymbol,
+  SynchronizationMethod,
 } from "codemirror-languageserver";
 import {
   type LocationItem,
@@ -25,10 +26,7 @@ import {
 } from "./locationsPanel";
 import { fileUriToPath, pathToFileUri } from "./uri";
 
-export {
-  languageServerWithTransport,
-  SynchronizationMethod,
-} from "codemirror-languageserver";
+export { languageServerWithTransport } from "codemirror-languageserver";
 
 type LspPos = { line: number; character: number };
 type LspRange = { start: LspPos };
@@ -407,8 +405,22 @@ export class TeraxLspClient extends LanguageServerClient {
   protected override getInitializeParams() {
     const params = super.getInitializeParams();
     params.processId = TeraxLspClient.hostPid;
+    // The transport acknowledges registrations but the editor only reads
+    // providers from initialize. Otherwise Ruff registers formatting later.
+    const { textDocument, workspace } = params.capabilities;
+    for (const group of [textDocument, workspace]) {
+      for (const feature of Object.values(group ?? {})) {
+        if (
+          feature &&
+          typeof feature === "object" &&
+          "dynamicRegistration" in feature
+        )
+          feature.dynamicRegistration = false;
+      }
+    }
     params.capabilities.textDocument = {
-      ...params.capabilities.textDocument,
+      ...textDocument,
+      synchronization: { ...textDocument?.synchronization, didSave: true },
       publishDiagnostics: { relatedInformation: true },
       references: { dynamicRegistration: false },
     };
@@ -446,12 +458,49 @@ export class TeraxLspClient extends LanguageServerClient {
     ) as Promise<LspLocation[] | null>;
   }
 
+  private get sync() {
+    const sync = this.capabilities?.textDocumentSync;
+    if (typeof sync !== "number") return sync;
+    return { openClose: sync !== 0, change: sync, save: sync !== 0 };
+  }
+
+  get synchronizationMethod() {
+    return this.sync?.change === 1
+      ? SynchronizationMethod.Full
+      : SynchronizationMethod.Incremental;
+  }
+
+  override textDocumentDidOpen(
+    params: Parameters<LanguageServerClient["textDocumentDidOpen"]>[0],
+  ) {
+    if (!this.sync?.openClose) return Promise.resolve();
+    return super.textDocumentDidOpen(params);
+  }
+
+  override textDocumentDidChange(
+    params: Parameters<LanguageServerClient["textDocumentDidChange"]>[0],
+  ) {
+    if (!this.sync?.change) return Promise.resolve();
+    // CodeMirror numbers both didOpen and the first change zero.
+    const { uri, version } = params.textDocument;
+    return super.textDocumentDidChange({
+      textDocument: { uri, version: version + 1 },
+      contentChanges: params.contentChanges,
+    });
+  }
+
   textDocumentDidClose(uri: string): void {
+    if (!this.sync?.openClose) return;
     void this.raw.notify("textDocument/didClose", { textDocument: { uri } });
   }
 
-  textDocumentDidSave(uri: string): void {
-    void this.raw.notify("textDocument/didSave", { textDocument: { uri } });
+  textDocumentDidSave(uri: string, snapshot: string): void {
+    const save = this.sync?.save;
+    if (!save) return;
+    void this.raw.notify("textDocument/didSave", {
+      textDocument: { uri },
+      text: typeof save === "object" && save.includeText ? snapshot : undefined,
+    });
   }
 
   async shutdownGracefully(timeoutMs = 2000): Promise<void> {

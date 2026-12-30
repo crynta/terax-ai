@@ -60,7 +60,7 @@ type Platform = {
 
 export type LspDocHandle = {
   extension: Extension;
-  saved: () => void;
+  saved: (snapshot: string) => void;
   release: () => void;
 };
 
@@ -183,7 +183,7 @@ export function createLspSessionController(platform: Platform) {
         documentUri: uri,
         languageId,
         allowHTMLContent: false,
-        synchronizationMethod: mod.SynchronizationMethod.Incremental,
+        synchronizationMethod: managed.client.synchronizationMethod,
       }) as Extension,
     ];
 
@@ -191,9 +191,9 @@ export function createLspSessionController(platform: Platform) {
     let released = false;
     return {
       extension,
-      saved: () => {
+      saved: (snapshot) => {
         if (!released && !managed.closing)
-          managed.client.textDocumentDidSave(uri);
+          managed.client.textDocumentDidSave(uri, snapshot);
       },
       release: () => {
         if (released) return;

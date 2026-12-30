@@ -6,7 +6,7 @@ export type PendingJump = { line: number; column?: number; focus: boolean };
 
 export type TextPaneRuntime = {
   autoSaveDelay(): number | null;
-  saved(): void;
+  saved(snapshot: string): void;
   capabilities: PaneCapabilities["editor"];
 };
 
