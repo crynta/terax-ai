@@ -36,8 +36,10 @@ const editors = ["vim", "nvim"].map(
       ],
     ] as const,
 );
+const wrapped = ["x".repeat(COLS - 1), "界"] as const;
 const fixtures = [
   ...editors,
+  ["selection ending on a wrap spacer", wrapped],
   [
     "tmux DCS passthrough",
     ["shell$ ", "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\", "after"],
@@ -147,7 +149,21 @@ function compareWith(artifact: string) {
         Buffer.compare(Buffer.from(expected.cells), Buffer.from(actual.cells)),
         `cell bytes at checkpoint ${checkpoint}`,
       ).toBe(0);
-      expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
+      if (ticks === wrapped && checkpoint === 2) {
+        const selection = {
+          anchor: { line: 0, column: 0 },
+          focus: { line: 0, column: cols - 1 },
+          rectangular: false,
+        };
+        reference.setSelection(selection);
+        expect(reference.selectionText(selection)).toBe(wrapped.join(""));
+        expect(model.selectionText(selection)).toBe(wrapped.join(""));
+        // Native also resends row 0 for the spacer flag used when copying.
+        expect(actual.dirtyRanges).toEqual([{ start: 0, end: 1 }]);
+        expect(expected.dirtyRanges).toEqual([{ start: 1, end: 1 }]);
+      } else {
+        expect(actual.dirtyRanges).toEqual(expected.dirtyRanges);
+      }
       expect(actual.newGlyphs).toEqual(expected.newGlyphs);
       expect([
         actual.rows,
