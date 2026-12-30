@@ -595,6 +595,36 @@ fn dynamic_colours_follow_the_renderer_capture_limit() {
 }
 
 #[test]
+fn the_capture_limit_applies_to_the_whole_palette_request() {
+    let both = diverged::PALETTE_THEMED | diverged::PALETTE_EXTENDED;
+    for (number, args, changed) in [
+        ("4", "1;#123456;120;#789abc", both),
+        ("104", "1;120", diverged::PALETTE_THEMED),
+    ] {
+        for size in [1, 7, 4096] {
+            for len in [2048, 2049] {
+                let (mut filter, state) = themed();
+                let input = format!("\x1b]{number};{args:;<len$}\x07");
+                let (out, replies) = run_chunked(&mut filter, input.as_bytes(), size);
+                assert_eq!(out, input.as_bytes());
+                assert!(replies.is_empty());
+                assert_eq!(state.diverged(), if len == 2048 { changed } else { 0 });
+            }
+        }
+    }
+}
+
+#[test]
+fn an_oversized_reset_leaves_the_existing_colour_in_place() {
+    let (mut filter, state) = themed();
+    run(&mut filter, b"\x1b]11;#123456\x07");
+    let reset = format!("\x1b]111;{}\x07", ";".repeat(2049));
+    let (out, _) = run_chunked(&mut filter, reset.as_bytes(), 7);
+    assert_eq!(out, reset.as_bytes());
+    assert_eq!(state.diverged(), diverged::BACKGROUND);
+}
+
+#[test]
 fn a_streamed_dynamic_set_marks_its_slot() {
     let (mut f, state) = themed();
     let mut input = b"\x1b]10;?;#ff0000".to_vec();

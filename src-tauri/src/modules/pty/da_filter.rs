@@ -27,8 +27,8 @@ const DECSTR: &[u8] = b"\x1b[!p";
 const SCHEME_REPORTS_MODE: &[u8] = b"2031";
 
 const HOLD_MAX: usize = 256;
-// Ghostty uses the fixed OSC capture for dynamic colours (osc.zig, MAX_BUF).
-const DYNAMIC_LIMIT: usize = 2048;
+// Ghostty uses a fixed capture for colour arguments (osc.zig, MAX_BUF).
+const OSC_LIMIT: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StringKind {
@@ -426,6 +426,12 @@ impl DaFilter {
         let Some(tail) = self.osc_tail.as_mut() else {
             return;
         };
+        // Ghostty discards the whole request on overflow, including earlier pairs.
+        if bytes.len() > tail.remaining {
+            self.osc_tail = None;
+            return;
+        }
+        tail.remaining -= bytes.len();
         for &b in bytes {
             if matches!(b, CAN | SUB) {
                 self.osc_tail = None;
@@ -445,7 +451,8 @@ impl DaFilter {
 
 struct OscTail {
     kind: OscTailKind,
-    field: [u8; DYNAMIC_LIMIT],
+    field: [u8; OSC_LIMIT],
+    remaining: usize,
     len: usize,
     changed: u8,
 }
@@ -470,13 +477,15 @@ impl OscTail {
             b"110" | b"111" | b"112" => OscTailKind::DynamicReset(number[2] - b'0' + 10),
             _ => return None,
         };
+        let args = &body[at + 1..];
         let mut tail = Self {
             kind,
-            field: [0; DYNAMIC_LIMIT],
+            remaining: OSC_LIMIT.checked_sub(args.len())?,
+            field: [0; OSC_LIMIT],
             len: 0,
             changed: 0,
         };
-        for &b in &body[at + 1..] {
+        for &b in args {
             tail.feed(b);
         }
         Some(tail)
@@ -484,14 +493,12 @@ impl OscTail {
 
     fn feed(&mut self, b: u8) {
         let dynamic = matches!(self.kind, OscTailKind::Dynamic(_));
-        let limit = if dynamic { DYNAMIC_LIMIT } else { 4 };
+        let limit = if dynamic { OSC_LIMIT } else { 4 };
         if !dynamic && b == b';' {
             self.end_field();
         } else if self.len < limit {
             self.field[self.len] = b;
             self.len += 1;
-        } else if dynamic {
-            self.kind = OscTailKind::Ignored;
         }
     }
 
