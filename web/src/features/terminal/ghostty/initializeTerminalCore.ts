@@ -1,7 +1,7 @@
 import type { TerminalCoreKind } from "@/features/terminal/backend/selection";
 
 const RECONNECT =
-  "Retry to reconnect to the running terminal, or close the pane to stop it. If this is your only tab, open another one first.";
+  "Retry to reconnect to this terminal, or close the pane to stop it. If this is your only tab, open another one first.";
 const NATIVE_INIT_FAILURE = "native terminal initialization failed:";
 
 export class NativeTerminalInitializationError extends Error {
