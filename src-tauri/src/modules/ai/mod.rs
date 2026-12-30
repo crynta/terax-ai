@@ -162,6 +162,10 @@ fn model_preferences(
                             base_url: endpoint.base_url.clone(),
                             model_id: endpoint.model_id.clone(),
                             context_limit: wire_context_limit(endpoint.context_limit)?,
+                            bedrock: endpoint.bedrock.as_ref().map(|aws| wire::BedrockProfile {
+                                profile: aws.profile.clone(),
+                                region: aws.region.clone(),
+                            }),
                         })
                     })
                     .collect::<Result<_, String>>()?,

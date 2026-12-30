@@ -42,7 +42,7 @@ export type Change = {
 	edits: string[],
 };
 
-export type EndpointEdit = { kind: "add" } | { kind: "name"; value: string } | { kind: "baseURL"; value: string } | { kind: "modelId"; value: string } | { kind: "contextLimit"; value: number | null } | { kind: "remove" };
+export type EndpointEdit = { kind: "add" } | { kind: "addBedrock" } | { kind: "awsProfile"; value: string } | { kind: "awsRegion"; value: string } | { kind: "name"; value: string } | { kind: "baseURL"; value: string } | { kind: "modelId"; value: string } | { kind: "contextLimit"; value: number | null } | { kind: "remove" };
 
 /**  Whether the plan adds the entry that tells Claude's limits. */
 export type LimitsChange = "none" | "added" |

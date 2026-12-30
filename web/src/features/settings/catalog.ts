@@ -442,7 +442,7 @@ export const SETTINGS = {
     page: "models",
     label: "Providers and API keys",
     words:
-      "api key openai anthropic google groq cerebras deepseek mistral xai openrouter ollama lm studio mlx local endpoint compatible url connect",
+      "api key openai anthropic google groq cerebras deepseek mistral xai openrouter ollama lm studio mlx local endpoint compatible url connect amazon bedrock aws profile",
     keys: [
       "lmstudioBaseURL",
       "lmstudioModelId",

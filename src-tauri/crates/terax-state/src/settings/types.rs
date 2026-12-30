@@ -91,12 +91,25 @@ pub struct CustomEndpoint {
     pub base_url: String,
     pub model_id: String,
     pub context_limit: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub bedrock: Option<BedrockProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct BedrockProfile {
+    pub profile: String,
+    pub region: String,
 }
 
 #[derive(Debug, Deserialize, Type)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum EndpointEdit {
     Add,
+    AddBedrock,
+    AwsProfile(String),
+    AwsRegion(String),
     Name(String),
     #[serde(rename = "baseURL")]
     BaseUrl(String),

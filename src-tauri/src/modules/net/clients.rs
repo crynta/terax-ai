@@ -26,6 +26,7 @@ pub enum Profile {
     Stream,
     /// Native provider requests carry API credentials and conversation data.
     Provider,
+    Bedrock,
     /// Audio upload with redirects disabled.
     Voice,
     /// Local-model reachability probe: short timeout, no redirects.
@@ -180,7 +181,9 @@ fn profile_redirect(
     hops: usize,
     allow_private: bool,
 ) -> RedirectDecision {
-    if profile == Profile::Provider && from.is_some_and(|url| url.origin() != next.origin()) {
+    if profile == Profile::Bedrock
+        || profile == Profile::Provider && from.is_some_and(|url| url.origin() != next.origin())
+    {
         return RedirectDecision::Stop;
     }
     redirect_decision(next, from, hops, allow_private)
@@ -206,14 +209,17 @@ fn redirect_policy(profile: Profile, allow_private: bool) -> reqwest::redirect::
 /// the system says. A proxy could not reach a model on this computer or network,
 /// and it must not see what is sent to an address someone entered.
 fn reached_directly(key: &ClientKey) -> bool {
-    let entered = matches!(key.profile, Profile::Provider | Profile::Voice) && !key.ips.is_empty();
+    let entered = matches!(
+        key.profile,
+        Profile::Provider | Profile::Bedrock | Profile::Voice
+    ) && !key.ips.is_empty();
     entered || key.ips.iter().any(|ip| ip_kind(*ip) != IpKind::Public)
 }
 
 fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
     ensure_crypto_provider();
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
-    if key.profile == Profile::Provider {
+    if matches!(key.profile, Profile::Provider | Profile::Bedrock) {
         builder = builder.read_timeout(PROVIDER_READ_TIMEOUT);
     }
     if reached_directly(key) {
@@ -228,7 +234,7 @@ fn build_client(key: &ClientKey) -> Result<reqwest::Client, String> {
         builder = builder.resolve_to_addrs(&key.host, &addrs);
     }
     builder = match key.profile {
-        Profile::Stream | Profile::Provider => builder
+        Profile::Stream | Profile::Provider | Profile::Bedrock => builder
             .redirect(redirect_policy(key.profile, key.allow_private))
             .pool_idle_timeout(IDLE_TTL)
             .pool_max_idle_per_host(2)

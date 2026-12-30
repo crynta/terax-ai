@@ -5,8 +5,8 @@ mod sse;
 mod stream;
 
 pub use catalogue::{
-    CustomEndpoint, DEFAULT_MODEL_ID, KEYRING_SERVICE, MODELS, ModelCapabilities, ModelInfo,
-    ModelPricing, ModelSettings, ModelTarget, PROVIDERS, ProviderInfo, is_built_in_host,
+    BedrockProfile, CustomEndpoint, DEFAULT_MODEL_ID, KEYRING_SERVICE, MODELS, ModelCapabilities,
+    ModelInfo, ModelPricing, ModelSettings, ModelTarget, PROVIDERS, ProviderInfo, is_built_in_host,
     resolve_completion_model, resolve_model,
 };
 pub use request::{HttpRequest, StepRequest, encode};

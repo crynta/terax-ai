@@ -49,6 +49,9 @@ async fn generate(
     match target.protocol {
         Protocol::Anthropic => request.body["max_tokens"] = json!(tokens),
         Protocol::Responses => request.body["max_output_tokens"] = json!(tokens),
+        Protocol::Chat if request.bedrock.is_some() => {
+            request.body["max_completion_tokens"] = json!(tokens);
+        }
         Protocol::Chat => request.body["max_tokens"] = json!(tokens),
         Protocol::Gemini => request.body["generationConfig"]["maxOutputTokens"] = json!(tokens),
     }

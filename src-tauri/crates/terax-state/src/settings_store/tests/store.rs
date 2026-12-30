@@ -423,6 +423,46 @@ fn separate_endpoint_edits_compose_and_cannot_revive_a_removed_endpoint() {
 }
 
 #[test]
+fn bedrock_requires_explicit_setup_and_is_never_an_implicit_fallback() {
+    use crate::settings::{EndpointEdit::*, SettingsPatch};
+    let directory = tempdir().unwrap();
+    let store = load_store(directory.path(), &Arc::new(StateHub::default()));
+    let edit = |id: &str, action| store.edit_endpoint(id.into(), action, true);
+    edit("a", Add).unwrap();
+    assert!(edit("a", AwsProfile("work".into())).is_err());
+    edit("b", AddBedrock).unwrap();
+    assert!(edit("b", BaseUrl("https://example.test".into())).is_err());
+    edit("b", AwsProfile("work".into())).unwrap();
+    edit("b", AwsRegion("us-west-2".into())).unwrap();
+    edit("b", ModelId("openai.gpt-oss-20b-1:0".into())).unwrap();
+    store
+        .update(patch(json!({
+            "defaultModelId":"compat-a", "autocompleteProvider":"openai-compatible",
+            "autocompleteModelId":"compat-a"
+        })))
+        .unwrap();
+    edit("a", Remove).unwrap();
+    let saved = read_json(&directory.path().join(SETTINGS_FILE));
+    assert_eq!(
+        saved["defaultModelId"],
+        Settings::default().default_model_id
+    );
+    assert_eq!(
+        saved["autocompleteModelId"],
+        Settings::default().autocomplete_model_id
+    );
+    assert_eq!(
+        saved["customEndpoints"][0]["bedrock"],
+        json!({"profile":"work","region":"us-west-2"})
+    );
+    assert!(serde_json::from_value::<SettingsPatch>(
+        json!({"customEndpoints":saved["customEndpoints"]})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<SettingsPatch>(json!({"customEndpoints":[]})).is_ok());
+}
+
+#[test]
 fn a_new_person_stays_new_until_the_welcome_is_answered() {
     let directory = tempfile::tempdir().unwrap();
     for _ in 0..2 {

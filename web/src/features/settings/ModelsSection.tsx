@@ -45,7 +45,7 @@ function ProviderOption(props: {
 function AddProvider(props: {
   providers: readonly ProviderInfo[];
   add: (id: ProviderId) => void;
-  addEndpoint: () => void;
+  addEndpoint: (kind: "add" | "addBedrock") => void;
 }) {
   const cloud = createMemo(() =>
     props.providers.filter((provider) => providerNeedsKey(provider.id)),
@@ -68,20 +68,23 @@ function AddProvider(props: {
     >
       {() => (
         <>
-          <Show when={cloud().length}>
-            <MenuLabel class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
-              Cloud
-            </MenuLabel>
-            <For each={cloud()}>
-              {(provider) => (
-                <ProviderOption
-                  id={provider.id}
-                  label={provider.label}
-                  select={() => props.add(provider.id)}
-                />
-              )}
-            </For>
-          </Show>
+          <MenuLabel class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
+            Cloud
+          </MenuLabel>
+          <For each={cloud()}>
+            {(provider) => (
+              <ProviderOption
+                id={provider.id}
+                label={provider.label}
+                select={() => props.add(provider.id)}
+              />
+            )}
+          </For>
+          <ProviderOption
+            id="openai-compatible"
+            label="Amazon Bedrock"
+            select={() => props.addEndpoint("addBedrock")}
+          />
           <MenuLabel class="px-2 text-[10px] tracking-wide text-muted-foreground uppercase">
             Local &amp; custom
           </MenuLabel>
@@ -97,7 +100,7 @@ function AddProvider(props: {
           <ProviderOption
             id="openai-compatible"
             label="OpenAI Compatible"
-            select={props.addEndpoint}
+            select={() => props.addEndpoint("add")}
           />
         </>
       )}
@@ -115,7 +118,8 @@ export function ModelsSection() {
     JSON.stringify([
       ...PROVIDER_ACCOUNTS,
       ...prefs()
-        .customEndpoints.map((endpoint) => endpointAccount(endpoint.id))
+        .customEndpoints.filter((endpoint) => !endpoint.bedrock)
+        .map((endpoint) => endpointAccount(endpoint.id))
         .sort(),
     ]),
   );
@@ -218,11 +222,12 @@ export function ModelsSection() {
   }
 
   function removeEndpoint(id: string) {
+    const remove = () =>
+      settingsCommands.settingsEditEndpoint(id, { kind: "remove" }, true);
+    const bedrock = prefs().customEndpoints.find((ep) => ep.id === id)?.bedrock;
     return settings.run(() =>
       mutate(id, () =>
-        clearCredential(endpointAccount(id), () =>
-          settingsCommands.settingsEditEndpoint(id, { kind: "remove" }, true),
-        ),
+        bedrock ? remove() : clearCredential(endpointAccount(id), remove),
       ),
     );
   }
@@ -244,10 +249,8 @@ export function ModelsSection() {
             <AddProvider
               providers={addable()}
               add={(id) => setAdding((current) => new Set(current).add(id))}
-              addEndpoint={() =>
-                void editEndpoint(crypto.randomUUID().slice(0, 8), {
-                  kind: "add",
-                })
+              addEndpoint={(kind) =>
+                void editEndpoint(crypto.randomUUID().slice(0, 8), { kind })
               }
             />
           }

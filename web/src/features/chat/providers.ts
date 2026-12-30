@@ -1,4 +1,14 @@
+import type { CustomEndpoint } from "@/core/commands";
+
 export const KEYRING_SERVICE = "terax-ai";
+
+export function endpointConfigured(endpoint: CustomEndpoint): boolean {
+  const { bedrock, baseURL, modelId } = endpoint;
+  return !!(
+    modelId.trim() &&
+    (bedrock ? bedrock.profile.trim() && bedrock.region.trim() : baseURL.trim())
+  );
+}
 
 export type ProviderId =
   | "openai"

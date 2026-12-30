@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{ModelTarget, Protocol, WireError};
+use super::{BedrockProfile, ModelTarget, Protocol, WireError};
 
 pub struct HttpRequest {
     pub url: String,
     pub headers: BTreeMap<String, String>,
     pub body: Value,
     pub allow_private: bool,
+    pub bedrock: Option<BedrockProfile>,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,7 @@ pub fn encode(
     }
     Ok(HttpRequest {
         url: format!("{}{path}", target.base_url),
+        bedrock: target.bedrock.clone(),
         headers,
         body,
         allow_private,
@@ -489,7 +491,7 @@ fn chat(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, WireError
             Value::Array(content)
         };
         let mut message = json!({"role": role, "content": content});
-        if !reasoning.is_empty() && target.provider != "xai" {
+        if !reasoning.is_empty() && !matches!(target.provider, "xai" | "bedrock") {
             let field = if matches!(target.provider, "cerebras" | "groq") {
                 "reasoning"
             } else {
@@ -507,7 +509,7 @@ fn chat(target: &ModelTarget, step: &StepRequest<'_>) -> Result<Value, WireError
         messages.extend(results);
     }
     let mut body = json!({"messages": messages});
-    if target.provider == "xai" {
+    if matches!(target.provider, "xai" | "bedrock") {
         body["stream_options"] = json!({"include_usage": true});
     }
     set_tools(&mut body, step.tools, |tool| {

@@ -341,6 +341,74 @@ it("selects a configured custom endpoint as the chat model", async () => {
   );
 });
 
+it("selects Bedrock by profile without a base URL, API key or model probe", async () => {
+  const ui = setup();
+  fireEvent.click(await ui.findByRole("button", { name: "Add provider" }));
+  flush();
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Amazon Bedrock" }),
+  );
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+    expect.any(String),
+    { kind: "addBedrock" },
+    false,
+  );
+  const endpoint = {
+    id: "aws",
+    name: "Amazon Bedrock",
+    baseURL: "",
+    modelId: "openai.gpt-oss-20b-1:0",
+    bedrock: { profile: "", region: "us-east-1" },
+    contextLimit: 128000,
+  };
+  ui.patch({ customEndpoints: [endpoint] });
+  expect(ui.queryByLabelText("API key")).toBeNull();
+  expect(ui.queryByLabelText("Base URL")).toBeNull();
+  expect(
+    ui.getByRole<HTMLButtonElement>("button", { name: "Chat model" }).disabled,
+  ).toBe(true);
+  commit(ui.getByLabelText("AWS profile"), "work");
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+    "aws",
+    { kind: "awsProfile", value: "work" },
+    false,
+  );
+  commit(ui.getByLabelText("AWS Region"), "us-west-2");
+  expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+    "aws",
+    { kind: "awsRegion", value: "us-west-2" },
+    false,
+  );
+  ui.patch({
+    customEndpoints: [
+      { ...endpoint, bedrock: { profile: "work", region: "us-west-2" } },
+    ],
+  });
+  fireEvent.click(ui.getByRole("button", { name: "Chat model" }));
+  flush();
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: /Amazon Bedrock/ }),
+  );
+  expect(ipc.settingsUpdate).toHaveBeenCalledWith(
+    { defaultModelId: "compat-aws" },
+    null,
+  );
+  fireEvent.click(ui.getByRole("button", { name: "Remove endpoint" }));
+  await waitFor(() =>
+    expect(ipc.settingsEditEndpoint).toHaveBeenCalledWith(
+      "aws",
+      { kind: "remove" },
+      true,
+    ),
+  );
+  expect(ipc.settingsKeyMasks.mock.calls.flat(2)).not.toContain(
+    "compat-aws-api-key",
+  );
+  expect(ipc.secretsSet).not.toHaveBeenCalled();
+  expect(ipc.secretsDelete).not.toHaveBeenCalled();
+  expect(ipc.lmPing).not.toHaveBeenCalled();
+});
+
 it("removes an endpoint after deleting its credential", async () => {
   const ui = setup({
     customEndpoints: [

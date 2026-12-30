@@ -33,6 +33,16 @@ fn credentials_and_request_bodies_stay_on_the_configured_origin() {
         ),
         RedirectDecision::Follow
     );
+    assert_eq!(
+        profile_redirect(
+            Profile::Bedrock,
+            &origin.join("/new/path").unwrap(),
+            Some(&origin),
+            1,
+            false
+        ),
+        RedirectDecision::Stop
+    );
 }
 
 #[test]
@@ -45,6 +55,7 @@ fn a_proxy_never_sees_a_local_model_or_an_address_someone_entered() {
     assert!(!direct(Profile::Voice, &[]));
     assert!(!direct(Profile::Stream, &["8.8.8.8"]));
     assert!(direct(Profile::Provider, &["8.8.8.8"]));
+    assert!(direct(Profile::Bedrock, &["8.8.8.8"]));
     assert!(direct(Profile::Voice, &["127.0.0.1"]));
     assert!(direct(Profile::Stream, &["192.168.1.4"]));
     assert!(direct(Profile::Ping, &["127.0.0.1"]));

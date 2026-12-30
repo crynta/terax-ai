@@ -3,6 +3,7 @@ import { commands, type Settings_Serialize } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import {
   compatModelIdForEndpoint,
+  endpointConfigured,
   MODELS,
   type ModelInfo,
   PROVIDERS,
@@ -42,13 +43,16 @@ export const chatClient = {
         description: model.description,
         keywords: [...(model.tags ?? []), model.hint, model.provider].join(" "),
       })),
-      ...(settings?.customEndpoints ?? []).map((endpoint) => ({
-        id: compatModelIdForEndpoint(endpoint.id),
-        name: endpoint.name || endpoint.modelId,
-        provider: "OpenAI Compatible",
-        providerId: "openai-compatible" as const,
-        keywords: endpoint.modelId,
-      })),
+      ...(settings?.customEndpoints ?? [])
+        .filter((endpoint) => !endpoint.bedrock || endpointConfigured(endpoint))
+        .map((endpoint) => ({
+          id: compatModelIdForEndpoint(endpoint.id),
+          name: endpoint.name || endpoint.modelId,
+          provider: endpoint.bedrock ? "Amazon Bedrock" : "OpenAI Compatible",
+          providerId: "openai-compatible" as const,
+          description: endpoint.bedrock ? endpoint.modelId : undefined,
+          keywords: endpoint.modelId,
+        })),
     ];
   },
 };
