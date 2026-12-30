@@ -45,6 +45,7 @@ export class GhosttyBlockSession {
   async attach(
     model: GhosttyTerminalModelApi,
     requestFrame: () => void = () => {},
+    onRevealMatch?: () => void,
   ): Promise<void> {
     this.detach();
     const generation = this.generation;
@@ -54,7 +55,7 @@ export class GhosttyBlockSession {
     if (generation !== this.generation || model.isDisposed?.()) return;
     this.model = model;
     this.requestFrame = requestFrame;
-    this.controller = new GhosttyBlocks(model);
+    this.controller = new GhosttyBlocks(model, onRevealMatch);
     this.unsubscribeDamage = model.subscribeDamage(() => this.changed());
     this.unsubscribePresentation = subscribeWindowPresentation((state) => {
       this.presented = state.visible;

@@ -787,7 +787,11 @@ async function initializeSessionGeneration(
     // when the mode changes instead of after every PTY chunk.
     blockSession.modeEffect = () => applyBlockInputMode(session);
   }
-  await blockSession?.attach(model, () => session.surface?.requestFrame());
+  await blockSession?.attach(
+    model,
+    () => session.surface?.requestFrame(),
+    () => session.surface?.searchController().blockMatchSelected(),
+  );
   if (!alive()) return;
 
   const linkFolder = () => session.lastCwd ?? session.initialCwd ?? null;

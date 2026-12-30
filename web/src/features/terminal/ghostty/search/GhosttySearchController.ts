@@ -77,6 +77,12 @@ export class GhosttySearchController implements TerminalSearchController {
     }
   }
 
+  blockMatchSelected(): void {
+    // Let the next draw retry only if the block is still highlighted.
+    if (this.loadState === "failed" && !this.queued?.query)
+      this.loadState = "idle";
+  }
+
   refreshOverlay(): void {
     if (this.search) this.search.refreshOverlay();
     else if (

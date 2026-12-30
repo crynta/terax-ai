@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GhosttyTerminalModelApi } from "../../ghostty/GhosttyTerminalModel";
 import { GhosttyBlockSession } from "../../ghostty/ghosttyBlockSessions";
+import { GhosttySearchController } from "../../ghostty/search/GhosttySearchController";
 
 const presentation = vi.hoisted(() => ({
   listeners: new Set<(state: { visible: boolean; reclaim: boolean }) => void>(),
@@ -53,6 +54,49 @@ function fakeModel() {
 }
 
 describe("block presentation ownership", () => {
+  it("retries a failed highlight when the user selects a block match again", async () => {
+    const { model } = fakeModel();
+    let active = false;
+    model.scrollTo = () => true;
+    model.blockSearchActive = () => active;
+    model.setBlockSearchMatch = (match) => {
+      active = !!match;
+    };
+    model.searchViewportMatches = () => [
+      { row: 0, startColumn: 1, endColumn: 3, selected: true },
+    ];
+    const state = new GhosttyBlockSession();
+    const search = new GhosttySearchController(model, vi.fn());
+    await state.attach(model, undefined, () => search.blockMatchSelected());
+    const match = { line: 0, col: 1, len: 2 };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.doMock("../../ghostty/search/GhosttySearchEngine", () => {
+      throw new Error("offline");
+    });
+    try {
+      state.controller?.revealMatch(match);
+      search.refreshOverlay();
+      await vi.dynamicImportSettled();
+      search.refreshOverlay();
+      await vi.dynamicImportSettled();
+      state.controller?.revealMatch(match);
+      state.controller?.clearSearch();
+      search.refreshOverlay();
+      await vi.dynamicImportSettled();
+      expect(log).toHaveBeenCalledOnce();
+    } finally {
+      vi.doUnmock("../../ghostty/search/GhosttySearchEngine");
+      log.mockRestore();
+    }
+    expect(search.matchAt(0, 1)).toBe(0);
+    state.controller?.revealMatch(match);
+    search.refreshOverlay();
+    await vi.dynamicImportSettled();
+    expect(search.matchAt(0, 1)).toBe(2);
+    search.dispose();
+    state.dispose();
+  });
+
   it("coalesces damage, stops when hidden or occluded, and releases listeners", async () => {
     const { model, markers, listeners } = fakeModel();
     const state = new GhosttyBlockSession();
