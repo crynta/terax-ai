@@ -29,34 +29,33 @@ export async function initializeTerminalCore(
   isCurrent: () => boolean,
   onFallback: (reason: NativeTerminalInitializationError | "retained") => void,
 ): Promise<void> {
-  if (preferred === "native") {
-    try {
-      return await initialize("native");
-    } catch (error) {
-      if (!(error instanceof NativeTerminalInitializationError)) throw error;
-      if (!isCurrent()) return;
-      onFallback(error);
-    }
-  }
-
-  if (preferred !== "retained") {
+  async function openAdapted() {
     try {
       return await initialize("adapted");
     } catch (error) {
       if (!hasRetainedTerminal(error)) throw error;
       if (!isCurrent()) return;
       onFallback("retained");
-      // Native already failed this time. Let the user decide when to retry.
-      if (preferred === "native") throw new Error(RECONNECT);
+      return "retained";
     }
   }
 
-  // A retained PTY owns its model. Only its original core can resume it.
+  if (preferred === "adapted" && (await openAdapted()) !== "retained") return;
+
   try {
-    await initialize("native");
+    return await initialize("native");
   } catch (error) {
-    if (error instanceof NativeTerminalInitializationError)
+    if (!(error instanceof NativeTerminalInitializationError)) throw error;
+    if (!isCurrent()) return;
+    // We just saw a live shell. Only a fresh PTY open can tell us it exited.
+    if (
+      preferred === "adapted" &&
+      !error.message.startsWith(NATIVE_INIT_FAILURE)
+    )
       throw new Error(RECONNECT);
-    throw error;
+    onFallback(error);
   }
+
+  // The process may have exited while the user was deciding whether to retry.
+  if ((await openAdapted()) === "retained") throw new Error(RECONNECT);
 }

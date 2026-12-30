@@ -65,14 +65,14 @@ impl Page {
         if generation != Some(self.generation) || tab != saved_tab || !self.previous.is_empty() {
             return Err("Workspace terminal is unavailable".into());
         }
-        if !native {
-            return Err("This pane still has a native terminal".into());
-        }
         let sessions = state.sessions.read().unwrap();
         let Some((latest, session)) = PtyState::latest_pane(&sessions, leaf, Some("main")) else {
             self.waiting.remove(&leaf);
             return Ok(None);
         };
+        if !native {
+            return Err("This pane still has a native terminal".into());
+        }
         if id == latest && !session.set_waiting_for_page(false) {
             self.waiting.remove(&leaf);
             return Ok(None);

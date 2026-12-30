@@ -126,6 +126,27 @@ fn the_next_page_claims_only_its_live_workspace_terminal() {
 
 #[cfg(feature = "native-vt")]
 #[test]
+fn an_exited_shell_does_not_block_an_adapted_retry() {
+    let state = Arc::new(PtyState::default());
+    let shell = open_terminal(&state, 1, "main", Some(7), Some(4));
+    state.reset_webview("main");
+    let (version, stale) = state.prepare_page(|_, _| true);
+    assert!(stale.is_empty());
+    shell.finished.store(true, Ordering::Release);
+    let result = state.page.lock().unwrap().claim(
+        &state,
+        Some(version),
+        4,
+        7,
+        PresentationClass::Focused,
+        false,
+    );
+    state.destroy_webview("main");
+    assert!(result.unwrap().is_none());
+}
+
+#[cfg(feature = "native-vt")]
+#[test]
 fn a_hidden_terminal_can_close_before_it_is_shown_again() {
     let state = Arc::new(PtyState::default());
     let terminal = open_terminal(&state, 1, "main", Some(7), Some(4));

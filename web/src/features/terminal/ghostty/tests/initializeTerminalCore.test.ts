@@ -34,6 +34,42 @@ describe("terminal core initialization", () => {
     expect(fallback).toHaveBeenCalledExactlyOnceWith(failure);
   });
 
+  it.each(["retained", "adapted"] as const)(
+    "can start a fresh terminal after the retained shell exits (%s)",
+    async (preferred) => {
+      const start = vi.fn();
+      if (preferred === "adapted")
+        start.mockRejectedValueOnce("This pane still has a native terminal");
+      const failedOpen = NativeTerminalInitializationError.fromPtyOpen(
+        "native terminal initialization failed: model unavailable",
+      );
+      start.mockRejectedValueOnce(failedOpen).mockResolvedValueOnce(undefined);
+      const fallback = vi.fn();
+
+      await initializeTerminalCore(preferred, start, current, fallback);
+
+      expect(start.mock.calls).toEqual([
+        ...(preferred === "adapted" ? [["adapted"]] : []),
+        ["native"],
+        ["adapted"],
+      ]);
+      expect(fallback).toHaveBeenLastCalledWith(failedOpen);
+    },
+  );
+
+  it("keeps a live terminal when both cores fail during retry", async () => {
+    const start = vi
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce("This pane still has a native terminal");
+    const fallback = vi.fn();
+    await expect(
+      initializeTerminalCore("retained", start, current, fallback),
+    ).rejects.toThrow("close the pane to stop it");
+    expect(start.mock.calls).toEqual([["native"], ["adapted"]]);
+    expect(fallback).toHaveBeenLastCalledWith("retained");
+  });
+
   it("skips the fallback when the pane closed or changed", async () => {
     const start = vi.fn().mockRejectedValue(failure);
     const fallback = vi.fn();
