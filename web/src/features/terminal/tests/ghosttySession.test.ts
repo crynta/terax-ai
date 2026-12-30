@@ -77,7 +77,8 @@ const core = vi.hoisted(() => ({
   },
   setPaneVisible: vi.fn(() => true),
 }));
-const native = vi.hoisted(() => vi.fn(async () => core));
+const nativeCore = vi.hoisted(() => ({ ...core, connectOutput: vi.fn() }));
+const native = vi.hoisted(() => vi.fn(async () => nativeCore));
 const adapted = vi.hoisted(() => vi.fn(async () => core));
 const refresh = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn(async () => {}));
@@ -182,6 +183,15 @@ function mount(
   });
 }
 
+function expectNativeReconnect() {
+  expect(openPty).toHaveBeenCalledTimes(2);
+  const [first, retry] = openPty.mock.calls;
+  expect(first[2].native).toBeUndefined();
+  expect(retry[2].native).toBe(nativeCore.connectOutput);
+  expect(first[6]).toEqual({ leafId, tabId });
+  expect(retry[6]).toEqual(first[6]);
+}
+
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -210,7 +220,7 @@ describe("shared terminal session", () => {
       .mockReturnValueOnce(false)
       .mockReturnValue(true);
     const model = { ...core.model, nativeInput };
-    native.mockResolvedValueOnce({ ...core, model });
+    native.mockResolvedValueOnce({ ...nativeCore, model });
     mount(document.createElement("div")).setPresentation(true, false);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
     expect(submitToGhosttySession(leafId, "echo test")).toBe(false);
@@ -325,10 +335,7 @@ describe("shared terminal session", () => {
       expect(adapted).toHaveBeenCalledOnce();
       expect(native).toHaveBeenCalledOnce();
       expect(core.model.dispose).toHaveBeenCalledOnce();
-      expect(openPty.mock.calls.map((call) => call[6])).toEqual([
-        { leafId, tabId },
-        { leafId, tabId },
-      ]);
+      expectNativeReconnect();
       expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
       expect(close).not.toHaveBeenCalled();
       expect(localStorage.getItem(key)).toBe("adapted");
@@ -374,6 +381,7 @@ describe("shared terminal session", () => {
       ghosttySessionActions(leafId).retry();
       await vi.waitFor(() => expect(ghosttyPtyIdForLeaf(leafId)).toBe(7));
       expect(native).toHaveBeenCalledTimes(2);
+      expectNativeReconnect();
       expect(adapted).toHaveBeenCalledOnce();
       expect(close).not.toHaveBeenCalled();
     } finally {
