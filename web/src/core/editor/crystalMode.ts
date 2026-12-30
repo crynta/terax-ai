@@ -152,7 +152,7 @@ function readText(
 ): string | null {
   const style = frame.kind === "quote" ? frame.style : "string";
   if (frame.kind === "heredoc" && stream.sol()) {
-    if (stream.string.trimStart() === frame.word) {
+    if (stream.string.trimStart().replace(/\r$/, "") === frame.word) {
       stream.eatSpace();
       stream.match(frame.word);
       state.frames.pop();

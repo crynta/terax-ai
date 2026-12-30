@@ -93,6 +93,15 @@ describe("crystal stream mode", () => {
     }
   });
 
+  it("ends heredocs in CRLF text", () => {
+    const { state, styles } = read(
+      "a = <<-TEXT\r\nTEXT \r\nb\r\n  TEXT\r\nputs 1",
+    );
+    expect(styles["b\r"]).toBe("string");
+    expect(styles.puts).toBe("variable");
+    expect(state.frames).toEqual([]);
+  });
+
   it("allows keywords as names", () => {
     expect(read("getter end : Time").styles.end).toBe("variable");
     expect(read("range.end").styles.end).toBe("property");
