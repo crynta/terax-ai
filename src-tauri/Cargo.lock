@@ -5170,6 +5170,7 @@ dependencies = [
  "trash",
  "unicode-segmentation",
  "wasmparser",
+ "webkit2gtk",
  "which",
  "window-vibrancy",
  "windows-sys 0.101.0",
