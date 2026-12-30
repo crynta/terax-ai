@@ -18,7 +18,7 @@ import { createMemo, For, Show } from "solid-js";
 import { SettingGroup, SettingRow, useSettings } from "../form";
 import { SelectRow, ToggleRow } from "../preferences/controls";
 import { ModelMenu, pickerClass } from "./controls";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "@/features/chat/ProviderIcon";
 
 const ELIGIBLE = getAutocompleteEligibleModels();
 const DEFAULT_MODEL = MODELS.find((model) => model.id === DEFAULT_MODEL_ID);
