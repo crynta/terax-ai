@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { readBenchBuffer, waitForBenchSession } from "../bench";
+import {
+  readBenchBuffer,
+  terminalDebugStats,
+  waitForBenchSession,
+} from "../bench";
 
 const {
   ghosttySessionsForDiagnostics,
@@ -16,8 +20,57 @@ vi.mock("../ghostty/ghosttySession", () => ({
   hasGhosttySession,
   whenGhosttySessionReady,
 }));
-vi.mock("../terminalDiagnostics", () => ({}));
+vi.mock("../terminalDiagnostics", () => ({
+  terminalDebugStats: () => ({
+    ghosttySessions: [
+      { leafId: 2, pty: 7 },
+      { leafId: 1, pty: 8 },
+      { leafId: 3, pty: 9 },
+    ],
+  }),
+}));
 vi.mock("../lib/terminalClipboard", () => ({}));
+
+it("joins the created model and installed surface to the live leaf and PTY", () => {
+  const native = {
+    leafId: 1,
+    pty: { id: 8 },
+    model: {},
+    benchCore: "native",
+    backend: "ghostty-webgpu",
+    surface: { backend: "ghostty-webgl" },
+    benchRendererFallback: "webgpu-attach",
+    benchRendererFallbackMs: 9,
+    startup: { modelReadyMs: 4, surfaceReadyMs: 6 },
+  };
+  ghosttySessionsForDiagnostics.mockReturnValue([
+    native,
+    {
+      ...native,
+      leafId: 2,
+      pty: { id: 7 },
+      benchCore: "adapted",
+      benchNativeFailureMs: 2,
+    },
+    { ...native, leafId: 3, pty: { id: 99 } },
+  ]);
+  const result = terminalDebugStats("auto");
+  expect(result.ghosttySessions[0].origin).toMatchObject({
+    core: "adapted",
+    nativeFailureMs: 2,
+    renderer: "ghostty-webgl",
+  });
+  expect(result.ghosttySessions[1].origin).toEqual({
+    core: "native",
+    nativeFailureMs: null,
+    renderer: "ghostty-webgl",
+    rendererFallback: "webgpu-attach",
+    rendererFallbackMs: 9,
+    modelReadyMs: 4,
+    surfaceReadyMs: 6,
+  });
+  expect(result.ghosttySessions[2].origin).toBeNull();
+});
 
 it("reads the native tail for readiness and walks retained rows for duplicate probes", async () => {
   const readTextAsync = vi.fn(async () => "Thinking");

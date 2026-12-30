@@ -5170,8 +5170,10 @@ dependencies = [
  "trash",
  "unicode-segmentation",
  "wasmparser",
+ "webview2-com",
  "which",
  "window-vibrancy",
+ "windows-core",
  "windows-sys 0.101.0",
 ]
 

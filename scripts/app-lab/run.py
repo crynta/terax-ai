@@ -31,9 +31,7 @@ human summary); `--compare A.json [B.json ...]` prints deltas (medians when repe
 """
 
 import argparse
-import fcntl
 import hashlib
-import http.server
 import json
 import os
 import platform
@@ -44,7 +42,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -54,7 +51,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "scripts/renderer-profile"))
 import app_report  # noqa: E402
-import procstats  # noqa: E402
+from report_server import ReportServer  # noqa: E402
 
 IDENTIFIER = "app.crynta.terax.app-lab"
 PRODUCT_NAME = "Terax App Lab"
@@ -66,9 +63,13 @@ SCOPE = (
     "webview itself. A synthetic coding-agent program runs in the PTYs. Single machine, "
     "single display; not packaged-app signing, other users' fonts/shell config or cross-platform."
 )
-procstats.ROLE_BY_NAME["terax"] = "host"
-procstats.ROLE_ORDER[:] = ["host", "web_content", "web_content_prewarmed", "gpu", "networking", "workload"]
-procstats.ROLE_LABEL["workload"] = "PTY-procs"
+if sys.platform == "darwin":
+    import fcntl
+    import procstats
+
+    procstats.ROLE_BY_NAME["terax"] = "host"
+    procstats.ROLE_ORDER[:] = ["host", "web_content", "web_content_prewarmed", "gpu", "networking", "workload"]
+    procstats.ROLE_LABEL["workload"] = "PTY-procs"
 
 
 def parse_args() -> argparse.Namespace:
@@ -255,59 +256,6 @@ def descendants(root: int, table: dict[int, tuple[int, str]]) -> list[int]:
 # ---------------------------------------------------------------------------------------------
 
 
-class ReportServer:
-    """Receives phase events. A handler thread blocks until the main thread has sampled."""
-
-    def __init__(self):
-        self.events: queue.Queue = queue.Queue()
-        self.log: list[str] = []
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def _cors(self):
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Allow-Headers", "*")
-
-            def do_OPTIONS(self):
-                self.send_response(204)
-                self._cors()
-                self.end_headers()
-
-            def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                if self.path == "/log":  # page errors and console output, no sampling handshake
-                    outer.log.append(body.decode("utf-8", "replace"))
-                    self.send_response(204)
-                    self._cors()
-                    self.end_headers()
-                    return
-                done = threading.Event()
-                reply: dict = {}
-                try:
-                    outer.events.put((json.loads(body), done, reply))
-                except ValueError:
-                    pass
-                done.wait(900)
-                payload = json.dumps(reply).encode()
-                self.send_response(200)
-                self._cors()
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.daemon_threads = True
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.httpd.server_port}"
-
-
 def _terminate(signum, frame):  # run the cleanup in `run` (kill the app, remove the profile)
     raise KeyboardInterrupt(f"signal {signum}")
 
@@ -318,7 +266,11 @@ def main() -> int:
     if args.recompute:
         for path in args.recompute:
             stored = app_report.load(path)
-            stored["metrics"] = app_report.round_metrics(app_report.compute_metrics(stored))
+            if stored.get("platform") == "Windows":
+                from windows_report import metrics
+                stored["metrics"] = metrics(stored["config"]["scenarioJson"], stored["samples"], stored["series"])
+            else:
+                stored["metrics"] = app_report.round_metrics(app_report.compute_metrics(stored))
             stored["humanSummary"] = app_report.summarize(stored)
             Path(path).write_text(app_report.dump(stored))
             print(f"Recomputed {path}")

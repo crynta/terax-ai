@@ -1,5 +1,8 @@
 import type { BeginEditorNavigation } from "@/features/panes";
-import { terminalBackendFor } from "@/features/terminal/backend/selection";
+import {
+  terminalBackendFor,
+  terminalRendererReport,
+} from "@/features/terminal/backend/selection";
 import type { GhosttyTerminalModelApi } from "@/features/terminal/ghostty/GhosttyTerminalModel";
 import {
   type GhosttySessionFailure,
@@ -33,9 +36,18 @@ export function createTerminalSession(options: Options) {
     useTerminalSessionServices(options.beginEditorNavigation);
 
   // Choose the renderer once for the life of this leaf.
+  let benchWebGpuUnavailable = false;
   const backend =
     ghosttyBackendForLeaf(options.leafId) ??
-    untrack(() => terminalBackendFor(settings().terminalRenderer));
+    untrack(() => {
+      const setting = settings().terminalRenderer;
+      if (__TERAX_BENCH__) {
+        const choice = terminalRendererReport(setting);
+        benchWebGpuUnavailable = choice.preferred !== choice.resolved;
+        return choice.resolved;
+      }
+      return terminalBackendFor(setting);
+    });
   const actions = ghosttySessionActions(options.leafId);
   let mounted: ReturnType<typeof mountGhosttySession> | undefined;
 
@@ -45,6 +57,7 @@ export function createTerminalSession(options: Options) {
       leafId: options.leafId,
       tabId: options.tabId,
       backend,
+      ...(__TERAX_BENCH__ && { benchWebGpuUnavailable }),
       container,
       // The pane's cwd callback can update workspace state. The initial cwd
       // only applies to a newly created session.
