@@ -294,7 +294,10 @@ impl WindowAgents {
                     {
                         Some(NotificationKind::Attention)
                     }
-                    HookKind::Stop if e.facts.reason.as_deref() != Some("aborted") => {
+                    HookKind::Stop
+                        if !e.facts.helper_event()
+                            && e.facts.reason.as_deref() != Some("aborted") =>
+                    {
                         Some(NotificationKind::Finished)
                     }
                     HookKind::StopFailure => Some(NotificationKind::Error),
@@ -335,6 +338,8 @@ impl WindowAgents {
         let after = terminal.live().map(|a| (a.state, a.attention_since));
         update.summary_changed = before != after;
         let state = after.map(|(state, _)| state);
+        // A pending approval keeps the attention bell even when the turn finished.
+        let finished = notification == Some(NotificationKind::Finished);
         let notification = notification.filter(|kind| {
             matches!(
                 (kind, state),
@@ -355,7 +360,7 @@ impl WindowAgents {
         }
         let leaf_id = terminal.leaf_id;
         if state != Some(AgentState::Done) || notification.is_some() || codex_done {
-            terminal.finished_for_review = notification == Some(NotificationKind::Finished);
+            terminal.finished_for_review = finished;
         }
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
             update.notification = Some(NotificationIntent::terminal(
@@ -375,9 +380,7 @@ impl WindowAgents {
         {
             if state.is_none() && current == id {
                 self.managed.remove(&leaf);
-            } else if notification == Some(NotificationKind::Finished)
-                && (current == id || admitted_hook)
-            {
+            } else if finished && (current == id || admitted_hook) {
                 // A hook can pass the native pane lookup immediately before a handoff.
                 if let Some(managed) = self.managed.get_mut(&leaf) {
                     let was_pending = managed.pending_review;

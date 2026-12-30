@@ -393,12 +393,13 @@ impl Agent {
             && facts.reason.as_deref() != Some("compact")
             && facts.session_id.is_some()
             && self.conflicts_with(event);
-        let resumed = facts.kind == HookKind::Prompt
+        let same_run = self.agent == event.agent.as_str()
             && self.session_id.as_ref().is_some_and(|id| !id.is_empty())
             && self.session_id == facts.session_id
-            && event.at > self.updated_at
-            && !self.has_broker_request();
-        event.at <= notice || !(replacement || resumed)
+            && event.at > self.updated_at;
+        let resumed = facts.kind == HookKind::Prompt && !self.has_broker_request();
+        let finished = facts.kind == HookKind::Stop && facts.reason.as_deref() != Some("aborted");
+        event.at <= notice || !(replacement || same_run && (resumed || finished))
     }
 
     pub(super) fn unattributed_approvals(&self) -> Option<Self> {
@@ -706,6 +707,14 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
     }
     if agent.protects_approval(event) {
         return false;
+    }
+    if facts.kind == HookKind::Stop
+        && agent.conflicting_notice_at.is_some()
+        && !agent.pending_permissions.is_empty()
+    {
+        // The supervisor can review this turn, but only the request owner can resolve it.
+        agent.updated_at = at;
+        return true;
     }
     agent.pane_id = Some(event.pane_id);
     if agent.agent != name {
