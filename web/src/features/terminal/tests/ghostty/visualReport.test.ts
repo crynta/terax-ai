@@ -46,11 +46,78 @@ it("reports a broken sprite seam and a pixel mismatch independently", () => {
   report("pixel", true);
   rgba.fill(0, 4, 7);
   report("gap", false);
+  expect(compare("check", "pixel").status).toBe(1);
+  expect(compare("check", "gap").status).toBe(1);
   const result = compare("check", "gap", "pixel", "connected");
   expect(result.stdout).toContain("FAIL gap");
   expect(result.stdout).toContain("FAIL pixel");
   expect(result.stdout).toContain("PASS connected");
   expect(result.status).toBe(1);
+});
+
+function pane(x: number, width = 2, y = 0) {
+  const viewport = { x, y, width, height: 1 };
+  return { viewport, host: viewport, cols: 1, rows: 1 };
+}
+
+function grid(
+  name: string,
+  pixels: number[],
+  panes: ReturnType<typeof pane>[],
+  width = pixels.length,
+) {
+  const meta = {
+    width,
+    height: pixels.length / width,
+    dpr: 1,
+    cell: { width: 2, height: 1 },
+    clear: [0, 0, 0],
+    panes,
+    dividers: panes.slice(1).map(({ host }) => ({ ...host, width: 0 })),
+  };
+  writeFileSync(join(dir, `${name}.json`), JSON.stringify(meta));
+  writeFileSync(
+    join(dir, `${name}.rgba`),
+    Uint8Array.from(pixels.flatMap((red) => [red, 0, 0, 255])),
+  );
+}
+
+it("reads the reference pane at its measured position on the canvas", () => {
+  grid("offset", [0, 0, 0, 0, 255, 64], [pane(1, 2, 1)], 3);
+  grid("split", [255, 64, 255, 64], [pane(0), pane(2)]);
+  expect(compare("grid", "split", "offset").status).toBe(0);
+});
+
+it("compares the shared gutter when panes round to different widths", () => {
+  const panes = [pane(0, 3), pane(3, 3)];
+  grid("wide", [255, 64, 0, 0], [pane(0, 4)]);
+  grid("narrow", [255, 64, 0, 255, 64, 0], panes);
+  grid("bleed", [255, 64, 0, 255, 64, 83], panes);
+  expect(compare("grid", "narrow", "wide").status).toBe(0);
+  expect(compare("grid", "bleed", "wide").status).toBe(1);
+});
+
+it("requires a split and exactly one reference pane", () => {
+  grid("none", [0, 0], []);
+  grid("one", [255, 64], [pane(0)]);
+  grid("single", [255, 64], [pane(0)]);
+  grid("pair", [255, 64, 255, 64], [pane(0), pane(2)]);
+  grid("other", [255, 64, 255, 64], [pane(0), pane(2)]);
+  expect(compare("grid", "none", "one").status).toBe(1);
+  expect(compare("grid", "single", "one").status).toBe(1);
+  expect(compare("grid", "pair", "other").status).toBe(1);
+});
+
+it("requires non-overlapping viewports inside both captures", () => {
+  const pixels = [255, 64, 255, 64];
+  grid("ref", [255, 64], [pane(0)]);
+  grid("two", pixels, [pane(0), pane(2)]);
+  grid("clipped", pixels, [pane(0), pane(2, 3)]);
+  grid("overlap", pixels, [pane(0), pane(2), pane(2)]);
+  grid("outside", [255, 64], [pane(0, 3)]);
+  expect(compare("grid", "overlap", "ref").status).toBe(1);
+  expect(compare("grid", "clipped", "ref").status).toBe(1);
+  expect(compare("grid", "two", "outside").status).toBe(1);
 });
 
 it("rejects empty reports while accepting a checked glyph", () => {

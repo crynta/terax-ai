@@ -164,27 +164,33 @@ if (command === "png") {
   }
   console.log(JSON.stringify({ steps, multiPixelRamps: partial }));
 } else if (command === "grid") {
-  // Every pane's rectangle (its grid area when the rectangle's size differs from the reference's by
-  // a pixel of rounding) must equal the single-pane capture byte for byte; everything outside the
-  // panes' rectangles (dividers, gaps) must be the clear colour, so nothing bleeds across a
-  // scissor edge; panes and dividers must abut exactly.
-  const [splitName, singleName] = rest;
-  const split = load(splitName);
-  const single = load(singleName);
+  const [split, single] = comparableFrames(...rest);
+  if (split.meta.panes.length < 2 || single.meta.panes.length !== 1) {
+    throw new Error("Compare a split with a single reference pane");
+  }
   const reference = single.meta.panes[0];
-  const cellW = split.meta.cell.width;
-  const cellH = split.meta.cell.height;
+  const ref = reference.viewport;
+  const { width: cellW, height: cellH } = split.meta.cell;
+  if (!positive(cellW) || !positive(cellH) || single.meta.cell.width !== cellW || single.meta.cell.height !== cellH) {
+    throw new Error("Both grids must use the same cell size");
+  }
+  for (const image of [single, split]) {
+    for (const { viewport, cols, rows } of image.meta.panes) {
+      const { x, y, width, height } = viewport;
+      if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 ||
+          !positive(cols) || !positive(rows) || cols * cellW > width || rows * cellH > height ||
+          x + width > image.width || y + height > image.height) {
+        throw new Error("The frame must contain each viewport and its grid");
+      }
+    }
+  }
   const [cr, cg, cb] = split.meta.clear;
   const covered = new Uint8Array(split.width * split.height);
   const report = { panes: [], outsideNotClear: 0, abutting: [], referenceSize: `${reference.cols}x${reference.rows}` };
   const referenceWidth = reference.cols * cellW;
   const referenceHeight = reference.rows * cellH;
-  const same = (a, b, ax, ay, bx, by) =>
-    split.rgba[(ay * split.width + ax) * 4] === single.rgba[(by * single.width + bx) * 4] &&
-    split.rgba[(ay * split.width + ax) * 4 + 1] === single.rgba[(by * single.width + bx) * 4 + 1] &&
-    split.rgba[(ay * split.width + ax) * 4 + 2] === single.rgba[(by * single.width + bx) * 4 + 2];
   for (const [index, pane] of split.meta.panes.entries()) {
-    const { x, y } = pane.viewport;
+    const v = pane.viewport;
     const width = pane.cols * cellW;
     const height = pane.rows * cellH;
     let differing = 0;
@@ -192,28 +198,30 @@ if (command === "png") {
       report.panes.push({ index, sizeMismatch: `${pane.cols}x${pane.rows}` });
       continue;
     }
-    // The grid area, and the whole rectangle (slack included: glyph overhang past the last
-    // column lands there) where it has the reference's size.
-    const full = pane.viewport.width === reference.viewport.width && pane.viewport.height === reference.viewport.height;
-    const compareWidth = full ? pane.viewport.width : width;
-    const compareHeight = full ? pane.viewport.height : height;
-    for (let row = 0; row < compareHeight; row += 1) {
-      for (let col = 0; col < compareWidth; col += 1) {
-        if (!same(0, 0, x + col, y + row, col, row)) differing += 1;
+    // Glyphs can overhang the last cell. Compare the gutter wherever both panes have it.
+    const full = v.width === ref.width && v.height === ref.height;
+    for (let row = 0; row < v.height; row += 1) {
+      for (let col = 0; col < v.width; col += 1) {
+        const pixel = (v.y + row) * split.width + v.x + col;
+        if (covered[pixel]) throw new Error(`Pane ${index} overlaps another viewport`);
+        covered[pixel] = 1;
+        if (col >= ref.width || row >= ref.height) continue;
+        const a = pixel * 4;
+        const b = ((ref.y + row) * single.width + ref.x + col) * 4;
+        if (split.rgba[a] !== single.rgba[b] || split.rgba[a + 1] !== single.rgba[b + 1] ||
+            split.rgba[a + 2] !== single.rgba[b + 2]) differing += 1;
       }
     }
-    const v = pane.viewport;
     const h = pane.host;
     report.panes.push({
       index,
       rect: v,
       grid: `${width}x${height}`,
-      compared: full ? "rectangle" : "grid area",
+      compared: full ? "rectangle" : "shared rectangle",
       differingPixels: differing,
       // The canvas rectangle is the DOM box, snapped the way the engine snaps it.
       viewportIsHostBox: v.x === h.x && v.y === h.y && v.width === h.width && v.height === h.height,
     });
-    for (let row = 0; row < v.height; row += 1) for (let col = 0; col < v.width; col += 1) covered[(v.y + row) * split.width + v.x + col] = 1;
   }
   for (let pixel = 0; pixel < split.width * split.height; pixel += 1) {
     if (covered[pixel]) continue;
