@@ -2,18 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { focusUntilActive } from "../../../ghostty/input/focusRetry";
 
 const body = {};
-const target = {} as Element;
+const pane = document.createElement("div");
+const target = document.createElement("textarea");
+const find = document.createElement("input");
 
 function setActive(element: unknown) {
   (document as { activeElement: unknown }).activeElement = element;
 }
 
 beforeEach(() => {
+  pane.dataset.paneLeaf = "7";
+  pane.dataset.paneFocused = "true";
+  pane.append(target, find);
   vi.useFakeTimers();
   vi.stubGlobal("document", { activeElement: body, body });
 });
 
 afterEach(() => {
+  pane.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -51,6 +57,41 @@ describe("focusUntilActive", () => {
     expect(focus).toHaveBeenCalledTimes(3);
   });
 
+  it("retries a refused focus while the active pane itself holds focus", () => {
+    setActive(pane);
+    const focus = vi
+      .fn(() => setActive(target))
+      .mockImplementationOnce(() => {});
+    focusUntilActive(target, focus, () => true);
+    expect(document.activeElement).toBe(pane);
+    vi.advanceTimersByTime(16);
+    expect(document.activeElement).toBe(target);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops if a different input in the same pane takes focus", () => {
+    setActive(pane);
+    const focus = vi.fn();
+    focusUntilActive(target, focus, () => true);
+    setActive(find);
+    vi.runAllTimers();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(find);
+  });
+
+  it("does not enter an inactive pane or a different pane", () => {
+    const focus = vi.fn();
+    setActive(pane);
+    pane.removeAttribute("data-pane-focused");
+    focusUntilActive(target, focus, () => true);
+    pane.dataset.paneFocused = "true";
+    setActive(pane.cloneNode());
+    focusUntilActive(target, focus, () => true);
+    vi.runAllTimers();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
   it("does not take focus from an element the user moved to", () => {
     const focus = vi.fn();
     focusUntilActive(target, focus, () => true);
@@ -84,7 +125,7 @@ describe("focusUntilActive", () => {
   });
 
   it("abandons the old pane when both panes initially refuse focus", () => {
-    const other = {} as Element;
+    const other = target.ownerDocument.createElement("textarea");
     let activePane = target;
     let refusesFocus = true;
     const focusOld = vi.fn(() => {

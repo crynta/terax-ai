@@ -66,6 +66,9 @@ const MAX_SURFACE_CELLS = 262_144;
 /** Safe on every WebGL2 implementation Terax runs on (MAX_TEXTURE_SIZE is at least 8192 there). */
 const WEBGL_MAX_BACKING_DIMENSION = 8192;
 
+// Keep the replacement helper in the same lazy chunk as the fallback renderer.
+export { replaceSessionSurface } from "../replaceSessionSurface";
+
 export type WebGlTerminalSurfaceOptions = {
   readonly model: GhosttyTerminalModelApi;
   readonly metrics: TerminalFontMetrics;

@@ -53,6 +53,115 @@ afterEach(() => {
 });
 
 describe("Solid terminal session adapter", () => {
+  it.each(["container", "focus"])(
+    "passes focus to the replacement when %s changes first",
+    (first) => {
+      vi.stubGlobal(
+        "requestAnimationFrame",
+        vi.fn(() => 1),
+      );
+      vi.stubGlobal("cancelAnimationFrame", vi.fn());
+      const previous = {
+        ...attachment,
+        setPresentation: vi.fn(),
+        dispose: vi.fn(),
+      };
+      session.mount.mockReturnValueOnce(previous);
+      const [container, setContainer] = createSignal(
+        document.createElement("div"),
+      );
+      const [focused, setFocused] = createSignal(false);
+      const dispose = createRoot((dispose) => {
+        createTerminalSession({
+          container,
+          leafId: 7,
+          tabId: 4,
+          focused,
+          visible: () => true,
+          blocks: false,
+        });
+        return dispose;
+      });
+      try {
+        flush();
+        expect(previous.setPresentation).toHaveBeenCalledWith(true, false);
+        previous.setPresentation.mockClear();
+        if (first === "focus") setFocused(true);
+        setContainer(document.createElement("div"));
+        if (first === "container") setFocused(true);
+        flush();
+        expect(previous.dispose).toHaveBeenCalledOnce();
+        expect(previous.setPresentation).not.toHaveBeenCalled();
+        expect(attachment.setPresentation).toHaveBeenCalledExactlyOnceWith(
+          true,
+          true,
+        );
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it("replays presentation and cursor preferences when the container reattaches", () => {
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const [container, setContainer] = createSignal<HTMLDivElement>();
+    const [focused, setFocused] = createSignal(false);
+    const [visible, setVisible] = createSignal(false);
+    const dispose = createRoot((dispose) => {
+      createTerminalSession({
+        container,
+        leafId: 7,
+        tabId: 4,
+        focused,
+        visible,
+        blocks: false,
+      });
+      return dispose;
+    });
+    try {
+      setContainer(document.createElement("div"));
+      flush();
+      setContainer(undefined);
+      flush();
+      expect(attachment.dispose).toHaveBeenCalledOnce();
+      vi.clearAllMocks();
+      setVisible(true);
+      setFocused(true);
+      setFont({ ...font, size: 18 });
+      setSettings({
+        ...defaults,
+        terminalCursorBlink: true,
+        terminalCursorStyle: "block",
+      });
+      flush();
+      expect(attachment.setPresentation).not.toHaveBeenCalled();
+      expect(attachment.setCursorOptions).not.toHaveBeenCalled();
+      const host = document.createElement("div");
+      setContainer(host);
+      flush();
+      expect(session.mount).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          container: host,
+          font: { ...font, size: 18 },
+        }),
+      );
+      expect(attachment.setPresentation).toHaveBeenCalledExactlyOnceWith(
+        true,
+        true,
+      );
+      expect(attachment.setCursorOptions).toHaveBeenCalledExactlyOnceWith(
+        true,
+        "block",
+      );
+    } finally {
+      dispose();
+    }
+  });
+
   it("updates a single session as focus, visibility and settings change", () => {
     const frame = vi.fn((apply: FrameRequestCallback) => {
       apply(0);
