@@ -152,7 +152,7 @@ export const commands = {
 	aiReadDir: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<DirEntry[]>("ai_read_dir", { path, workspace }, options),
 	aiGrep: (pattern: string, root: string, glob: string[] | null, caseInsensitive: boolean | null, maxResults: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GrepResponse>("ai_grep", { pattern, root, glob, caseInsensitive, maxResults, workspace }, options),
 	aiGlob: (pattern: string, root: string, maxResults: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GlobResponse>("ai_glob", { pattern, root, maxResults, workspace }, options),
-	assetGrant: (path: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("asset_grant", { path, workspace }, options),
+	assetGrant: (path: string, workspace: WorkspaceEnv | null, pdfVersion: EditorFileVersion | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("asset_grant", { path, workspace, pdfVersion }, options),
 	assetRevoke: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("asset_revoke", { token }, options),
 	fsReadProjectMemory: (root: string, checkedPath: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("fs_read_project_memory", { root, checkedPath, workspace }, options),
 	/**  Returns the new mtime without a follow-up stat. */
@@ -1152,6 +1152,11 @@ export type DiskUsage = {
 	bytes: number,
 	entries: number,
 	truncated: boolean,
+};
+
+export type EditorFileVersion = {
+	hash: string,
+	size: number,
 };
 
 export type EditorFormatter = "lsp" | "biome" | "prettier" | "ruff" | "rustfmt" | "gofmt" | "clang-format" | "shfmt" | "zigfmt" | "custom";

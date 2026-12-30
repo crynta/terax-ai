@@ -210,7 +210,34 @@ fn read_file_detects_binary_via_invalid_utf8() {
 }
 
 #[test]
-fn read_file_treats_a_pdf_as_binary_even_when_it_is_valid_utf8() {
+fn a_renamed_markdown_file_and_an_existing_draft_keep_their_pdf_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let markdown = dir.path().join("notes.md");
+    let pdf = dir.path().join("notes.pdf");
+    let source = "%PDF-1.7\r\n1 0 obj << >> endobj\r\n%%EOF\r\n";
+    std::fs::write(&markdown, source).unwrap();
+    std::fs::rename(markdown, &pdf).unwrap();
+    assert!(matches!(
+        read_file_sync(&pdf, false).unwrap(),
+        ReadResult::Text { content, .. } if content == source
+    ));
+
+    let preview = read_editor_file_sync(&pdf, false, false).unwrap();
+    assert!(matches!(preview.file, ReadResult::Binary { .. }));
+    let draft = read_editor_file_sync(&pdf, false, true).unwrap();
+    assert!(matches!(draft.file, ReadResult::Text { content, .. } if content == source));
+    let expected = content_version(source.as_bytes());
+    assert_eq!(draft.version.unwrap().hash, expected.hash);
+    assert_eq!(preview.version.unwrap().hash, expected.hash);
+
+    std::fs::write(&pdf, b"%PDF-1.7\n\0").unwrap();
+    let binary = read_editor_file_sync(&pdf, false, true).unwrap();
+    assert!(matches!(binary.file, ReadResult::Binary { .. }));
+    assert!(binary.version.is_none());
+}
+
+#[test]
+fn editor_treats_a_pdf_as_binary_even_when_it_is_valid_utf8() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("doc.pdf");
     std::fs::write(
@@ -219,7 +246,7 @@ fn read_file_treats_a_pdf_as_binary_even_when_it_is_valid_utf8() {
     )
     .unwrap();
     assert!(matches!(
-        read_file_sync(&f, false).unwrap(),
+        read_editor_file_sync(&f, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
 }
@@ -241,14 +268,14 @@ fn pdf_detection_requires_a_matching_extension_and_header() {
         let path = dir.path().join(name);
         std::fs::write(&path, text).unwrap();
         assert!(matches!(
-            read_file_sync(&path, false).unwrap(),
+            read_editor_file_sync(&path, false, false).unwrap().file,
             ReadResult::Text { content, .. } if content == text
         ));
     }
     let path = dir.path().join("report.PdF");
     std::fs::write(&path, b"%PDF-1.7\r\n1 0 obj\n<< >>\nendobj\n%%EOF\r\n").unwrap();
     assert!(matches!(
-        read_file_sync(&path, false).unwrap(),
+        read_editor_file_sync(&path, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
 }
@@ -279,7 +306,7 @@ fn pdf_object_mentions_preserve_utf8_text() {
     ] {
         std::fs::write(&path, text).unwrap();
         assert!(matches!(
-            read_file_sync(&path, false).unwrap(),
+            read_editor_file_sync(&path, false, false).unwrap().file,
             ReadResult::Text { content, .. } if content == text
         ));
     }
@@ -302,7 +329,7 @@ fn pdf_object_headers_and_comments_span_lines() {
         std::fs::write(&path, format!("%PDF-1.7\n{object}\n%%EOF\n")).unwrap();
         assert!(
             matches!(
-                read_file_sync(&path, false).unwrap(),
+                read_editor_file_sync(&path, false, false).unwrap().file,
                 ReadResult::Binary { .. }
             ),
             "{object}"
@@ -331,13 +358,13 @@ fn pdf_cross_reference_can_follow_a_scalar_first_object() {
     ));
     std::fs::write(&path, pdf).unwrap();
     assert!(matches!(
-        read_file_sync(&path, false).unwrap(),
+        read_editor_file_sync(&path, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
     let text = "%PDF-1.7\nxref examples\nstartxref\n999999\n%%EOF";
     std::fs::write(&path, text).unwrap();
     assert!(
-        matches!(read_file_sync(&path, false).unwrap(), ReadResult::Text { content, .. } if content == text)
+        matches!(read_editor_file_sync(&path, false, false).unwrap().file, ReadResult::Text { content, .. } if content == text)
     );
 }
 
@@ -352,23 +379,23 @@ fn pdf_detection_uses_the_opened_name_and_accepts_cr_lines() {
     )
     .unwrap();
     assert!(matches!(
-        read_file_sync(&path, false).unwrap(),
+        read_editor_file_sync(&path, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
     std::fs::write(&path, "%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF").unwrap();
     assert!(matches!(
-        read_file_sync(&path, false).unwrap(),
+        read_editor_file_sync(&path, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
     let text = "%PDF-1.4\r12\t0 obj\r<< >>\r  endobj \r%%EOF\r";
     std::fs::write(&path, text).unwrap();
     std::fs::hard_link(&path, &alias).unwrap();
     assert!(matches!(
-        read_file_sync(&path, false).unwrap(),
+        read_editor_file_sync(&path, false, false).unwrap().file,
         ReadResult::Binary { .. }
     ));
     assert!(matches!(
-        read_file_sync(&alias, false).unwrap(),
+        read_editor_file_sync(&alias, false, false).unwrap().file,
         ReadResult::Text { content, .. } if content == text
     ));
 }

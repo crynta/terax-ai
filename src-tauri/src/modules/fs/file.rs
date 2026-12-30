@@ -109,7 +109,18 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::Binary { size });
     }
 
-    if bytes.starts_with(b"%PDF-")
+    match String::from_utf8(bytes) {
+        Ok(content) => Ok(ReadResult::Text {
+            content,
+            size,
+            mtime: mtime_millis(&meta),
+        }),
+        Err(_) => Ok(ReadResult::Binary { size }),
+    }
+}
+
+fn is_pdf(p: &Path, bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF-")
         && matches!(bytes.get(5..8), Some([b'0'..=b'9', b'.', b'0'..=b'9']))
         && matches!(bytes.get(8), Some(b'\r' | b'\n'))
         && p.extension()
@@ -122,18 +133,6 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
                 matches!(prefix.last(), Some(b'\r' | b'\n'))
                     && (has_pdf_xref(prefix) || has_pdf_dictionary(prefix))
             })
-    {
-        return Ok(ReadResult::Binary { size });
-    }
-
-    match String::from_utf8(bytes) {
-        Ok(content) => Ok(ReadResult::Text {
-            content,
-            size,
-            mtime: mtime_millis(&meta),
-        }),
-        Err(_) => Ok(ReadResult::Binary { size }),
-    }
 }
 
 fn has_pdf_xref(bytes: &[u8]) -> bool {
@@ -364,11 +363,42 @@ pub enum EditorSaveResult {
     Unavailable,
 }
 
-fn content_version(content: &[u8]) -> EditorFileVersion {
+pub(super) fn content_version(content: &[u8]) -> EditorFileVersion {
     EditorFileVersion {
         hash: format!("{:x}", Sha256::digest(content)),
         size: content.len() as u64,
     }
+}
+
+pub(super) fn read_editor_snapshot(
+    file: fs::File,
+    expected: EditorFileVersion,
+) -> Result<Vec<u8>, String> {
+    if expected.size > FORCE_MAX_READ_BYTES {
+        return Err("PDF preview is too large".into());
+    }
+    let bytes = read_bounded(file, expected.size).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != expected.size || content_version(&bytes).hash != expected.hash {
+        return Err("PDF changed since it was opened".into());
+    }
+    Ok(bytes)
+}
+
+fn read_editor_file_sync(
+    path: &Path,
+    force: bool,
+    preserve_text: bool,
+) -> Result<EditorFileRead, String> {
+    let mut file = read_file_sync(path, force)?;
+    let mut version = None;
+    if let ReadResult::Text { content, size, .. } = &file {
+        version = Some(content_version(content.as_bytes()));
+        // A text draft needs its source for reconciliation, even when it now forms a PDF.
+        if !preserve_text && is_pdf(path, content.as_bytes()) {
+            file = ReadResult::Binary { size: *size };
+        }
+    }
+    Ok(EditorFileRead { file, version })
 }
 
 #[tauri::command]
@@ -377,15 +407,11 @@ pub async fn fs_read_editor_file(
     path: String,
     workspace: Option<WorkspaceEnv>,
     force: bool,
+    preserve_text: bool,
 ) -> Result<EditorFileRead, String> {
     blocking(move || {
         let target = resolve_path(&path, &WorkspaceEnv::from_option(workspace));
-        let file = read_file_sync(&target, force)?;
-        let version = match &file {
-            ReadResult::Text { content, .. } => Some(content_version(content.as_bytes())),
-            _ => None,
-        };
-        Ok(EditorFileRead { file, version })
+        read_editor_file_sync(&target, force, preserve_text)
     })
     .await
 }

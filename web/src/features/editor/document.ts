@@ -14,7 +14,7 @@ import {
 
 export const FORCE_READ_LIMIT = 50 * 1024 * 1024;
 export type DocumentState =
-  | ReadResult
+  | (ReadResult & { pdfVersion?: EditorFileVersion })
   | { kind: "loading" }
   | { kind: "error"; message: string };
 export type DocumentConflict = "changed" | "unavailable";
@@ -92,7 +92,11 @@ export function createFileDocument(
       setState({ ...result, content: saved });
     } else {
       saved = buffer = "";
-      setState(result);
+      setState(
+        result.kind === "binary" && diskVersion
+          ? { ...result, pdfVersion: diskVersion }
+          : result,
+      );
     }
     updateDirty();
     setConflict(null);
