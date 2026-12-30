@@ -84,6 +84,35 @@ fn copies_files_and_directories_without_removing_sources() {
 }
 
 #[test]
+fn regular_file_copy_rejects_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("copy");
+    assert!(copy_regular_file(dir.path(), &dst).is_err());
+    assert!(!dst.exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn regular_file_copy_rejects_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    let link = dir.path().join("link");
+    let dst = dir.path().join("copy");
+    std::fs::write(&file, b"example").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(&file, &link) {
+        assert!(crate::modules::git::task_worktree::link_privilege_missing(
+            &error, true
+        ));
+        return;
+    }
+    assert!(copy_regular_file(&link, &dst).is_err());
+    assert!(!dst.exists());
+}
+
+#[test]
 fn protected_sources_fail_without_publishing_partial_folders() {
     let src = tempfile::tempdir().unwrap();
     let dest = tempfile::tempdir().unwrap();

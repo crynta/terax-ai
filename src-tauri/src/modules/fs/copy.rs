@@ -253,19 +253,48 @@ fn copy_recursive(src: &Path, dst: &Path, depth: usize, project: bool) -> io::Re
         }
         Ok(())
     } else if kind.is_file() {
-        let mut source = std::fs::File::open(src)?;
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dst)?;
-        io::copy(&mut source, &mut target)?;
-        target.set_permissions(metadata.permissions())
+        copy_regular_file(src, dst)
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "only files, folders and symbolic links can be copied",
         ))
     }
+}
+
+fn copy_regular_file(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    #[cfg(windows)]
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    // The entry can change between the directory scan and this open.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let mut source = options.open(src)?;
+    let metadata = source.metadata()?;
+    #[cfg(windows)]
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    io::copy(&mut source, &mut target)?;
+    target.set_permissions(metadata.permissions())
 }
 
 #[cfg(unix)]
