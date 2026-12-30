@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -408,6 +408,89 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn local_drive(path: &Path) -> bool {
+    // Even stat can wait for a disconnected mount. Keep the saved path.
+    !["/Volumes", "/media", "/run/media", "/mnt"]
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+#[cfg(windows)]
+fn local_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK};
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    matches!(
+        unsafe { GetDriveTypeW(root.as_ptr()) },
+        DRIVE_FIXED | DRIVE_RAMDISK
+    )
+}
+
+fn missing_local_directory(saved: &str) -> bool {
+    let path = Path::new(saved);
+    if !path.is_absolute() || saved.starts_with("//") || saved.starts_with(r"\\") {
+        return false;
+    }
+    #[cfg(any(unix, windows))]
+    if !local_drive(path) {
+        return false;
+    }
+
+    for entry in path.ancestors() {
+        let meta = match entry.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue
+            }
+            Err(_) => return false,
+        };
+        if entry == path && meta.is_dir() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+        }
+        #[cfg(unix)]
+        // A parent link can hide a mount point that still exists while offline.
+        return !meta.is_symlink() && entry.canonicalize().is_ok_and(|path| local_drive(&path));
+    }
+    false
+}
+
+fn local_directory(path: &Path) -> Option<String> {
+    (path.is_absolute() && path.to_str().is_some() && path.is_dir()).then(|| fs::to_canon(path))
+}
+
+fn restore_workspace(
+    bytes: &[u8],
+    home: Option<&str>,
+) -> Result<(Workspace, bool), persistence::PersistenceError> {
+    let mut missing = HashMap::new();
+    let model = persistence::load_workspace_with_local_dirs(bytes, |dir| {
+        let deleted = *missing
+            .entry(dir.clone())
+            .or_insert_with(|| missing_local_directory(&dir));
+        if deleted {
+            home.map(str::to_owned)
+        } else {
+            Some(dir)
+        }
+    })?;
+    Ok((model, missing.into_values().any(|gone| gone)))
+}
+
 fn apply_forwarded(model: &mut Workspace, inbox: &mut LaunchInbox) -> Result<(), String> {
     while let Some(target) = inbox.forwarded.pop_front() {
         // A live shell can have moved since its last cwd report. Only a
@@ -498,7 +581,7 @@ fn live_folder_handoffs_do_not_reuse_a_shell_but_files_still_do() {
 }
 
 /// Saved tabs, and whether this file may be written again.
-fn saved_workspace(path: &Path) -> (Workspace, bool) {
+fn saved_workspace(path: &Path, home: Option<&str>) -> (Workspace, bool) {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return (Workspace::default(), true),
@@ -507,8 +590,13 @@ fn saved_workspace(path: &Path) -> (Workspace, bool) {
             return (Workspace::default(), false);
         }
     };
-    let error = match persistence::load_workspace(&bytes) {
-        Ok(model) => return (model, true),
+    let error = match restore_workspace(&bytes, home) {
+        Ok((model, repaired)) => {
+            if repaired {
+                notices::restored_folders();
+            }
+            return (model, true);
+        }
         Err(e) => e,
     };
     log::error!("Could not restore the workspace: {error}");
@@ -528,7 +616,8 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     }
     let path = tauri_plugin_store::resolve_store_path(app, WORKSPACE_STORE_NAME)
         .map_err(|e| e.to_string())?;
-    let (mut model, writable) = saved_workspace(&path);
+    let home = dirs::home_dir().as_deref().and_then(local_directory);
+    let (mut model, writable) = saved_workspace(&path, home.as_deref());
     let default_env = app.state::<SettingsStore>().read_settings(|settings| {
         settings
             .default_workspace_env
@@ -544,7 +633,6 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         .iter()
         .find(|s| Some(s.meta.id.as_str()) == model.active_id())
         .map_or(&default_env, |s| &s.meta.env);
-    let home = dirs::home_dir().as_deref().map(fs::to_canon);
     let restored_home = match env {
         WorkspaceEnv::Local => home.clone(),
         WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone()).ok(),
@@ -553,7 +641,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
     if let Some(restored_home) = &restored_home {
         let _ = registry.authorize(workspace::resolve_path(restored_home, env));
     }
-    let launch_dir = Some(fs::to_canon(workspace::resolve_launch_dir()));
+    let launch_dir = local_directory(&workspace::resolve_launch_dir());
     {
         let inbox = app.state::<Mutex<LaunchInbox>>();
         let mut inbox = inbox.lock().unwrap();
@@ -676,8 +764,8 @@ pub(crate) async fn workspace_switch_environment(
         let home = match &env {
             WorkspaceEnv::Local => dirs::home_dir()
                 .as_deref()
-                .map(fs::to_canon)
-                .ok_or("could not resolve home directory")?,
+                .and_then(local_directory)
+                .ok_or("Home directory is unavailable. Check that it exists and is accessible.")?,
             WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone())?,
         };
         service.with_session(|s| {

@@ -102,6 +102,16 @@ pub(crate) fn unreadable(what: &'static str, reason: &str) {
     });
 }
 
+pub(crate) fn restored_folders() {
+    notices().set(Notice {
+        id: "restored-folders".into(),
+        title: "A saved folder is gone".into(),
+        text: "Check the working directory in your restored terminals before running commands."
+            .into(),
+        path: None,
+    });
+}
+
 pub(crate) fn folder_gone(path: &str) {
     notices().set(Notice {
         id: format!("folder:{path}"),

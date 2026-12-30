@@ -50,7 +50,11 @@ vi.mock("../TerminalPane", () => ({
       return () => props.registerHandle?.(props.leafId, null);
     });
     return (
-      <button type="button" onClick={() => props.onExit?.(props.leafId, 0)}>
+      <button
+        type="button"
+        data-cwd={props.initialCwd}
+        onClick={() => props.onExit?.(props.leafId, 0)}
+      >
         Exit
       </button>
     );
@@ -133,10 +137,16 @@ it("routes shell actions to the registered leaf and rechecks focus after looking
   expect(close).toHaveBeenCalledWith({ kind: "exitedLeaf", leafId: 12 });
 });
 
-function renderTerminal() {
+function renderTerminal(split = false) {
   const [focused, setFocused] = createSignal(true);
   let capabilities!: PaneCapabilities["terminal"];
-  const leaf = { kind: "leaf", id: 12, slotId: null, cwd: "/work" } as const;
+  const leaf = {
+    kind: "leaf",
+    id: 12,
+    slotId: null,
+    cwd: split ? null : "/work",
+  } as const;
+  const sibling = { ...leaf, id: 13, cwd: "/other" };
   const view = render(() => {
     const feature = createTerminalFeature({
       space: () => undefined,
@@ -153,9 +163,17 @@ function renderTerminal() {
           kind: "terminal",
           id: 4,
           title: "Shell",
-          activeLeafId: leaf.id,
-          tree: leaf,
-          cwd: null,
+          activeLeafId: split ? sibling.id : leaf.id,
+          tree: split
+            ? {
+                kind: "split",
+                id: 14,
+                dir: "row",
+                children: [sibling, leaf],
+                ratios: [0.5, 0.5],
+              }
+            : leaf,
+          cwd: split ? sibling.cwd : leaf.cwd,
           blocks: false,
           cold: false,
           private: false,
@@ -178,6 +196,11 @@ function renderTerminal() {
     insert: (text: string) => capabilities.insertCommand?.(text),
   };
 }
+
+it("does not start a restored pane in its sibling's directory", () => {
+  const { view } = renderTerminal(true);
+  expect(view.getByRole("button").getAttribute("data-cwd")).toBeNull();
+});
 
 it("recalls plain history at the guarded prompt without appending Enter", async () => {
   const { insert } = renderTerminal();

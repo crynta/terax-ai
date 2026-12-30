@@ -236,6 +236,13 @@ fn is_false(value: &bool) -> bool {
 }
 
 pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
+    load_workspace_with_local_dirs(bytes, Some)
+}
+
+pub fn load_workspace_with_local_dirs(
+    bytes: &[u8],
+    mut resolve: impl FnMut(String) -> Option<String>,
+) -> Result<Workspace, PersistenceError> {
     let mut store: Map<String, Value> = serde_json::from_slice(bytes)?;
     if store.is_empty() {
         return Ok(Workspace::default());
@@ -254,11 +261,34 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
     if store.keys().any(|key| !key.starts_with("state:")) {
         return Err(PersistenceError::InvalidSpaces);
     }
+    let active_id = saved_active
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|id| spaces.iter().any(|space| space.id == *id))
+        .map(str::to_owned)
+        .or_else(|| spaces.first().map(|space| space.id.clone()));
     let mut workspace = Workspace::default();
-    for meta in spaces {
+    for mut meta in spaces {
         if meta.id.is_empty() || workspace.spaces.iter().any(|s| s.meta.id == meta.id) {
             return Err(PersistenceError::InvalidSpaces);
         }
+        // A saved Explorer root can be on an offline mount. Only the active
+        // space needs its root at startup. Other roots can reuse a terminal check.
+        let active = active_id.as_ref() == Some(&meta.id);
+        if active && meta.env == WorkspaceEnv::Local {
+            meta.root = meta.root.and_then(&mut resolve);
+        }
+        let mut restore_dir = |cwd: String| match &meta.env {
+            WorkspaceEnv::Local => {
+                let at_root = !active && meta.root.as_ref() == Some(&cwd);
+                let cwd = resolve(cwd);
+                if at_root {
+                    meta.root.clone_from(&cwd);
+                }
+                cwd
+            }
+            WorkspaceEnv::Wsl { .. } => Some(cwd),
+        };
         let mut state = store
             .remove(&format!("state:{}", meta.id))
             .unwrap_or_default();
@@ -272,7 +302,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         if let Some(Value::Array(values)) = tab_values {
             for value in values {
                 if let Ok(tab) = serde_json::from_value(value) {
-                    let tab = hydrate_tab(&mut workspace, tab)?;
+                    let tab = hydrate_tab(&mut workspace, tab, &mut restore_dir)?;
                     positions.push(Some(tab.id));
                     tabs.push(tab);
                 } else {
@@ -310,12 +340,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         space.restore_layouts(&mut workspace, &current)?;
         workspace.spaces.push(space);
     }
-    workspace.active_id = saved_active
-        .as_ref()
-        .and_then(Value::as_str)
-        .filter(|id| workspace.spaces.iter().any(|space| space.meta.id == *id))
-        .map(str::to_owned)
-        .or_else(|| workspace.spaces.first().map(|space| space.meta.id.clone()));
+    workspace.active_id = active_id;
     workspace.space_mru = workspace.active_id.iter().cloned().collect();
     Ok(workspace)
 }
@@ -354,6 +379,7 @@ fn hydrate_pane(
     workspace: &mut Workspace,
     node: DiskPane,
     active_leaf_id: &mut Option<u32>,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
 ) -> Result<PaneNode, WorkspaceError> {
     match node {
         DiskPane::Leaf { cwd, active, agent } => {
@@ -361,11 +387,18 @@ fn hydrate_pane(
             if active {
                 active_leaf_id.get_or_insert(id);
             }
+            let agent = agent.and_then(PaneAgent::ended);
+            // An ended session needs its original folder to check whether it can resume.
+            let cwd = if agent.is_some() {
+                cwd
+            } else {
+                cwd.and_then(restore_dir)
+            };
             Ok(PaneNode::Leaf {
                 id,
                 slot_id: None,
                 cwd,
-                agent: agent.and_then(PaneAgent::ended),
+                agent,
             })
         }
         DiskPane::Split {
@@ -375,7 +408,7 @@ fn hydrate_pane(
         } => {
             let mut children = children
                 .into_iter()
-                .map(|node| hydrate_pane(workspace, node, active_leaf_id))
+                .map(|node| hydrate_pane(workspace, node, active_leaf_id, restore_dir))
                 .collect::<Result<Vec<_>, _>>()?;
             match children.len() {
                 0 => Ok(PaneNode::leaf(workspace.alloc_leaf_id()?, None)),
@@ -406,7 +439,11 @@ fn visit_leaves(node: &PaneNode, visit: &mut impl FnMut(u32, Option<&str>)) {
     }
 }
 
-fn hydrate_tab(workspace: &mut Workspace, tab: DiskTab) -> Result<Tab, WorkspaceError> {
+fn hydrate_tab(
+    workspace: &mut Workspace,
+    tab: DiskTab,
+    restore_dir: &mut impl FnMut(String) -> Option<String>,
+) -> Result<Tab, WorkspaceError> {
     let (title, kind) = match tab {
         DiskTab::Terminal {
             tree,
@@ -414,23 +451,9 @@ fn hydrate_tab(workspace: &mut Workspace, tab: DiskTab) -> Result<Tab, Workspace
             custom_title,
         } => {
             let mut marked_leaf_id = None;
-            let tree = hydrate_pane(workspace, tree, &mut marked_leaf_id)?;
-            let mut first_leaf_id = None;
-            let mut first_cwd = None;
-            let mut marked_cwd = None;
-            visit_leaves(&tree, &mut |id, cwd| {
-                if first_leaf_id.is_none() {
-                    first_leaf_id = Some(id);
-                    first_cwd = cwd.map(str::to_owned);
-                }
-                if marked_leaf_id == Some(id) {
-                    marked_cwd = cwd.map(str::to_owned);
-                }
-            });
-            let active_leaf_id = marked_leaf_id
-                .or(first_leaf_id)
-                .expect("hydrated pane has a leaf");
-            let cwd = marked_cwd.or(first_cwd);
+            let tree = hydrate_pane(workspace, tree, &mut marked_leaf_id, restore_dir)?;
+            let active_leaf_id = marked_leaf_id.unwrap_or_else(|| tree.first_leaf_slot_id());
+            let cwd = tree.leaf_cwd(active_leaf_id).map(str::to_owned);
             let title = custom_title.clone().unwrap_or_else(|| {
                 match cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
                     Some(cwd) => super::basename(cwd).to_owned(),

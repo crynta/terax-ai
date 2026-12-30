@@ -170,7 +170,7 @@ export function createTerminalFeature(options: {
         visible={props.visible}
         focused={props.focused}
         blocks={props.tab.blocks}
-        initialCwd={props.leaf.cwd ?? props.tab.cwd ?? undefined}
+        initialCwd={props.leaf.cwd ?? undefined}
         returned={props.leaf.agent}
         dropTarget={drop.target() === leafId}
         registerHandle={(_, next) => {
