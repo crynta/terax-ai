@@ -78,6 +78,7 @@ A 10-minute conversation saves a 500-line PR that doesn't fit the roadmap.
 
 Terax positions itself as **lightweight, fast, production-grade**. Every PR is reviewed against:
 
+- `pnpm check` clean. It runs the checks below that your change needs, the same ones as CI.
 - `pnpm lint` clean
 - `pnpm check-types` clean
 - `pnpm test` clean

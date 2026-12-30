@@ -1,31 +1,109 @@
 name: CI
 
+# "scope" reads the changed files and picks the jobs (scripts/ci/scope.mjs).
+# "CI passed" is the only check that main requires. Every night all jobs run.
+
 on:
   pull_request:
-    branches: [main, migration/v0.10]
+    branches: [main]
   push:
-    branches: [main, migration/v0.10]
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Every push to main keeps its own run, since each checks only its own files.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Line numbers in a backtrace are enough here and link faster.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The night run also tries the newest Rust, so its new warnings never stop a pull request.
+  LINT_TOOLCHAIN: ${{ github.event_name == 'schedule' && 'stable' || '1.100.1' }}
+  TEST_TOOLCHAIN: '1.98.1'
 
 jobs:
-  frontend:
+  scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      workflows: ${{ steps.scope.outputs.workflows }}
+      web: ${{ steps.scope.outputs.web }}
+      terminal: ${{ steps.scope.outputs.terminal }}
+      rust: ${{ steps.scope.outputs.rust }}
+      nix: ${{ steps.scope.outputs.nix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - run: node --test scripts/ci/scope.test.mjs
+
+      - name: Pick the checks
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=
+          case "$EVENT" in
+            # A pull request is checked out as its merge into main.
+            pull_request) base=HEAD^1 ;;
+            push)
+              if git fetch --quiet --depth=1 origin "$BEFORE"; then base="$BEFORE"; fi ;;
+            workflow_dispatch)
+              if [ "$GITHUB_REF" != refs/heads/main ]; then
+                git fetch --quiet --depth=1 origin main
+                base=FETCH_HEAD
+              fi ;;
+          esac
+          if [ -z "$base" ]; then
+            node scripts/ci/scope.mjs
+          else
+            git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/files"
+            node scripts/ci/scope.mjs "$RUNNER_TEMP/files"
+          fi
+
+  workflows:
+    needs: scope
+    if: needs.scope.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - name: actionlint
+        env:
+          VERSION: 1.7.12
+          SHELLCHECK_OPTS: --severity=warning
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          file="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$file" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $file" | sha256sum --check
+          tar -xzf "$file" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
 
-      - uses: actions/setup-node@v7
+  frontend:
+    needs: scope
+    if: needs.scope.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
         with:
-          node-version: 24
-          cache: pnpm
+          persist-credentials: false
 
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/web
 
       - name: Audit (advisory)
         run: pnpm audit --prod --audit-level high
@@ -52,28 +130,29 @@ jobs:
         run: pnpm knip
         continue-on-error: true
 
-  terminal-platforms:
+  terminal:
     name: terminal-test (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.terminal == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/web
+
       - name: Terminal models, input, blocks, transport, and renderer lifecycle
         run: pnpm exec vitest run --root web src/features/terminal
 
       - name: PowerShell profile under StrictMode
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $test = 'src-tauri/src/modules/pty/scripts/profile.test.ps1'
           powershell.exe -NoProfile -NonInteractive -File $test
@@ -81,59 +160,51 @@ jobs:
           pwsh.exe -NoProfile -NonInteractive -File $test
 
       - uses: actions/cache@v6
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         with:
           path: ~/Library/Caches/ms-playwright
           key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Terminal compositor pixel parity (DPR 1, 1.25, 1.5, 2)
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         env:
           TERAX_VISUAL_SOFTWARE: '1'
         run: |
           pnpm exec playwright install chromium --no-shell
           pnpm test:terminal-scaling
 
+      - uses: ./.github/actions/native-vt
+        if: runner.os == 'macOS'
+        with:
+          platform: macos-latest
+          target: aarch64-apple-darwin
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+        with:
+          toolchain: ${{ env.TEST_TOOLCHAIN }}
+
+      - name: Compare native VT and shipped WASM frames
+        if: runner.os == 'macOS'
+        run: node scripts/vt-spike/run.mjs --equivalence
+
   rust:
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-22.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            bubblewrap \
-            socat \
-            fish \
-            zsh \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            librsvg2-dev \
-            libssl-dev
-
-      - uses: ./.github/actions/native-vt
+      - uses: ./.github/actions/rust
         with:
           platform: ubuntu-22.04
           target: x86_64-unknown-linux-gnu
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-
-      - uses: taiki-e/install-action@v2.90.17
-        with:
-          tool: cargo-nextest,cargo-machete
-
-      - name: cargo check
-        working-directory: src-tauri
-        run: cargo check --all-targets --locked
+          toolchain: ${{ env.LINT_TOOLCHAIN }}
+          tools: cargo-nextest,cargo-machete
+          packages: fish zsh
 
       - name: cargo clippy
         working-directory: src-tauri
@@ -159,6 +230,8 @@ jobs:
 
   rust-platforms:
     name: rust-test (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -172,38 +245,17 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap socat libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev
-
-      - uses: ./.github/actions/native-vt
+      - uses: ./.github/actions/rust
         with:
           platform: ${{ matrix.os }}
           target: ${{ matrix.target }}
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.98.1
-          components: clippy
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-
-      - uses: taiki-e/install-action@v2.90.17
-        with:
-          tool: cargo-nextest
-
-      - name: cargo check
-        working-directory: src-tauri
-        run: cargo check --all-targets --locked
+          toolchain: ${{ env.TEST_TOOLCHAIN }}
 
       - name: Clippy with native VT
         working-directory: src-tauri
@@ -217,65 +269,72 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --locked --no-fail-fast --retries 2
 
-      - uses: pnpm/action-setup@v6
-        if: runner.os == 'macOS'
-
-      - uses: actions/setup-node@v7
-        if: runner.os == 'macOS'
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Compare native VT and shipped WASM frames
-        if: runner.os == 'macOS'
-        run: |
-          pnpm install --frozen-lockfile
-          node scripts/vt-spike/run.mjs --equivalence
-
-  coverage:
-    runs-on: ubuntu-22.04
-    needs: rust
+  nix:
+    needs: scope
+    if: needs.scope.outputs.nix == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install Linux build dependencies
+      - name: Install Nix
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            bubblewrap \
-            socat \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            librsvg2-dev \
-            libssl-dev
+          sudo apt-get install -y --no-install-recommends nix-bin nix-setup-systemd
 
-      - uses: ./.github/actions/native-vt
+      # Building checks the published file against its hash in nix/sources.json.
+      - name: Evaluate every system and build this one
+        run: |
+          with_flakes=(sudo nix --extra-experimental-features 'nix-command flakes')
+          flake="path:$PWD"
+          "${with_flakes[@]}" flake check --no-build --all-systems "$flake"
+          "${with_flakes[@]}" build --no-link --print-build-logs "$flake#terax"
+
+  coverage:
+    needs: scope
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
         with:
           platform: ubuntu-22.04
           target: x86_64-unknown-linux-gnu
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
+          toolchain: ${{ env.LINT_TOOLCHAIN }}
           components: llvm-tools-preview
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          key: coverage
-
-      - uses: taiki-e/install-action@v2.90.17
-        with:
-          tool: cargo-llvm-cov,cargo-nextest
+          tools: cargo-llvm-cov,cargo-nextest
+          cache-key: coverage
 
       - name: Generate coverage
         working-directory: src-tauri
         run: cargo llvm-cov nextest --locked --no-fail-fast --lcov --output-path lcov.info
 
-      - name: Upload coverage artifact
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
           name: lcov-report
           path: src-tauri/lcov.info
           if-no-files-found: error
+
+  passed:
+    name: CI passed
+    if: always()
+    needs: [scope, workflows, frontend, terminal, rust, rust-platforms, nix, coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No job failed
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ "$SCOPE" = success ]
+          for result in $RESULTS; do
+            case "$result" in success | skipped) ;; *) exit 1 ;; esac
+          done
