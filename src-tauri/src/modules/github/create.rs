@@ -33,7 +33,7 @@ fn repo_id<'a>(value: &'a Value, repo: &GithubRepo) -> Result<&'a str> {
 }
 
 fn unconfirmed() -> GithubProblem {
-    GithubProblem::failed("Check GitHub for the pull request before trying again.")
+    GithubProblem::failed("The pull request may already be open. Check GitHub before trying again.")
 }
 
 impl Github {
@@ -108,12 +108,20 @@ impl Github {
                 .as_str()
                 .is_some_and(|s| s.eq_ignore_ascii_case(&url))
                 || pull["headRepository"]["id"] != fork
-                || pull["headRefOid"] != request.head_sha
                 || pull["headRefName"] != branch
                 || pull["baseRefName"] != request.base
                 || (!existing && pull["isDraft"] != request.draft)
             {
                 return Err(unconfirmed());
+            }
+            let head = pull["headRefOid"]
+                .as_str()
+                .filter(|oid| is_object(oid))
+                .ok_or_else(unconfirmed)?;
+            if head != request.head_sha {
+                return Err(GithubProblem::failed(format!(
+                    "Pull request #{number} points to a different commit. Review it on GitHub before trying again."
+                )));
             }
             Ok(GithubCreated {
                 number,

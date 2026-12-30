@@ -86,6 +86,8 @@ pub async fn github_checks(
 }
 
 /// Only an explicit user action can open a pull request.
+/// Before submitting, explain that GitHub uses the current branch tip.
+/// A push can change it after the commit check.
 #[tauri::command]
 #[specta::specta]
 pub async fn github_create(

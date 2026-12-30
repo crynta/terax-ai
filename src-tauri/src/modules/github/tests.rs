@@ -502,10 +502,39 @@ mod with_gh {
     }
 
     #[test]
+    fn a_push_during_creation_reports_the_pull_request_for_review() {
+        let (folder, request) = published();
+        let mut pull = created(&request);
+        pull["headRefOid"] = BASE.into();
+        let fake = creating(&request).answer(
+            "result",
+            &json!({"data":{"createPullRequest":{"pullRequest":pull}}}),
+        );
+        assert_eq!(
+            submit(&fake, &folder, &request).unwrap_err(),
+            GithubProblem::failed(
+                "Pull request #7 points to a different commit. Review it on GitHub before trying again."
+            )
+        );
+        assert_eq!(
+            fake.asked()
+                .iter()
+                .filter(|s| s.contains("--input"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn a_lost_reply_is_reconciled_without_a_second_write() {
         let (folder, request) = published();
         let fake = creating(&request);
-        assert!(submit(&fake, &folder, &request).is_err());
+        assert_eq!(
+            submit(&fake, &folder, &request).unwrap_err(),
+            GithubProblem::failed(
+                "The pull request may already be open. Check GitHub before trying again."
+            )
+        );
         let fake = fake.answer("prepare", &preparing(&request, vec![created(&request)]));
         let result = submit(&fake, &folder, &request).unwrap();
         assert!(result.existing);

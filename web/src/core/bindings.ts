@@ -258,7 +258,11 @@ export const commands = {
 	githubMine: (repo: GithubRepo, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_mine", { repo }, options),
 	githubSearch: (repo: GithubRepo, words: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_search", { repo, words }, options),
 	githubChecks: (repo: GithubRepo, number: number, head: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubChecks_Serialize | null>("github_checks", { repo, number, head }, options),
-	/**  Only an explicit user action can open a pull request. */
+	/**
+	 *  Only an explicit user action can open a pull request.
+	 *  Before submitting, explain that GitHub uses the current branch tip.
+	 *  A push can change it after the commit check.
+	 */
 	githubCreate: (folder: string, workspace: WorkspaceEnv | null, repo: GithubRepo, request: GithubCreate, options?: InvokeOptions) => __TAURI_INVOKE<GithubCreated>("github_create", { folder, workspace, repo, request }, options),
 	/**  Only the person's click in the panel calls this. Agents have no tool for it. */
 	githubMerge: (repo: GithubRepo, number: number, method: MergeMethod, head: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_merge", { repo, number, method, head }, options),
