@@ -61,7 +61,7 @@ function tauriTransport(streamOpen: PtyIpc["streamOpen"]): PtyStreamTransport {
 
 let hub: PtyOutputHub | null = null;
 
-function outputHub(streamOpen: PtyIpc["streamOpen"]): PtyOutputHub {
+export function outputHub(streamOpen: PtyIpc["streamOpen"]): PtyOutputHub {
   hub ??= new PtyOutputHub(tauriTransport(streamOpen));
   return hub;
 }

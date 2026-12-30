@@ -26,6 +26,7 @@ pub mod orchestration;
 pub mod palette;
 pub mod proc;
 pub mod pty;
+pub(crate) mod remote;
 pub mod runtime;
 pub mod scm;
 pub mod secrets;

@@ -123,6 +123,10 @@ export class PtyOutputHub {
     return this.opening;
   }
 
+  get streamToken(): Uint8Array | undefined {
+    return this.token?.slice();
+  }
+
   /**
    * Starts delivering a PTY's output. Native holds a terminal's output until
    * its receiver announces itself here, so nothing can arrive for an id the

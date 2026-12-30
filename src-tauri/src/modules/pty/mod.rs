@@ -15,6 +15,7 @@ mod protocol;
 mod queue;
 mod session;
 pub(crate) mod shell_init;
+pub(crate) mod ssh;
 mod terminal_colors;
 #[cfg(unix)]
 mod unix_reader;
@@ -891,7 +892,8 @@ pub fn pty_close_all(
     webview: tauri::Webview,
     state: tauri::State<PtyState>,
 ) -> Result<usize, String> {
-    let count = state.close_all(webview.label());
+    let count =
+        state.close_all(webview.label()) + ssh::close_window(webview.app_handle(), webview.label());
     if count > 0 {
         log::info!("pty_close_all: reaped {count} orphaned session(s)");
     }
@@ -923,6 +925,7 @@ pub async fn pty_stream_open(
             log::error!("pty_stream_open refused: {reason}");
             reason.to_string()
         })?;
+    ssh::stream_changed(&webview);
     Ok(format!("{token:016x}"))
 }
 

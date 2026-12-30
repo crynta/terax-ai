@@ -1,16 +1,13 @@
 import {
   commands,
-  type TerminalColors,
   type WorkspaceEnv,
   type WorkspaceView_Serialize,
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import type { BeginEditorNavigation } from "@/features/panes";
 import { toast } from "@/ui/toast";
-import {
-  createPtyBridge,
-  type PtyColors,
-} from "@/features/terminal/lib/ptyBridge";
+import { createPtyBridge } from "@/features/terminal/lib/ptyBridge";
+import { wireColors } from "@/features/terminal/lib/ptyColors";
 import { isTauri } from "@tauri-apps/api/core";
 import { untrack } from "solid-js";
 import { useTerminalAgents } from "./terminalAgents";
@@ -20,17 +17,6 @@ import {
 } from "./terminalSettings";
 
 const LOCAL: WorkspaceEnv = { kind: "local" };
-
-function wireColors(colors: PtyColors): TerminalColors {
-  if (colors.palette.length !== 16)
-    throw new RangeError("Expected the 16 ANSI terminal colors.");
-  return {
-    foreground: [...colors.foreground],
-    background: [...colors.background],
-    cursor: [...colors.cursor],
-    palette: colors.palette.map((rgb) => [...rgb]) as TerminalColors["palette"],
-  };
-}
 
 function showOutputPaused(
   status: "stalled" | "failed",
