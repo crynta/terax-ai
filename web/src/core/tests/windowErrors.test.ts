@@ -53,9 +53,9 @@ describe("release logs", () => {
       [
         "[webview] error: Error: https://[redacted]@example.test/search?[redacted] failed\n" +
           "    at load (http://tauri.localhost/assets/app.js:3:8)\n" +
-          "    at render (http://tauri.localhost/assets/app.js?[redacted]:9:12)\n" +
-          "    at eval (eval at load (http://tauri.localhost/app.js?[redacted]:2:3), <anonymous>:4:5)\n" +
-          "render@https://example.test/script.js#[redacted]:5:6",
+          "    at render (http://tauri.localhost/assets/app.js?[redacted])\n" +
+          "    at eval (eval at load (http://tauri.localhost/app.js?[redacted]), <anonymous>:4:5)\n" +
+          "render@https://example.test/script.js#[redacted]",
       ],
       [
         "[webview] unhandled rejection: Retry? HTTP://example.test/#[redacted] or https://example.test/@me?[redacted]",
@@ -91,7 +91,14 @@ describe("release logs", () => {
         failure.toString(),
         "global code@https://example.test/app.js?v=1:10:5",
       ].join("\n");
-      window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          error: failure,
+          filename: "https://example.test/?q=",
+          lineno: 123,
+          colno: 456,
+        }),
+      );
       window.dispatchEvent(
         Object.assign(new Event("unhandledrejection"), { reason: failure }),
       );
@@ -99,7 +106,7 @@ describe("release logs", () => {
       const expected =
         name +
         ": offline\n    at https://example.test/?[redacted]\n" +
-        "global code@https://example.test/app.js?[redacted]:10:5";
+        "global code@https://example.test/app.js?[redacted]";
       expect(error.mock.calls).toEqual([
         [`[webview] error: ${expected}`],
         [`[webview] unhandled rejection: ${expected}`],
@@ -120,9 +127,14 @@ describe("release logs", () => {
   );
 
   it.each([
+    ["https://a.test/?q=1,https://b.test/y", "https://a.test/?[redacted]"],
     [
-      "https://a.test/?q=1,https://b.test/y",
-      "https://a.test/?[redacted],https://b.test/y",
+      "https://a.test/#draft;https://b.test/private",
+      "https://a.test/#[redacted]",
+    ],
+    [
+      "https://a.test/?q=1, https://b.test/y",
+      "https://a.test/?[redacted] https://b.test/y",
     ],
     ['"https://a.test/?q=2",status=500', '"https://a.test/?[redacted]'],
     [
@@ -140,10 +152,40 @@ describe("release logs", () => {
     expect(error).toHaveBeenCalledWith(`[webview] error: ${expected}`);
   });
 
+  it("keeps a frame position only when the webview confirms the full URL and coordinates", async () => {
+    const failure = new Error("offline");
+    failure.stack = [
+      "    at load (https://a.test/app.js?v=1:10:5)",
+      "    at render (https://a.test/app.js?v=1:12:8)",
+      "    at start (https://a.test/app.js?v=2:10:5)",
+    ].join("\n");
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        error: failure,
+        filename: "https://a.test/app.js?v=1",
+        lineno: 10,
+        colno: 5,
+      }),
+    );
+    await vi.dynamicImportSettled();
+    expect(error).toHaveBeenCalledWith(
+      "[webview] error:     at load (https://a.test/app.js?[redacted]:10:5)\n" +
+        "    at render (https://a.test/app.js?[redacted])\n" +
+        "    at start (https://a.test/app.js?[redacted])",
+    );
+  });
+
   it("keeps a WebKit frame when its path contains the error message", async () => {
     const failure = new Error("app");
     failure.stack = "load@https://example.test/app.js?v=1:10:5";
-    window.dispatchEvent(new ErrorEvent("error", { error: failure }));
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        error: failure,
+        filename: "https://example.test/app.js?v=1",
+        lineno: 10,
+        colno: 5,
+      }),
+    );
     await vi.dynamicImportSettled();
     expect(error).toHaveBeenCalledWith(
       "[webview] error: load@https://example.test/app.js?[redacted]:10:5",
