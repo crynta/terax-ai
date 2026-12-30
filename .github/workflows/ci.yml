@@ -273,7 +273,7 @@ jobs:
       - name: Install Nix
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nix-bin
+          sudo apt-get install -y --no-install-recommends nix-bin nix-setup-systemd
 
       # Building checks the published file against its hash in nix/sources.json.
       - name: Evaluate every system and build this one
