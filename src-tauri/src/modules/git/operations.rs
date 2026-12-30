@@ -328,32 +328,55 @@ fn diff_inner(
     })
 }
 
-fn staged_source(repo: &ResolvedGitDirectory, to: &str) -> Result<Option<String>> {
+struct StagedRename {
+    from: String,
+    head: String,
+    index: String,
+}
+
+fn staged_source(repo: &ResolvedGitDirectory, to: &str) -> Option<StagedRename> {
+    // A failed repository-wide lookup must not hide the per-file diff.
     let output = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
         ["status", "--porcelain=v2", "-z", "--untracked-files=no"],
         DEFAULT_TIMEOUT_SECS,
         crate::modules::git::types::MAX_OUTPUT_BYTES,
-    )?;
-    if output.truncated {
-        return Err(GitError::command(
-            "git status",
-            "staged change list too large",
-        ));
+    )
+    .ok()?;
+    if output.truncated || output.timed_out || output.exit_code != Some(0) {
+        return None;
     }
-    ensure_success(&output, "git status failed")?;
-    let status = std::str::from_utf8(&output.stdout)
-        .map_err(|_| GitError::Unsupported("The staged paths are not valid UTF-8."))?;
-    let previous = parse_porcelain_v2(status)
-        .files
-        .into_iter()
-        .find(|file| file.path == to && matches!(file.index_status.as_str(), "R" | "C"))
-        .and_then(|file| file.original_path);
-    if let Some(path) = previous.as_deref() {
-        resolve_within_repo(&repo.local_path, path)?;
+    staged_rename(std::str::from_utf8(&output.stdout).ok()?, to)
+}
+
+fn staged_rename(status: &str, to: &str) -> Option<StagedRename> {
+    let mut records = status.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let Some(entry) = record.strip_prefix("2 ") else {
+            continue;
+        };
+        let from = records.next()?;
+        // Porcelain v2 gives us both blobs in the same rename or copy record.
+        let fields: Vec<_> = entry.splitn(9, ' ').collect();
+        let [xy, "N...", _, _, _, head, index, _, path] = fields[..] else {
+            continue;
+        };
+        if path == to && xy.starts_with(['R', 'C']) {
+            if ![head, index]
+                .iter()
+                .all(|id| matches!(id.len(), 40 | 64) && sha_is_safe(id))
+            {
+                return None;
+            }
+            return Some(StagedRename {
+                from: from.into(),
+                head: head.into(),
+                index: index.into(),
+            });
+        }
     }
-    Ok(previous)
+    None
 }
 
 pub fn diff_content(
@@ -373,31 +396,22 @@ pub fn diff_content(
         resolve_within_repo(&repo_root.local_path, previous)?;
     }
 
-    let index = || {
-        git_show_text(
-            &repo_root.workspace,
-            &repo_root.git_path,
-            &format!(":{rel_path}"),
-        )
-    };
+    let show = |spec: &str| git_show_text(&repo_root.workspace, &repo_root.git_path, spec);
+    let index = || show(&format!(":{rel_path}"));
     let mut source_path = None;
     let (original, modified) = if staged {
-        let modified = index()?;
-        let head = |path: &str| {
-            git_show_text(
-                &repo_root.workspace,
-                &repo_root.git_path,
-                &format!("HEAD:{path}"),
-            )
+        let head = show(&format!("HEAD:{rel_path}"))?;
+        let rename = match head {
+            TextSource::Missing => staged_source(&repo_root, &rel_path),
+            _ => None,
         };
-        let mut original = head(&rel_path)?;
-        if matches!(original, TextSource::Missing) && !matches!(modified, TextSource::Missing) {
-            source_path = staged_source(&repo_root, &rel_path)?;
-            if let Some(previous) = source_path.as_deref() {
-                original = head(previous)?;
-            }
+        if let Some(rename) = rename {
+            resolve_within_repo(&repo_root.local_path, &rename.from)?;
+            source_path = Some(rename.from);
+            (show(&rename.head)?, show(&rename.index)?)
+        } else {
+            (head, index()?)
         }
-        (original, modified)
     } else {
         (index()?, read_text_file(&worktree_path)?)
     };
@@ -1468,6 +1482,27 @@ mod history_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_rename_uses_both_blobs_from_the_same_status_record() {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.write("old name", &"line\n".repeat(20));
+        repo.commit_all("before");
+        repo.git(&["mv", "old name", "new name"]);
+        repo.write("new name", &("line\n".repeat(20) + "added\n"));
+        repo.git(&["add", "new name"]);
+        let status = repo.git(&["status", "--porcelain=v2", "-z"]);
+        let before = repo.git(&["rev-parse", "HEAD:old name"]);
+        let after = repo.git(&["rev-parse", ":new name"]);
+
+        repo.write("new name", "replacement\n");
+        repo.git(&["add", "new name"]);
+        let rename = staged_rename(&status, "new name").unwrap();
+        assert_eq!(rename.from, "old name");
+        assert_eq!(rename.head, before.trim());
+        assert_eq!(rename.index, after.trim());
+        assert_ne!(rename.index, repo.git(&["rev-parse", ":new name"]).trim());
+    }
 
     #[test]
     fn set_upstream_push_ends_option_parsing_before_the_names() {

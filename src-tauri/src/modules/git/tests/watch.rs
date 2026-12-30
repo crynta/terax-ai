@@ -436,6 +436,30 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
     assert_eq!(undone.original_content, undone.modified_content);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_status_entry_does_not_hide_a_staged_addition() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = TestRepo::new();
+    repo.write("added", "new file\n");
+    let other = std::ffi::OsStr::from_bytes(b"other-\xff");
+    std::fs::write(repo.root.join(other), "other\n").unwrap();
+    repo.git(&["add", "-A"]);
+    let added = crate::modules::git::operations::diff_content(
+        &repo.registry,
+        &repo.path(),
+        "added",
+        true,
+        None,
+        &repo.ws,
+    )
+    .unwrap();
+    assert!(added.original_content.is_empty());
+    assert_eq!(added.modified_content, "new file\n");
+    assert!(added.fallback_patch.contains("new file mode"));
+}
+
 #[test]
 fn staged_previews_follow_the_copy_and_rename_policy_of_status() {
     let repo = TestRepo::new();
