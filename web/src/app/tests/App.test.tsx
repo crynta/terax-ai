@@ -1236,7 +1236,8 @@ it("offers to set up the agents until that is answered, and again when asked", a
   for (let time = 0; time < 2; time++) {
     setSeen("agents");
     flush();
-    await vi.waitFor(() => expect(dialog()).toBeTruthy());
+    // The dialog is loaded when it is first shown.
+    await vi.waitFor(() => expect(dialog()).toBeTruthy(), 5000);
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
     await vi.waitFor(() => expect(seen()).toBe("seen"));
     flush();

@@ -68,9 +68,13 @@
   }
 }
 
-.voice-claude {
-  display: flex;
-  color: #d97757;
+/* Claude hears the microphone itself, so there is no level to draw. */
+.voice-live {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  margin-inline: 0.125rem;
+  border-radius: 999px;
+  background: var(--color-rose-500);
 }
 
 .voice-time {
