@@ -239,6 +239,8 @@ command_group!(
     main_commands,
     [
         pty::pty_open,
+        pty::ssh::ssh_terminal_open,
+        pty::ssh::ssh_terminal_update,
         pty::pty_native_tick,
         pty::pty_native_intent,
         pty::pty_native_input,
@@ -573,6 +575,7 @@ pub fn run() {
     // Keep raw IPC bodies, headers, responses and channels on their existing handlers.
     let raw_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         pty::pty_write,
+        pty::ssh::ssh_terminal_write,
         lsp::lsp_spawn,
         net::ai_http_stream,
         modules::ai_sessions::ai_session_load,
@@ -646,6 +649,7 @@ pub fn run() {
                 }
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
+                    pty::ssh::close_window(webview.app_handle(), webview.label());
                 }
                 webview
                     .state::<modules::palette::PaletteState>()
@@ -768,7 +772,7 @@ pub fn run() {
             }
             match invoke.message.command() {
                 "ai_session_load" | "ai_session_save" | "ai_http_stream" | "lsp_spawn"
-                | "pty_write" => raw_handler(invoke),
+                | "pty_write" | "ssh_terminal_write" => raw_handler(invoke),
                 "ai_session_create"
                 | "ai_generate_commit_message"
                 | "ai_cancel_inline"
@@ -827,6 +831,7 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
+                        pty::ssh::close_window(app, &label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed

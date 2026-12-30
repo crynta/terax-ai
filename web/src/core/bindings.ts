@@ -7,6 +7,8 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	ptyOpen: (cols: number, rows: number, cwd: string | null, workspace: WorkspaceEnv | null, blocks: boolean | null, shell: string | null, paneId: PtyPane | null, presentation: PtyOpenPresentation | null, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("pty_open", { cols, rows, cwd, workspace, blocks, shell, paneId, presentation, colors }, options),
+	sshTerminalOpen: (stream: string, host: string, root: string, cols: number, rows: number, colors: TerminalColors | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("ssh_terminal_open", { stream, host, root, cols, rows, colors }, options),
+	sshTerminalUpdate: (terminal: SshTerminal, update: SshTerminalUpdate, options?: InvokeOptions) => __TAURI_INVOKE<null>("ssh_terminal_update", { terminal, update }, options),
 	ptyNativeTick: (ids: number[], refresh: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_tick", { ids, refresh }, options),
 	ptyNativeIntent: (id: number, intent: NativeIntent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pty_native_intent", { id, intent }, options),
 	ptyNativeInput: (id: number, input: NativeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("pty_native_input", { id, input }, options),
@@ -3827,6 +3829,13 @@ export type SpaceView_Serialize = {
 };
 
 export type SplitDir = "row" | "col";
+
+export type SshTerminal = {
+	id: number,
+	stream: string,
+};
+
+export type SshTerminalUpdate = { kind: "resize"; cols: number; rows: number } | { kind: "colors"; colors: TerminalColors } | { kind: "close" };
 
 export type StartRequest = StartRequest_Serialize | StartRequest_Deserialize;
 

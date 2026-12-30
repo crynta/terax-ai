@@ -766,6 +766,23 @@ pub(super) fn spawn_with(
     size: PtySize,
     build_command: impl FnOnce() -> Result<CommandBuilder, String>,
 ) -> Result<Arc<Session>, String> {
+    spawn_pty(host, size, build_command, true)
+}
+
+pub(super) fn spawn_remote(
+    host: Host,
+    size: PtySize,
+    command: CommandBuilder,
+) -> Result<Arc<Session>, String> {
+    spawn_pty(host, size, || Ok(command), false)
+}
+
+fn spawn_pty(
+    host: Host,
+    size: PtySize,
+    build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+    detect_agents: bool,
+) -> Result<Arc<Session>, String> {
     #[cfg(windows)]
     let _spawn_guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
 
@@ -919,7 +936,9 @@ pub(super) fn spawn_with(
                 output_r.finish_reading();
                 return;
             }
-            agent_detect.start_bound(&|t| signal(t));
+            if detect_agents {
+                agent_detect.start_bound(&|t| signal(t));
+            }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let follow = weak.upgrade().is_some_and(|s| s.cwd.get().is_some());
             let mut buf = [0u8; READ_BUF];
@@ -956,11 +975,13 @@ pub(super) fn spawn_with(
                             );
                         }
                         let read = &buf[..n];
-                        agent_detect.process(read, |event| match event {
-                            Signal::Title(text) => title(text),
-                            Signal::Transition(t) => signal(t),
-                            Signal::Notification(n) => notify(n.into_event(id)),
-                        });
+                        if detect_agents {
+                            agent_detect.process(read, |event| match event {
+                                Signal::Title(text) => title(text),
+                                Signal::Transition(t) => signal(t),
+                                Signal::Notification(n) => notify(n.into_event(id)),
+                            });
+                        }
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if follow {
                             agent_detect.follow_cwd(&weak, true);
@@ -1015,11 +1036,13 @@ pub(super) fn spawn_with(
                     }
                 }
             }
-            agent_detect.finish(|event| {
-                if let Signal::Transition(t) = event {
-                    signal(t);
-                }
-            });
+            if detect_agents {
+                agent_detect.finish(|event| {
+                    if let Signal::Transition(t) = event {
+                        signal(t);
+                    }
+                });
+            }
             output_r.finish_reading();
         })
         .map_err(|e| {
