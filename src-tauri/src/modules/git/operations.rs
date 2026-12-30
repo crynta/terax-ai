@@ -19,6 +19,8 @@ use crate::modules::git::utils::{
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
+mod commit_check;
+
 pub fn resolve_repo(
     registry: &WorkspaceRegistry,
     cwd: &str,
@@ -381,6 +383,8 @@ pub fn stage(
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = commit_check::edit_index(&lock)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -406,6 +410,8 @@ pub fn unstage(
 ) -> Result<()> {
     let repo_root = authorized_repo_root(registry, repo_root, workspace)?;
     ensure_git_available(&repo_root.workspace)?;
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = commit_check::edit_index(&lock)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -523,33 +529,39 @@ pub fn commit(
         return Err(GitError::EmptyCommitMessage);
     }
 
+    let lock = crate::modules::git::plumbing::lock_for_repo(&repo_root);
+    let _guard = commit_check::edit_index(&lock)?;
+    let before = commit_check::Checkout::read(&repo_root)?;
+    let tree = commit_check::Checkout::staged_tree(&repo_root)?;
+    before.confirm(&repo_root)?;
+    if commit_check::Checkout::staged_tree(&repo_root)? != tree {
+        return Err(GitError::command(
+            "git commit",
+            "the index changed. Review the staged files again",
+        ));
+    }
+    let width = format!("core.abbrev={}", tree.len());
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
-        args,
+        ["-c", &width, "-c", "color.ui=false"]
+            .into_iter()
+            .chain(args),
         // Its hooks may lint and test first.
         MAX_TIMEOUT_SECS,
     )?;
+    if output.timed_out || output.exit_code.is_none() {
+        return Err(GitError::command(
+            "Commit not confirmed",
+            "check history before committing again",
+        ));
+    }
     if output.exit_code != Some(0) && nothing_to_commit(&output) {
         return Err(GitError::command("git commit", "nothing staged"));
     }
     ensure_success(&output, "git commit failed")?;
 
-    let combined = git_stdout_lines(
-        &repo_root.workspace,
-        &repo_root.git_path,
-        ["show", "-s", "--format=%H%n%s", "HEAD"],
-    )?;
-    let sha = combined.first().cloned().ok_or(GitError::CommandFailed {
-        context: "failed to resolve commit sha",
-        detail: String::new(),
-    })?;
-    let summary = combined.get(1).cloned().unwrap_or_default();
-
-    Ok(GitCommitResult {
-        commit_sha: sha,
-        summary,
-    })
+    before.committed(&repo_root, &tree, amend, &output)
 }
 
 pub fn push(
