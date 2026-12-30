@@ -1,5 +1,7 @@
 import type { TerminalCoreKind } from "@/features/terminal/backend/selection";
 
+const RECONNECT =
+  "Retry to reconnect to the running terminal, or close the pane to stop it. If this is your only tab, open another one first.";
 const NATIVE_INIT_FAILURE = "native terminal initialization failed:";
 
 export class NativeTerminalInitializationError extends Error {
@@ -16,39 +18,45 @@ export class NativeTerminalInitializationError extends Error {
   }
 }
 
-export function hasRetainedTerminal(error: unknown): boolean {
+function hasRetainedTerminal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : error;
   return message === "This pane still has a native terminal";
 }
 
 export async function initializeTerminalCore(
-  preferred: TerminalCoreKind,
+  preferred: TerminalCoreKind | "retained",
   initialize: (kind: TerminalCoreKind) => Promise<void>,
   isCurrent: () => boolean,
   onFallback: (reason: NativeTerminalInitializationError | "retained") => void,
 ): Promise<void> {
-  try {
-    await initialize(preferred);
-  } catch (error) {
-    // A native PTY owns its model. Only its original core can resume it.
-    if (preferred === "adapted" && hasRetainedTerminal(error)) {
+  if (preferred === "native") {
+    try {
+      return await initialize("native");
+    } catch (error) {
+      if (!(error instanceof NativeTerminalInitializationError)) throw error;
+      if (!isCurrent()) return;
+      onFallback(error);
+    }
+  }
+
+  if (preferred !== "retained") {
+    try {
+      return await initialize("adapted");
+    } catch (error) {
+      if (!hasRetainedTerminal(error)) throw error;
       if (!isCurrent()) return;
       onFallback("retained");
-      try {
-        await initialize("native");
-      } catch (failure) {
-        if (failure instanceof NativeTerminalInitializationError) throw error;
-        throw failure;
-      }
-      return;
+      // Native already failed this time. Let the user decide when to retry.
+      if (preferred === "native") throw new Error(RECONNECT);
     }
-    if (
-      preferred !== "native" ||
-      !(error instanceof NativeTerminalInitializationError)
-    )
-      throw error;
-    if (!isCurrent()) return;
-    onFallback(error);
-    await initialize("adapted");
+  }
+
+  // A retained PTY owns its model. Only its original core can resume it.
+  try {
+    await initialize("native");
+  } catch (error) {
+    if (error instanceof NativeTerminalInitializationError)
+      throw new Error(RECONNECT);
+    throw error;
   }
 }

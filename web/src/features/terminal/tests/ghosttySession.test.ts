@@ -361,34 +361,40 @@ describe("shared terminal session", () => {
     }
   });
 
-  it("retries native after a reload when the fallback cannot resume the shell", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const onError = vi.fn();
-    native.mockRejectedValueOnce(new Error("unavailable"));
-    openPty.mockRejectedValueOnce("This pane still has a native terminal");
-    try {
-      mount(document.createElement("div"), { onError }).setPresentation(
-        true,
-        false,
-      );
-      expect(await whenGhosttySessionReady(leafId)).toBe(false);
-      expect(onError).toHaveBeenLastCalledWith({
-        kind: "startup",
-        message: expect.stringContaining("close the pane to stop it"),
-      });
-      expect(native).toHaveBeenCalledOnce();
-      ghosttySessionActions(leafId).retry();
-      await vi.waitFor(() => expect(ghosttyPtyIdForLeaf(leafId)).toBe(7));
-      expect(native).toHaveBeenCalledTimes(2);
-      expectNativeReconnect();
-      expect(adapted).toHaveBeenCalledOnce();
-      expect(close).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-      error.mockRestore();
-    }
-  });
+  it.each(["native", "adapted"])(
+    "retries the retained core directly with %s selected",
+    async (preferred) => {
+      const key = "terax.experimental.terminal-backend";
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const onError = vi.fn();
+      localStorage.setItem(key, preferred);
+      openPty.mockRejectedValueOnce("This pane still has a native terminal");
+      native.mockRejectedValueOnce(new Error("unavailable"));
+      try {
+        mount(document.createElement("div"), { onError }).setPresentation(
+          true,
+          false,
+        );
+        expect(await whenGhosttySessionReady(leafId)).toBe(false);
+        expect(onError).toHaveBeenLastCalledWith({
+          kind: "startup",
+          message: expect.stringContaining("close the pane to stop it"),
+        });
+        ghosttySessionActions(leafId).retry();
+        await vi.waitFor(() => expect(ghosttyPtyIdForLeaf(leafId)).toBe(7));
+        expect(adapted).toHaveBeenCalledOnce();
+        expect(native).toHaveBeenCalledTimes(2);
+        expectNativeReconnect();
+        expect(close).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe(preferred);
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+        localStorage.removeItem(key);
+      }
+    },
+  );
 
   it("uses the adapted core when native model initialization fails", async () => {
     native.mockRejectedValueOnce(new Error("unavailable"));

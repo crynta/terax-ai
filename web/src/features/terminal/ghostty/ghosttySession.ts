@@ -47,7 +47,6 @@ import {
 import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import {
-  hasRetainedTerminal,
   initializeTerminalCore,
   NativeTerminalInitializationError,
 } from "./initializeTerminalCore";
@@ -87,7 +86,7 @@ export type GhosttySession = {
   readonly backend: GhosttyBackend;
   services: GhosttySessionServices;
   tabId: number | undefined;
-  nativeInitFailed: boolean;
+  coreFallback: "adapted" | "retained" | null;
   readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
   lastCwd: string | null;
@@ -575,7 +574,7 @@ function ensureSession(
     backend,
     services,
     tabId: undefined,
-    nativeInitFailed: false,
+    coreFallback: null,
     blocksEnabled,
     initialCwd,
     lastCwd: null,
@@ -614,11 +613,11 @@ function initializeSession(session: GhosttySession): Promise<void> {
     session,
     (generation) =>
       initializeTerminalCore(
-        session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
+        session.coreFallback ?? selectedTerminalCore(),
         (kind) => initializeSessionGeneration(session, generation, kind),
         () => !session.disposed && generation === session.generation,
         (error) => {
-          session.nativeInitFailed = error !== "retained";
+          session.coreFallback = error === "retained" ? "retained" : "adapted";
           disposeSessionPresentation(session);
           session.rendererError = null;
           session.callbacks.onError?.(null);
@@ -633,13 +632,7 @@ function initializeSession(session: GhosttySession): Promise<void> {
       session.cancelFocusRetry?.();
       session.shellExited = session.pty === null;
       if (!session.pty) disposeSessionPresentation(session);
-      if (hasRetainedTerminal(error)) {
-        session.nativeInitFailed = false;
-        session.startupError =
-          "Retry to reconnect to the running terminal, or close the pane to stop it. If this is your only tab, open another one first.";
-      } else {
-        session.startupError = toError(error).message;
-      }
+      session.startupError = toError(error).message;
       console.error("[terax] Ghostty session initialization failed:", error);
       session.callbacks.onError?.(sessionFailure(session));
     },
@@ -966,6 +959,7 @@ async function initializeSessionGeneration(
     return;
   }
   mark("ptyReadyMs");
+  if (session.coreFallback === "retained") session.coreFallback = null;
   session.pty = pty;
   session.callbacks.onPty?.(pty.id);
   flushFit?.();
