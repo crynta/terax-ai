@@ -1,0 +1,1 @@
+{"version":2,"messages":[{"id":"u1","parts":[{"text":"Test plan","type":"text"}],"role":"user"},{"id":"a1","metadata":{"finishReason":"stop"},"parts":[{"state":"done","text":"Run the unit tests.","type":"text"}],"role":"assistant"}]}
