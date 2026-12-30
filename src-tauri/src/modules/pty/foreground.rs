@@ -10,16 +10,25 @@ use crate::modules::workspace_state::losses::Shell;
 /// `front` leads the foreground group of the terminal, when that is known.
 #[cfg(not(windows))]
 pub(super) fn describe(shell: u32, front: Option<u32>) -> Shell {
-    if shell == 0 || !shell_has_children(shell) {
+    let children = if shell == 0 {
+        None
+    } else if cfg!(target_os = "linux") {
+        // Without task children files this needs a full parent scan. Use
+        // one snapshot for the busy flag and the names of the children.
+        let pids = children(shell);
+        (!pids.is_empty()).then_some(pids)
+    } else {
+        shell_has_children(shell).then(|| children(shell))
+    };
+    let Some(children) = children else {
         return Shell {
             busy: false,
             others: false,
             program: None,
         };
-    }
+    };
     // A pane can run an agent without a shell. Then its children are its own.
     let direct = front == Some(shell);
-    let children = children(shell);
     let others = match front {
         Some(front) if !direct => children.iter().any(|pid| group(*pid) != Some(front)),
         Some(_) => false,
@@ -60,17 +69,47 @@ fn children(shell: u32) -> Vec<u32> {
 
 #[cfg(target_os = "linux")]
 fn children(shell: u32) -> Vec<u32> {
-    std::fs::read_dir(format!("/proc/{shell}/task"))
+    children_in(std::path::Path::new("/proc"), shell)
+}
+
+#[cfg(target_os = "linux")]
+fn children_in(root: &std::path::Path, shell: u32) -> Vec<u32> {
+    let mut lists = child_lists(root, shell).peekable();
+    if lists.peek().is_none() {
+        return children_by_parent(root, shell).collect();
+    }
+    let mut pids = Vec::new();
+    for list in lists {
+        pids.extend(
+            list.split_whitespace()
+                .filter_map(|pid| pid.parse::<u32>().ok()),
+        );
+    }
+    pids
+}
+
+#[cfg(target_os = "linux")]
+fn child_lists(root: &std::path::Path, shell: u32) -> impl Iterator<Item = String> {
+    std::fs::read_dir(root.join(format!("{shell}/task")))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
-        .flat_map(|list| {
-            list.split_whitespace()
-                .filter_map(|pid| pid.parse().ok())
-                .collect::<Vec<_>>()
+}
+
+/// No readable task lists (CONFIG_PROC_CHILDREN off). Keep the scan lazy
+/// so the close-tab guard can stop after the first matching process.
+#[cfg(target_os = "linux")]
+fn children_by_parent(root: &std::path::Path, shell: u32) -> impl Iterator<Item = u32> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(move |entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            (stat_parent(&stat)? == shell).then_some(pid)
         })
-        .collect()
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
@@ -123,37 +162,12 @@ pub(super) fn shell_has_children(shell_pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) fn shell_has_children(shell_pid: u32) -> bool {
-    use std::fs;
-    let tasks = format!("/proc/{shell_pid}/task");
-    let mut readable = false;
-    if let Ok(entries) = fs::read_dir(&tasks) {
-        for task in entries.flatten() {
-            match fs::read_to_string(task.path().join("children")) {
-                Ok(children) => {
-                    readable = true;
-                    if children_listed(&children) {
-                        return true;
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
+    let root = std::path::Path::new("/proc");
+    let mut lists = child_lists(root, shell_pid).peekable();
+    if lists.peek().is_none() {
+        return children_by_parent(root, shell_pid).next().is_some();
     }
-    if readable {
-        return false;
-    }
-    // No `children` files (CONFIG_PROC_CHILDREN is off): scan parents.
-    fs::read_dir("/proc").is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.bytes().all(|b| b.is_ascii_digit())
-                    && fs::read_to_string(entry.path().join("stat"))
-                        .ok()
-                        .and_then(|stat| stat_parent(&stat))
-                        == Some(shell_pid)
-            })
-        })
-    })
+    lists.any(|list| children_listed(&list))
 }
 
 /// A `children` file lists space-separated pids; empty means none.
@@ -284,6 +298,38 @@ mod tests {
         assert!(!children_listed("  \n"));
         assert!(children_listed("1234 "));
         assert!(children_listed("1 2 3\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_missing_task_lists_fall_back_to_direct_children_by_parent() {
+        use std::fs;
+        let proc = tempfile::tempdir().unwrap();
+        let root = proc.path();
+        for (pid, stat) in [
+            (10, "10 (sh) S 1"),
+            (11, "11 (a b) c) S 10"),
+            (12, "12 (sleep) S 10"),
+            (13, "13 (grandchild) S 11"),
+            (14, "14 (exiting)"),
+        ] {
+            let dir = root.join(pid.to_string());
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("stat"), stat).unwrap();
+        }
+        let task = root.join("10/task/10");
+        fs::create_dir_all(&task).unwrap();
+        let mut pids = children_in(root, 10);
+        pids.sort_unstable();
+        assert_eq!(pids, [11, 12]);
+
+        // A readable but empty list is authoritative, even if a stat
+        // sampled at another instant would still show a child.
+        fs::write(task.join("children"), "").unwrap();
+        assert!(children_in(root, 10).is_empty());
+        fs::create_dir(root.join("10/task/15")).unwrap();
+        fs::write(root.join("10/task/15/children"), "16 17 ").unwrap();
+        assert_eq!(children_in(root, 10), [16, 17]);
     }
 
     #[test]
