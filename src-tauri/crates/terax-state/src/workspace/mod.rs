@@ -531,7 +531,7 @@ impl Workspace {
             return Err(WorkspaceError::InvalidValue);
         }
         validate_env(env)?;
-        if &space.meta.env == env {
+        if space.meta.env.same_switch_target(env) {
             return Ok(false);
         }
         if self
@@ -557,28 +557,40 @@ impl Workspace {
         }
         validate_name(&resolved_home)?;
         validate_time(now)?;
-        let active = self.space_index(space_id)?;
-        let terminal = self.fresh_terminal(Some(resolved_home), false, false, false)?;
-        let id = terminal.id;
-        let mut disposed = Vec::new();
-        for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
-            if !tab.cold {
-                if let TabKind::Terminal(terminal) = &tab.kind {
-                    disposed.extend(terminal.tree.leaf_ids());
-                }
-                tab.cold = true;
+        // A running terminal belongs to the environment where it started.
+        // Older saves only remember the active space.
+        let target = self
+            .space_mru
+            .iter()
+            .filter_map(|id| self.space_index(id).ok())
+            .chain(0..self.spaces.len())
+            .find(|&index| self.spaces[index].meta.env.same_switch_target(&env));
+        match target {
+            Some(index) if self.spaces[index].tabs.is_empty() => {
+                self.open_tab(
+                    index,
+                    OpenTab::Terminal {
+                        cwd: self.spaces[index].meta.root.clone().or(Some(resolved_home)),
+                        blocks: false,
+                        private: false,
+                    },
+                    None,
+                    true,
+                )?;
+            }
+            Some(index) => {
+                let id = self.spaces[index].meta.id.clone();
+                self.select_space(&id)?;
+            }
+            None => {
+                let name = match &env {
+                    WorkspaceEnv::Local => "Local".to_owned(),
+                    WorkspaceEnv::Wsl { distro } => format!("WSL: {distro}"),
+                };
+                self.create_space(name, Some(resolved_home), env, now)?;
             }
         }
-        let space = &mut self.spaces[active];
-        space.meta.env = env;
-        space.meta.updated_at = now;
-        space.tabs = vec![terminal];
-        space.tab_groups.clear();
-        space.active_tab_id = Some(id);
-        space.tab_mru = vec![id];
-        space.persisted_active_tab_id = Some(id);
-        self.prune_tab_order();
-        Ok(disposed)
+        Ok(Vec::new())
     }
 
     fn alloc_id(&mut self) -> Result<u32, WorkspaceError> {
@@ -1476,6 +1488,14 @@ impl Workspace {
 }
 
 impl WorkspaceEnv {
+    // Match WSL registration names without changing stored names or path comparisons.
+    fn same_switch_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Wsl { distro: a }, Self::Wsl { distro: b }) => a.eq_ignore_ascii_case(b),
+            _ => self == other,
+        }
+    }
+
     pub fn from_option(env: Option<Self>) -> Self {
         env.unwrap_or_default()
     }

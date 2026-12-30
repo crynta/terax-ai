@@ -254,6 +254,12 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
     if store.keys().any(|key| !key.starts_with("state:")) {
         return Err(PersistenceError::InvalidSpaces);
     }
+    let recent = saved_active
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(|id| store.get_mut(&format!("state:{id}")))
+        .and_then(Value::as_object_mut)
+        .and_then(|state| state.remove("recentSpaces"));
     let mut workspace = Workspace::default();
     for meta in spaces {
         if meta.id.is_empty() || workspace.spaces.iter().any(|s| s.meta.id == meta.id) {
@@ -317,6 +323,19 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
         .map(str::to_owned)
         .or_else(|| workspace.spaces.first().map(|space| space.meta.id.clone()));
     workspace.space_mru = workspace.active_id.iter().cloned().collect();
+    if let Some(Value::Array(ids)) = recent {
+        let mut remaining: HashSet<_> = workspace
+            .spaces
+            .iter()
+            .map(|space| space.meta.id.as_str())
+            .filter(|id| Some(*id) != workspace.active_id())
+            .collect();
+        for id in ids.iter().filter_map(Value::as_str) {
+            if remaining.remove(id) {
+                workspace.space_mru.push(id.to_owned());
+            }
+        }
+    }
     Ok(workspace)
 }
 
@@ -498,10 +517,7 @@ fn write_tab(tab: &Tab) -> Option<DiskTab> {
     }
 }
 
-fn active_disk_tab(workspace: &Workspace, space: &Space) -> Option<(usize, TabId)> {
-    let preferred = (workspace.active_id.as_deref() == Some(&space.meta.id))
-        .then_some(space.active_tab_id)
-        .flatten();
+fn active_disk_tab(space: &Space) -> Option<(usize, TabId)> {
     let tabs = || {
         space
             .tabs
@@ -510,7 +526,7 @@ fn active_disk_tab(workspace: &Workspace, space: &Space) -> Option<(usize, TabId
             .enumerate()
     };
     let find = |id| tabs().find(|(_, tab)| Some(tab.id) == id);
-    let (index, tab) = find(preferred)
+    let (index, tab) = find(space.active_tab_id)
         .or_else(|| find(space.persisted_active_tab_id))
         .or_else(|| tabs().next())?;
     // A space switch can precede the save of its last local selection.
@@ -530,7 +546,7 @@ pub fn active_tab_ids(workspace: &Workspace) -> Vec<(String, Option<TabId>)> {
         .map(|space| {
             (
                 space.meta.id.clone(),
-                active_disk_tab(workspace, space).map(|(_, id)| id),
+                active_disk_tab(space).map(|(_, id)| id),
             )
         })
         .collect()
@@ -561,8 +577,18 @@ pub fn save_workspace(workspace: &Workspace) -> Result<Vec<u8>, PersistenceError
         let tabs: Vec<_> = space.tabs.iter().filter_map(write_tab).collect();
         let mut state = serde_json::json!({
             "tabs": tabs,
-            "activeTabIndex": active_disk_tab(workspace, space).map_or(0, |(index, _)| index),
+            "activeTabIndex": active_disk_tab(space).map_or(0, |(index, _)| index),
         });
+        // Keep the space order. Earlier versions ignore this optional state field.
+        if workspace.active_id() == Some(space.meta.id.as_str())
+            && workspace.space_mru.len() > 1
+            && workspace
+                .spaces
+                .iter()
+                .any(|other| other.meta.env != space.meta.env)
+        {
+            state["recentSpaces"] = serde_json::to_value(&workspace.space_mru[1..])?;
+        }
         let groups = save_groups(space);
         if !groups.is_empty() {
             state["tabGroups"] = serde_json::to_value(groups)?;
