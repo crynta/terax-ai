@@ -164,6 +164,10 @@ pub struct Agent {
     pub attention_since: Option<u64>,
     #[serde(skip)]
     event_order: u64,
+    // A later approval notice is separate from the outstanding broker request.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(super) conflicting_notice_at: Option<u64>,
 }
 
 impl Agent {
@@ -197,6 +201,7 @@ impl Agent {
             state_since: at,
             attention_since: None,
             event_order: 0,
+            conflicting_notice_at: None,
         }
     }
 
@@ -222,6 +227,7 @@ impl Agent {
         self.current_tool = None;
         self.running_tools.clear();
         self.pending_permissions.clear();
+        self.conflicting_notice_at = None;
     }
 
     fn helper(&mut self, facts: &HookFacts, at: u64) -> bool {
@@ -323,7 +329,7 @@ impl Agent {
             });
             if let Some(index) = answered {
                 self.pending_permissions.remove(index);
-                if self.pending_permissions.is_empty() {
+                if self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
                     self.set_state(AgentState::Working, None, at);
                 }
             }
@@ -333,6 +339,86 @@ impl Agent {
             .values()
             .max_by_key(|entry| (entry.started_at, entry.order))
             .cloned();
+    }
+
+    fn conflicts_with(&self, event: &AgentEvent) -> bool {
+        self.provenance == Provenance::Hook
+            && (self.agent != event.agent.as_str()
+                || matches!((&self.session_id, &event.facts.session_id),
+                    (Some(old), Some(new)) if old != new && !new.is_empty()))
+    }
+
+    fn has_broker_request(&self) -> bool {
+        self.pending_permissions
+            .iter()
+            .any(|p| p.request_id.is_some())
+    }
+
+    fn conflicting_notification(&self, event: &AgentEvent) -> bool {
+        self.state == AgentState::NeedsApproval
+            && event.facts.kind == HookKind::Notification
+            && self.conflicts_with(event)
+    }
+
+    pub(super) fn alerts_for_conflict(&self, event: &AgentEvent) -> bool {
+        self.conflicting_notification(event)
+            && (self.conflicting_notice_at.is_none() || self.has_broker_request())
+    }
+
+    fn protects_approval(&self, event: &AgentEvent) -> bool {
+        let facts = &event.facts;
+        if self.state != AgentState::NeedsApproval
+            || !matches!(
+                facts.kind,
+                HookKind::SessionStart
+                    | HookKind::Prompt
+                    | HookKind::Stop
+                    | HookKind::StopFailure
+                    | HookKind::SessionEnd
+                    | HookKind::Interrupt
+            )
+        {
+            return false;
+        }
+        if event.at <= self.state_since || self.pending_permissions.iter().any(|p| event.at <= p.at)
+        {
+            return true;
+        }
+        let Some(notice) = self.conflicting_notice_at else {
+            return false;
+        };
+        // A new identified run can replace the old one. A matching prompt
+        // can resume it only after the broker has answered.
+        let replacement = matches!(facts.kind, HookKind::SessionStart | HookKind::Prompt)
+            && facts.reason.as_deref() != Some("compact")
+            && facts.session_id.is_some()
+            && self.conflicts_with(event);
+        let same_run = self.agent == event.agent.as_str()
+            && self.session_id.as_ref().is_some_and(|id| !id.is_empty())
+            && self.session_id == facts.session_id
+            && event.at > self.updated_at;
+        let resumed = facts.kind == HookKind::Prompt && !self.has_broker_request();
+        let finished = facts.kind == HookKind::Stop && facts.reason.as_deref() != Some("aborted");
+        event.at <= notice || !(replacement || same_run && (resumed || finished))
+    }
+
+    pub(super) fn unattributed_approvals(&self) -> Option<Self> {
+        self.conflicting_notice_at?;
+        let mut view = Self::new(
+            self.pty_id,
+            self.pane_id,
+            "agent",
+            self.provenance,
+            self.state,
+            self.started_at,
+        );
+        view.state_since = self.state_since;
+        view.updated_at = self.updated_at;
+        view.attention_since = self.attention_since;
+        view.waiting_reason = self.waiting_reason;
+        view.pending_permissions
+            .clone_from(&self.pending_permissions);
+        Some(view)
     }
 
     fn add_permission(&mut self, info: &PermissionInfo, at: u64) {
@@ -379,7 +465,7 @@ impl Agent {
             info.outcome.as_deref(),
             Some("allow" | "deny" | "agent-gone")
         );
-        if answered && self.pending_permissions.is_empty() {
+        if answered && self.pending_permissions.is_empty() && self.conflicting_notice_at.is_none() {
             self.set_state(AgentState::Working, None, at);
         }
     }
@@ -605,6 +691,31 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             ))
         }
     };
+    if agent.conflicting_notification(event) {
+        let approval = notification_effect(facts.notification_type.as_deref())
+            .is_some_and(|effect| effect.state == State::NeedsApproval);
+        if !approval
+            || at < agent.state_since
+            || agent.conflicting_notice_at.is_some_and(|last| at <= last)
+        {
+            return false;
+        }
+        // Keep the request owner and attention start. The notice cannot relabel them.
+        agent.conflicting_notice_at = Some(at);
+        agent.set_state(State::NeedsApproval, Some(WaitingReason::Permission), at);
+        return true;
+    }
+    if agent.protects_approval(event) {
+        return false;
+    }
+    if facts.kind == HookKind::Stop
+        && agent.conflicting_notice_at.is_some()
+        && !agent.pending_permissions.is_empty()
+    {
+        // The supervisor can review this turn, but only the request owner can resolve it.
+        agent.updated_at = at;
+        return true;
+    }
     agent.pane_id = Some(event.pane_id);
     if agent.agent != name {
         agent.agent = name.into();

@@ -165,6 +165,7 @@ impl WindowAgents {
         if session.is_none() && managed.is_none() {
             update.entities.remove.insert(id.to_string());
         } else {
+            let unattributed = session.and_then(Agent::unattributed_approvals);
             let view = AgentEntity {
                 pty_id: Some(id),
                 leaf_id: terminal.leaf_id,
@@ -174,8 +175,9 @@ impl WindowAgents {
                     .provider_title
                     .as_ref()
                     .map(|(_, title)| title.as_str())
-                    .or(terminal.title.as_deref()),
-                session,
+                    .or(terminal.title.as_deref())
+                    .filter(|_| unattributed.is_none()),
+                session: unattributed.as_ref().or(session),
                 managed,
             };
             update
@@ -285,11 +287,17 @@ impl WindowAgents {
                                 .live()
                                 .map_or(AgentState::Idle, |agent| agent.state),
                         )
-                        .is_some() =>
+                        .is_some()
+                            || terminal
+                                .live()
+                                .is_some_and(|agent| agent.alerts_for_conflict(e)) =>
                     {
                         Some(NotificationKind::Attention)
                     }
-                    HookKind::Stop if e.facts.reason.as_deref() != Some("aborted") => {
+                    HookKind::Stop
+                        if !e.facts.helper_event()
+                            && e.facts.reason.as_deref() != Some("aborted") =>
+                    {
                         Some(NotificationKind::Finished)
                     }
                     HookKind::StopFailure => Some(NotificationKind::Error),
@@ -330,6 +338,8 @@ impl WindowAgents {
         let after = terminal.live().map(|a| (a.state, a.attention_since));
         update.summary_changed = before != after;
         let state = after.map(|(state, _)| state);
+        // A pending approval keeps the attention bell even when the turn finished.
+        let finished = notification == Some(NotificationKind::Finished);
         let notification = notification.filter(|kind| {
             matches!(
                 (kind, state),
@@ -350,11 +360,15 @@ impl WindowAgents {
         }
         let leaf_id = terminal.leaf_id;
         if state != Some(AgentState::Done) || notification.is_some() || codex_done {
-            terminal.finished_for_review = notification == Some(NotificationKind::Finished);
+            terminal.finished_for_review = finished;
         }
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
             update.notification = Some(NotificationIntent::terminal(
-                &agent.agent,
+                if agent.conflicting_notice_at.is_some() {
+                    "agent"
+                } else {
+                    &agent.agent
+                },
                 kind,
                 terminal.tab_id,
                 leaf,
@@ -366,9 +380,7 @@ impl WindowAgents {
         {
             if state.is_none() && current == id {
                 self.managed.remove(&leaf);
-            } else if notification == Some(NotificationKind::Finished)
-                && (current == id || admitted_hook)
-            {
+            } else if finished && (current == id || admitted_hook) {
                 // A hook can pass the native pane lookup immediately before a handoff.
                 if let Some(managed) = self.managed.get_mut(&leaf) {
                     let was_pending = managed.pending_review;

@@ -526,3 +526,237 @@ fn discovery_title_wins_over_osc_without_changing_the_agent() {
         "OSC"
     );
 }
+
+fn approval_event(kind: HookKind, session: Option<&str>, at: u64) -> AgentEvent {
+    let mut facts = HookFacts::new(kind);
+    facts.session_id = session.map(str::to_owned);
+    AgentEvent {
+        pane_id: 12,
+        pty_id: 2,
+        agent: AgentName::Claude,
+        facts,
+        at,
+    }
+}
+
+#[test]
+fn a_second_conflicting_notice_protects_the_pending_request_until_its_own_time() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 10);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+    let mut notice = approval_event(HookKind::Notification, Some("b"), 9);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    let outdated = model.apply(2, ModelEvent::Hook(&notice), 11);
+    assert!(outdated.entities.upsert.is_empty());
+    assert!(outdated.notification.is_none());
+    notice.at = 20;
+    model.apply(2, ModelEvent::Hook(&notice), 20);
+    let mut idle = approval_event(HookKind::Notification, Some("b"), 21);
+    idle.facts.notification_type = Some("idle_prompt".into());
+    assert!(model
+        .apply(2, ModelEvent::Hook(&idle), 21)
+        .notification
+        .is_none());
+    notice.at = 30;
+    let second = model.apply(2, ModelEvent::Hook(&notice), 30);
+    for kind in [HookKind::SessionStart, HookKind::Prompt] {
+        for at in [25, 30] {
+            let late = approval_event(kind, Some("c"), at);
+            let ignored = model.apply(2, ModelEvent::Hook(&late), 31);
+            assert!(ignored.entities.upsert.is_empty(), "{kind:?} at {at}");
+        }
+    }
+    assert_eq!(
+        second.notification.unwrap().target.kind,
+        NotificationKind::Attention
+    );
+    let entity = &second.entities.upsert["2"];
+    assert_eq!(entity["activity"], "attention");
+    assert_eq!(
+        entity["session"]["pendingPermissions"][0]["requestId"],
+        "d1"
+    );
+    assert_eq!(entity["session"]["attentionSince"], 10);
+    for at in [20, 30] {
+        notice.at = at;
+        assert!(model
+            .apply(2, ModelEvent::Hook(&notice), 33)
+            .notification
+            .is_none());
+    }
+    assert_eq!(model.tab_activity(&[2]).unwrap().0, Activity::Attention);
+    let next = approval_event(HookKind::SessionStart, Some("c"), 34);
+    let resumed = model.apply(2, ModelEvent::Hook(&next), 34);
+    assert_eq!(resumed.entities.upsert["2"]["session"]["sessionId"], "c");
+    assert_eq!(resumed.entities.upsert["2"]["session"]["state"], "idle");
+}
+
+#[test]
+fn conflicting_notice_alerts_without_repeating_a_resolved_request() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut request = approval_event(HookKind::PermissionRequest, Some("a"), 10);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+
+    let mut notice = approval_event(HookKind::Notification, Some("a"), 12);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    let same = model.apply(2, ModelEvent::Hook(&notice), 12);
+    assert!(same.notification.is_none());
+    assert_eq!(same.entities.upsert["2"]["activity"], "attention");
+
+    notice.at = 13;
+    notice.facts.session_id = Some("b".into());
+    let first = model.apply(2, ModelEvent::Hook(&notice), 13);
+    let target = first.notification.unwrap().target;
+    assert_eq!(target.kind, NotificationKind::Attention);
+    assert_eq!(target.agent, "agent");
+    assert_eq!(first.entities.upsert["2"]["activity"], "attention");
+
+    for kind in [HookKind::Prompt, HookKind::SessionStart] {
+        for at in [12, 13] {
+            let delayed = approval_event(kind, Some("c"), at);
+            let update = model.apply(2, ModelEvent::Hook(&delayed), 14);
+            assert!(update.entities.upsert.is_empty(), "{kind:?} at {at}");
+            assert!(update.notification.is_none());
+            assert!(!update.review_queued);
+        }
+    }
+
+    let early = approval_event(HookKind::Prompt, Some("a"), 14);
+    assert!(model
+        .apply(2, ModelEvent::Hook(&early), 14)
+        .entities
+        .upsert
+        .is_empty());
+    request.at = 14;
+    request.facts.kind = HookKind::PermissionResolved;
+    request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    let reply = model.apply(2, ModelEvent::Hook(&request), 14);
+    assert!(reply.notification.is_none());
+    let entity = &reply.entities.upsert["2"];
+    assert_eq!(entity["activity"], "attention");
+    assert_eq!(entity["session"]["agent"], "agent");
+    assert_eq!(entity["session"]["state"], "needs-approval");
+    assert_eq!(entity["session"]["attentionSince"], 10);
+
+    notice.at = 16;
+    let duplicate = model.apply(2, ModelEvent::Hook(&notice), 16);
+    assert!(duplicate.notification.is_none());
+    assert_eq!(model.tab_activity(&[2]).unwrap().0, Activity::Attention);
+    let next = approval_event(HookKind::Prompt, Some("a"), 17);
+    let resumed = model.apply(2, ModelEvent::Hook(&next), 17);
+    assert_eq!(resumed.entities.upsert["2"]["session"]["state"], "working");
+}
+
+#[test]
+fn a_delayed_stop_cannot_acknowledge_a_new_notice_without_a_request_id() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    let mut notice = approval_event(HookKind::Notification, Some("a"), 30);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    model.apply(2, ModelEvent::Hook(&notice), 30);
+    for at in [29, 30] {
+        let late = approval_event(HookKind::Stop, Some("a"), at);
+        assert!(model
+            .apply(2, ModelEvent::Hook(&late), 31)
+            .entities
+            .upsert
+            .is_empty());
+    }
+    let prompt = approval_event(HookKind::Prompt, Some("a"), 32);
+    let resumed = model.apply(2, ModelEvent::Hook(&prompt), 32);
+    assert_eq!(resumed.entities.upsert["2"]["session"]["state"], "working");
+}
+
+#[test]
+fn a_managed_stop_queues_review_without_answering_a_pending_request() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    model
+        .register_running_managed(
+            2,
+            ManagedRegistration {
+                leaf_id: 12,
+                tab_id: 3,
+                session_id: "chat".into(),
+                task: "check".into(),
+                cwd: None,
+                max_rounds: None,
+            },
+        )
+        .unwrap();
+    let mut request = approval_event(HookKind::PermissionRequest, Some("live"), 10);
+    request.facts.permission = Some(PermissionInfo {
+        request_id: Some("d1".into()),
+        ..Default::default()
+    });
+    model.apply(2, ModelEvent::Hook(&request), 10);
+    let mut notice = approval_event(HookKind::Notification, Some("other"), 20);
+    notice.facts.notification_type = Some("permission_prompt".into());
+    model.apply(2, ModelEvent::Hook(&notice), 20);
+
+    let stop = approval_event(HookKind::Stop, Some("live"), 21);
+    let update = model.apply(2, ModelEvent::Hook(&stop), 21);
+    assert!(update.review_queued);
+    assert!(update.notification.is_none());
+    let session = &update.entities.upsert["2"]["session"];
+    assert_eq!(session["agent"], "agent");
+    assert_eq!(session["state"], "needs-approval");
+    assert_eq!(session["pendingPermissions"][0]["requestId"], "d1");
+    assert!(!model.accepts_claude_prompt(2, 12, 3));
+    assert!(!model.apply(2, ModelEvent::Hook(&stop), 22).review_queued);
+
+    request.at = 23;
+    request.facts.kind = HookKind::PermissionResolved;
+    request.facts.permission.as_mut().unwrap().outcome = Some("deny".into());
+    let resolved = model.apply(2, ModelEvent::Hook(&request), 23);
+    assert!(!resolved.review_queued);
+    assert!(model.take_reviews("other").1.is_empty());
+    assert_eq!(model.take_reviews("chat").1.len(), 1);
+    assert!(model.take_reviews("chat").1.is_empty());
+}
+
+#[test]
+fn only_a_newer_matching_stop_clears_an_overlapping_notice_without_a_request() {
+    let mut model = WindowAgents::default();
+    model.open(2, Some(12), Some(3));
+    for (session, at) in [("live", 10), ("other", 20)] {
+        let mut notice = approval_event(HookKind::Notification, Some(session), at);
+        notice.facts.notification_type = Some("permission_prompt".into());
+        model.apply(2, ModelEvent::Hook(&notice), at);
+    }
+
+    let stop = approval_event(HookKind::Stop, Some("live"), 21);
+    let mut aborted = stop.clone();
+    aborted.facts.reason = Some("aborted".into());
+    let mut other_provider = stop.clone();
+    other_provider.agent = AgentName::Codex;
+    for ignored in [
+        aborted,
+        other_provider,
+        approval_event(HookKind::Stop, None, 21),
+        approval_event(HookKind::Stop, Some("other"), 21),
+        approval_event(HookKind::Stop, Some("live"), 20),
+    ] {
+        let update = model.apply(2, ModelEvent::Hook(&ignored), 21);
+        assert!(update.entities.upsert.is_empty());
+        assert!(!model.accepts_claude_prompt(2, 12, 3));
+    }
+    let update = model.apply(2, ModelEvent::Hook(&stop), 21);
+    assert!(model.accepts_claude_prompt(2, 12, 3));
+    assert!(!model.accepts_claude_prompt(2, 12, 4));
+    assert_eq!(update.entities.upsert["2"]["session"]["state"], "done");
+    assert_eq!(
+        update.notification.unwrap().target.kind,
+        NotificationKind::Finished
+    );
+}
