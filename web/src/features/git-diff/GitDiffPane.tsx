@@ -7,6 +7,11 @@ import {
 } from "@/core/commands";
 import { onRepositoryChanged } from "@/core/gitChanges";
 import { resolveLanguage } from "@/features/editor";
+import { useEditorTheme } from "@/features/editor/editorPreferences";
+import {
+  type DiffSearchProps,
+  MergeEditor,
+} from "@/features/editor/MergeEditor";
 import { Badge } from "@/ui/badge";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Spinner } from "@/ui/spinner";
@@ -22,7 +27,6 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { MergeEditor } from "./MergeEditor";
 
 type GitTab = Extract<Tab, { kind: "git-diff" | "git-commit-file" }>;
 type LoadedDiff = GitDiffContentResult & { language: Extension | null };
@@ -62,12 +66,14 @@ function diffCounts(patch: string) {
   return { added, removed };
 }
 
-export function GitDiffPane(props: {
-  tab: GitTab;
-  env: WorkspaceEnv | null;
-  editorTheme: EditorTheme;
-  editorFontSize?: number;
-}) {
+export function GitDiffPane(
+  props: DiffSearchProps & {
+    tab: GitTab;
+    env: WorkspaceEnv | null;
+    editorTheme: EditorTheme;
+    editorFontSize?: number;
+  },
+) {
   const [repoRevision, setRepoRevision] = createSignal(0);
   createEffect(
     () => {
@@ -281,12 +287,16 @@ export function GitDiffPane(props: {
                 }
               >
                 <Show when={loaded()} keyed={true}>
-                  {(contents: LoadedDiff) => (
-                    <MergeEditor
-                      contents={contents}
-                      editorTheme={props.editorTheme}
-                    />
-                  )}
+                  {(contents: LoadedDiff) => {
+                    const theme = useEditorTheme(() => props.editorTheme);
+                    return (
+                      <MergeEditor
+                        registerCapabilities={props.registerCapabilities}
+                        contents={contents}
+                        theme={theme()}
+                      />
+                    );
+                  }}
                 </Show>
               </Show>
             )}

@@ -1,4 +1,25 @@
-import type { ShortcutId } from "../shortcutCatalog";
+import { IS_MAC } from "@/core/platform";
+import { matchBinding, type ShortcutId } from "../shortcutCatalog";
+
+export function inFindBar(event: KeyboardEvent): boolean {
+  return (
+    event.target instanceof Element && !!event.target.closest("[data-find-bar]")
+  );
+}
+
+export function isPaneFind(
+  event: KeyboardEvent,
+  allowed?: () => boolean,
+): boolean {
+  return (
+    !IS_MAC &&
+    event.ctrlKey &&
+    !event.repeat &&
+    matchBinding(event, { ctrl: true, key: "f" }) &&
+    (allowed?.() || inFindBar(event)) &&
+    !(event.target instanceof Element && event.target.closest(".cm-vimMode"))
+  );
+}
 
 function isPaneSwapShortcut(id: ShortcutId): boolean {
   return (

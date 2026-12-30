@@ -50,7 +50,10 @@ export class GhosttyBlocks {
   private clearGeneration = 0;
   private entryRevision = 0;
 
-  constructor(model: GhosttyTerminalModelApi) {
+  constructor(
+    model: GhosttyTerminalModelApi,
+    private readonly onRevealMatch?: () => void,
+  ) {
     requireBlockModel(model);
     this.model = model;
     model.enableSemanticMarkers(true);
@@ -415,6 +418,7 @@ export class GhosttyBlocks {
 
   revealMatch(match: BlockMatch): void {
     this.revealLine(Math.max(0, match.line - Math.floor(this.model.rows / 2)));
+    this.onRevealMatch?.();
     this.model.setBlockSearchMatch?.(match);
   }
 

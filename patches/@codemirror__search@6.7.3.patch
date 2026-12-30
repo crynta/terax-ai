@@ -1,0 +1,48 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 259a3b11655bd16633fe80a99c53892adf01e645..fc041f0cb7c7299d0a18deedf877fddb8315a842 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -260,7 +260,7 @@ class MultilineRegExpCursor {
+         this.matchPos = toCharEnd(text, from);
+         this.re = new RegExp(query, baseFlags + ((options === null || options === void 0 ? void 0 : options.ignoreCase) ? "i" : ""));
+         this.test = options === null || options === void 0 ? void 0 : options.test;
+-        this.flat = FlattenedDoc.get(text, from, this.chunkEnd(from + 5000 /* Chunk.Base */));
++        this.flat = FlattenedDoc.get(text, from, to);
+     }
+     chunkEnd(pos) {
+         return pos >= this.to ? this.to : this.text.lineAt(pos).to;
+@@ -270,8 +270,8 @@ class MultilineRegExpCursor {
+             let off = this.re.lastIndex = this.matchPos - this.flat.from;
+             let match = this.re.exec(this.flat.text);
+             // Skip empty matches directly after the last match
+-            if (match && !match[0] && match.index == off) {
+-                this.re.lastIndex = off + 1;
++            if (match && !match[0] && match.index == off && this.matchPos == this.value.to) {
++                this.re.lastIndex = toCharEnd(this.text, this.matchPos + 1) - this.flat.from;
+                 match = this.re.exec(this.flat.text);
+             }
+             if (match) {
+diff --git a/dist/index.js b/dist/index.js
+index bb43a7a978038135be53ae379369fc55d023fe61..f29d4f772df01f288574a6341fa55dc0944d2c96 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -258,7 +258,7 @@ class MultilineRegExpCursor {
+         this.matchPos = toCharEnd(text, from);
+         this.re = new RegExp(query, baseFlags + ((options === null || options === void 0 ? void 0 : options.ignoreCase) ? "i" : ""));
+         this.test = options === null || options === void 0 ? void 0 : options.test;
+-        this.flat = FlattenedDoc.get(text, from, this.chunkEnd(from + 5000 /* Chunk.Base */));
++        this.flat = FlattenedDoc.get(text, from, to);
+     }
+     chunkEnd(pos) {
+         return pos >= this.to ? this.to : this.text.lineAt(pos).to;
+@@ -268,8 +268,8 @@ class MultilineRegExpCursor {
+             let off = this.re.lastIndex = this.matchPos - this.flat.from;
+             let match = this.re.exec(this.flat.text);
+             // Skip empty matches directly after the last match
+-            if (match && !match[0] && match.index == off) {
+-                this.re.lastIndex = off + 1;
++            if (match && !match[0] && match.index == off && this.matchPos == this.value.to) {
++                this.re.lastIndex = toCharEnd(this.text, this.matchPos + 1) - this.flat.from;
+                 match = this.re.exec(this.flat.text);
+             }
+             if (match) {

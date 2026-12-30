@@ -31,6 +31,7 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => clipboard);
 
 const search = vi.hoisted(() => ({
   snapshot: vi.fn(() => ({ query: "retained" })),
+  blockMatchSelected: vi.fn(),
   suspend: vi.fn(),
   restore: vi.fn(),
   resume: vi.fn(),
@@ -259,7 +260,13 @@ describe("shared terminal session", () => {
     try {
       mount(document.createElement("div"), {}, true);
       expect(await whenGhosttySessionReady(leafId)).toBe(true);
-      expect(attach).toHaveBeenCalledWith(core.model, expect.any(Function));
+      expect(attach).toHaveBeenCalledWith(
+        core.model,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      attach.mock.calls[0][2]?.();
+      expect(search.blockMatchSelected).toHaveBeenCalledOnce();
       expect(openPty.mock.calls[0][4]).toBe(true);
       expect(ghosttyBlocks(leafId)).toBeDefined();
       disposeGhosttySession(leafId);

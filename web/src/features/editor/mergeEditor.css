@@ -1,0 +1,44 @@
+.terax-diff .cm-changedText,
+.terax-diff .cm-deletedChunk .cm-deletedText {
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.terax-diff .cm-changedText {
+  background: rgb(110 200 120 / 20%) !important;
+}
+
+.terax-diff .cm-deletedChunk .cm-deletedText {
+  background: rgb(220 90 90 / 22%) !important;
+}
+
+.terax-diff .cm-changedLine,
+.terax-diff .cm-inlineChangedLine {
+  background-color: rgb(110 200 120 / 5%) !important;
+}
+
+.terax-diff .cm-deletedChunk {
+  background-color: rgb(220 90 90 / 5%) !important;
+  padding-block: 1px;
+}
+
+.terax-diff .cm-changedLineGutter {
+  background: rgb(110 200 120 / 55%) !important;
+}
+
+.terax-diff .cm-deletedLineGutter {
+  background: rgb(220 90 90 / 50%) !important;
+}
+
+.terax-diff .cm-changeGutter {
+  width: 2px !important;
+  padding-left: 0 !important;
+}
+
+.terax-diff .cm-collapsedLines {
+  background-color: transparent;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  opacity: 0.7;
+}
