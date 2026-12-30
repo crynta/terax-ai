@@ -941,6 +941,7 @@ fn known_lead(state: &State, p: &Pane) -> Option<String> {
                 && match &a.native {
                     Some(NativeRef::Claude { session_id, .. }) => session_id == &p.sid,
                     Some(NativeRef::Codex { thread_id }) => thread_id == &p.sid,
+                    Some(NativeRef::Antigravity { session_id }) => session_id == &p.sid,
                     None => false,
                 }
         })

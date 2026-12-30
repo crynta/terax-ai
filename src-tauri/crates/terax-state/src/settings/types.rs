@@ -151,7 +151,7 @@ macro_rules! launch_commands {
     };
 }
 
-launch_commands!(claude, codex, gemini, pi, opencode, grok);
+launch_commands!(claude, codex, gemini, pi, opencode, grok, agy);
 
 fn normalized_command(value: &str) -> Option<&str> {
     let command = value.trim();

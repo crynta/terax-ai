@@ -13,6 +13,7 @@ enum Style {
     Claude,
     Codex,
     Gemini,
+    Antigravity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,6 +128,19 @@ const AGENTS: &[AgentSpec] = &[
             event("Notification"),
             event("AfterAgent"),
             event("SessionEnd"),
+        ],
+    },
+    AgentSpec {
+        agent: "agy",
+        dir: ".gemini/config",
+        file: "hooks.json",
+        style: Style::Antigravity,
+        events: &[
+            event("SessionStart"),
+            event("PreInvocation"),
+            background("PreToolUse").off(),
+            background("PostToolUse").off(),
+            event("Stop"),
         ],
     },
 ];
@@ -267,7 +281,7 @@ fn shell_for(style: Style, windows: bool) -> Dialect {
     match (style, windows) {
         (_, false) => Dialect::Posix,
         (Style::Claude, true) => Dialect::PowerShell,
-        (Style::Codex | Style::Gemini, true) => Dialect::Cmd,
+        (Style::Codex | Style::Gemini | Style::Antigravity, true) => Dialect::Cmd,
     }
 }
 
@@ -322,6 +336,19 @@ fn hook_group(spec: &AgentSpec, event: &EventSpec, windows: bool) -> Value {
                 hook["timeout"] = json!(u64::from(timeout) * 1000);
             }
         }
+        Style::Antigravity => {
+            if let Some(timeout) = event.timeout {
+                hook["timeout"] = json!(timeout);
+            }
+        }
+    }
+    if spec.style == Style::Antigravity {
+        // Non-tool events take a flat handler; tool events require a matcher group.
+        return if matches!(event.event, "PreToolUse" | "PostToolUse") {
+            json!({ "matcher": "*", "hooks": [hook] })
+        } else {
+            hook
+        };
     }
     let mut group = json!({ "hooks": [hook] });
     if spec.style == Style::Gemini {
@@ -383,6 +410,11 @@ fn json_after(
         })?;
     }
     let mut text = existing.filter(|_| !blank(existing)).map(str::to_string);
+    let root_key = if spec.style == Style::Antigravity {
+        "terax"
+    } else {
+        "hooks"
+    };
     match action {
         Action::Install => {
             let created = text.is_none();
@@ -390,11 +422,11 @@ fn json_after(
             for event in spec.events {
                 let edited = if event.wanted {
                     let group = hook_group(spec, event, windows);
-                    agent_json::upsert(&current, &["hooks", event.event], &group, &|g| {
+                    agent_json::upsert(&current, &[root_key, event.event], &group, &|g| {
                         owned::group(spec, event, g)
                     })
                 } else {
-                    agent_json::remove_matching(&current, &["hooks", event.event], &|g| {
+                    agent_json::remove_matching(&current, &[root_key, event.event], &|g| {
                         owned::group(spec, event, g)
                     })
                 };
@@ -410,7 +442,7 @@ fn json_after(
                 return Ok(existing.map(str::to_string));
             };
             for event in spec.events {
-                current = agent_json::remove_matching(&current, &["hooks", event.event], &|g| {
+                current = agent_json::remove_matching(&current, &[root_key, event.event], &|g| {
                     owned::group(spec, event, g)
                 })
                 .map_err(|error| format!("{}: {error}", path.display()))?;

@@ -35,6 +35,12 @@ export const AGENT_LAUNCHERS = [
     defaultCommand: "grok",
     supportsHooks: false,
   },
+  {
+    id: "agy",
+    label: "Antigravity",
+    defaultCommand: "agy",
+    supportsHooks: true,
+  },
 ] as const;
 
 export type AgentLauncherId = (typeof AGENT_LAUNCHERS)[number]["id"];

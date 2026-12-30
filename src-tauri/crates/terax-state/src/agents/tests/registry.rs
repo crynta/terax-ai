@@ -453,7 +453,7 @@ fn hook_folder_is_a_fallback_filter_and_never_derived_from_the_title() {
 
 #[test]
 fn launch_without_evidence_settles_silently_and_never_counts_as_work() {
-    for name in ["claude", "codex", "gemini", "pi", "opencode", "grok"] {
+    for name in ["claude", "codex", "gemini", "pi", "opencode", "grok", "agy"] {
         let mut model = WindowAgents::default();
         model.open(1, Some(11), Some(2));
         let launch = model.apply(

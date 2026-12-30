@@ -282,6 +282,7 @@ fn native_id(native: &NativeRef) -> &str {
     match native {
         NativeRef::Claude { session_id, .. } => session_id,
         NativeRef::Codex { thread_id } => thread_id,
+        NativeRef::Antigravity { session_id } => session_id,
     }
 }
 

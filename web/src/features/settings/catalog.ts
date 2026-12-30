@@ -20,7 +20,10 @@ export const PAGE_GROUPS = [
 export type PageId = (typeof PAGE_GROUPS)[number]["pages"][number];
 
 export const PAGES: Record<PageId, { label: string; words: string }> = {
-  agents: { label: "Agents", words: "claude codex gemini pi opencode grok" },
+  agents: {
+    label: "Agents",
+    words: "claude codex antigravity agy gemini pi opencode grok",
+  },
   notifications: { label: "Notifications", words: "alerts" },
   projects: { label: "Projects", words: "worktrees folders repositories git" },
   privacy: { label: "Privacy", words: "data security reads" },
@@ -74,6 +77,14 @@ export const SETTINGS = {
     text: "Set up, version, alerts and start command",
     words:
       "openai chatgpt install update setup connect hooks trust restart mcp tools model effort flags command signed in login",
+    keys: ["agentLaunchCommands"],
+  },
+  "agent.antigravity": {
+    page: "agents",
+    label: "Antigravity",
+    text: "ACP worker status, version, alerts and start command",
+    words:
+      "google antigravity agy acp install version hooks alerts command signed in login",
     keys: ["agentLaunchCommands"],
   },
   "agent.others": {

@@ -41,6 +41,7 @@ pub enum AgentName {
     Pi,
     OpenCode,
     Grok,
+    Agy,
 }
 
 impl AgentName {
@@ -52,6 +53,7 @@ impl AgentName {
             "pi" => Self::Pi,
             "opencode" => Self::OpenCode,
             "grok" => Self::Grok,
+            "agy" => Self::Agy,
             _ => return None,
         })
     }
@@ -64,6 +66,7 @@ impl AgentName {
             Self::Pi => "pi",
             Self::OpenCode => "opencode",
             Self::Grok => "grok",
+            Self::Agy => "agy",
         }
     }
 }

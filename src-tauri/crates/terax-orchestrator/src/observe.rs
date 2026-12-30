@@ -32,6 +32,7 @@ impl State {
                 (a.kind, &session.native),
                 (AgentKind::Claude, NativeRef::Claude { .. })
                     | (AgentKind::Codex, NativeRef::Codex { .. })
+                    | (AgentKind::Antigravity, NativeRef::Antigravity { .. })
             )
             || a.native.as_ref().is_some_and(|n| native_id(n) != native)
             || self.data.records[id]

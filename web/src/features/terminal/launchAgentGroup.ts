@@ -85,7 +85,7 @@ export function createAgentGroupLauncher(
     if (!verified.ok) return;
     const launcher = findAgentLauncher(request.agent);
     const hooksReady =
-      launcher.supportsHooks && !["claude", "codex"].includes(launcher.id)
+      launcher.supportsHooks && !["claude", "codex", "agy"].includes(launcher.id)
         ? commands.agentEnableHooks(launcher.id).catch((error: unknown) => {
             console.warn(
               `[terax] could not enable ${launcher.id} notifications:`,
