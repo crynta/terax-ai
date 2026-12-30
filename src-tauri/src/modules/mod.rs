@@ -39,3 +39,6 @@ pub mod vibrancy;
 pub mod window_presentation;
 pub mod workspace;
 pub(crate) mod workspace_state;
+
+#[cfg(test)]
+mod claude_usage;
