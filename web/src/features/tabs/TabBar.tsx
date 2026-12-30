@@ -822,12 +822,19 @@ export function TabBar(props: {
                                 </span>
                               )}
                             </Show>
-                            <Show when={dirty()}>
+                            <Show when={tab().kind === "editor"}>
                               <span
-                                role="img"
-                                aria-label="Unsaved changes"
-                                class="size-1.5 shrink-0 rounded-full bg-foreground/70"
-                              />
+                                data-dirty-indicator=""
+                                class="grid size-1.5 shrink-0 place-items-center"
+                              >
+                                <Show when={dirty()}>
+                                  <span
+                                    role="img"
+                                    aria-label="Unsaved changes"
+                                    class="size-1.5 rounded-full bg-foreground/70"
+                                  />
+                                </Show>
+                              </span>
                             </Show>
                           </button>
                           <Show when={canClose()}>
