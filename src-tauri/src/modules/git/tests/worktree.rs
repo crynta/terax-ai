@@ -83,6 +83,45 @@ fn paths_with_spaces_and_unicode_survive_parsing() {
 }
 
 #[test]
+fn nul_fields_preserve_checkout_paths_and_lock_reasons() {
+    let path = "C:/work trees/café";
+    let other = "/repo/two\nlines\t ";
+    let text = format!("worktree {path}\0HEAD abc\0branch refs/heads/main\0\0worktree {other}\0HEAD def\0detached\0locked two\nlines\0\0");
+    let trees = parse_worktree_list(&text);
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[0].path, path);
+    assert_eq!(trees[1].path, other);
+    assert!(trees[1].detached);
+    assert_eq!(trees[1].lock_reason.as_deref(), Some("two\nlines"));
+}
+
+#[test]
+fn incomplete_or_unrepresentable_worktree_lists_cannot_supply_paths() {
+    let listing = |bytes: &[u8], truncated| GitOutput {
+        stdout: bytes.to_vec(),
+        stderr: Vec::new(),
+        exit_code: Some(0),
+        timed_out: false,
+        truncated,
+    };
+    let valid = b"worktree /repo\0HEAD abc\0detached\0\0";
+    assert!(decode_listing(&listing(valid, true), true).is_err());
+    assert!(decode_listing(&listing(&valid[..valid.len() - 1], false), true).is_err());
+    let incomplete = b"worktree /repo\0bare\0\0worktree /second\0\0";
+    assert!(decode_listing(&listing(incomplete, false), true).is_err());
+    let invalid = b"worktree /repo\0bare\0\0worktree /invalid\xff\0HEAD abc\0detached\0\0";
+    assert!(decode_listing(&listing(invalid, false), true).is_err());
+
+    let legacy = b"worktree /repo \nHEAD abc\ndetached\n\n";
+    assert_eq!(
+        decode_listing(&listing(legacy, false), false).unwrap()[0].path,
+        "/repo "
+    );
+    let ambiguous = b"worktree /repo\ncontinued\nHEAD abc\ndetached\n\n";
+    assert!(decode_listing(&listing(ambiguous, false), false).is_err());
+}
+
+#[test]
 fn empty_listing_parses_to_nothing() {
     assert!(parse_worktree_list("").is_empty());
     assert!(parse_worktree_list("\n\n").is_empty());

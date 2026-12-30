@@ -121,6 +121,16 @@ fn older_supported_git_keeps_live_diffs_without_tree_attributes() {
 }
 
 #[test]
+fn nul_terminated_worktree_lists_start_at_git_2_36() {
+    for (version, supported) in [("2.23.0", false), ("2.35.9", false), ("2.36.0", true)] {
+        let Availability::Ok(capabilities) = availability_for_version(version.into()) else {
+            panic!("expected supported Git {version}");
+        };
+        assert_eq!(capabilities.worktree_list_z, supported);
+    }
+}
+
+#[test]
 fn prunes_expired_workspace_availability_entries() {
     let mut cache = HashMap::from([
         (

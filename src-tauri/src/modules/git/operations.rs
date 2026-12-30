@@ -1291,48 +1291,10 @@ pub fn list_branches(
         }
     }
 
-    if let Ok(lines) = git_stdout_lines(
-        &repo_root.workspace,
-        &repo_root.git_path,
-        ["worktree", "list", "--porcelain"],
-    ) {
-        let mut current_worktree: Option<String> = None;
-        let mut worktree_branch: Option<String> = None;
-        let mut worktree_bare = false;
-        let mut head_sha: Option<String> = None;
-        for line in &lines {
-            if let Some(rest) = line.strip_prefix("worktree ") {
-                if let Some(wt_path) = current_worktree.take() {
-                    if !worktree_bare {
-                        push_worktree(
-                            &mut branches,
-                            wt_path,
-                            worktree_branch.take(),
-                            head_sha.take(),
-                        );
-                    }
-                }
-                current_worktree = Some(rest.trim().to_string());
-                worktree_branch = None;
-                worktree_bare = false;
-                head_sha = None;
-            } else if let Some(rest) = line.strip_prefix("HEAD ") {
-                head_sha = Some(rest.trim().to_string());
-            } else if let Some(rest) = line.strip_prefix("branch ") {
-                let raw = rest.trim();
-                worktree_branch = Some(raw.strip_prefix("refs/heads/").unwrap_or(raw).to_string());
-            } else if line.starts_with("bare") {
-                worktree_bare = true;
-            }
-        }
-        if let Some(wt_path) = current_worktree.take() {
-            if !worktree_bare {
-                push_worktree(
-                    &mut branches,
-                    wt_path,
-                    worktree_branch.take(),
-                    head_sha.take(),
-                );
+    if let Ok(entries) = super::worktree::read_entries(&repo_root) {
+        for entry in entries {
+            if !entry.bare {
+                push_worktree(&mut branches, entry.path, entry.branch, entry.head);
             }
         }
     }

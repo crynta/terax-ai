@@ -18,6 +18,7 @@ use crate::modules::workspace::WorkspaceEnv;
 #[derive(Clone)]
 pub(super) struct GitCapabilities {
     pub tree_attributes: bool,
+    pub worktree_list_z: bool,
 }
 
 #[derive(Clone)]
@@ -114,6 +115,7 @@ fn availability_for_version(version: String) -> Availability {
     }
     Availability::Ok(GitCapabilities {
         tree_attributes: version_meets_minimum(&version, "2.41"),
+        worktree_list_z: version_meets_minimum(&version, "2.36"),
     })
 }
 

@@ -615,6 +615,39 @@ fn checkout_branch_rejects_unsafe_names() {
     assert!(matches!(err_dash_long, GitError::InvalidPath(p) if p == "--detach"));
 }
 
+#[cfg(unix)]
+#[test]
+fn list_branches_and_worktrees_preserve_the_linked_checkout_path() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.run_git(&["commit", "-q", "--allow-empty", "-m", "seed"]);
+    let outside = TempDir::new().unwrap();
+    let nul = std::process::Command::new("git")
+        .current_dir(&fx.repo_path)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    let name = if nul { "two\nlines\t " } else { "two lines\t " };
+    let linked = outside.path().canonicalize().unwrap().join(name);
+    let path = linked.to_str().unwrap();
+    fx.run_git(&["worktree", "add", "-q", "-b", "topic", path]);
+
+    let picker = operations::list_branches(&fx.registry, &fx.repo_str(), &fx.workspace).unwrap();
+    assert!(!fx.registry.is_authorized(&linked));
+    let topic = picker.branches.iter().find(|b| b.name == "topic").unwrap();
+    assert_eq!(topic.worktree_path.as_deref(), Some(path));
+
+    let trees =
+        terax_lib::modules::git::worktree::list(&fx.registry, &fx.repo_str(), &fx.workspace)
+            .unwrap();
+    assert!(trees.iter().any(|entry| entry.path == path && entry.exists));
+    assert!(fx.registry.is_authorized(&linked));
+}
+
 #[test]
 fn list_branches_keeps_current_branch_local_and_surfaces_worktrees() {
     if skip_if_no_git() {

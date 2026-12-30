@@ -18,9 +18,9 @@ use crate::modules::git::plumbing::{
     branch_exists, check_branch_name, common_dir, head_commit_opt, open_worktree, os_args,
     resolve_commit, run, run_ok, stdout_text,
 };
-use crate::modules::git::process::{ensure_success, run_git, run_git_capped};
+use crate::modules::git::process::{ensure_success, git_capabilities, run_git, run_git_capped};
 use crate::modules::git::refs;
-use crate::modules::git::types::{DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS};
+use crate::modules::git::types::{GitOutput, DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS};
 use crate::modules::git::utils::{canonical_dir, ResolvedGitDirectory};
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
@@ -47,8 +47,8 @@ pub struct WorktreeEntry {
     pub exists: bool,
 }
 
-/// Parses `git worktree list --porcelain`: blank-line separated blocks of
-/// `key value` lines.
+/// Parses `git worktree list --porcelain` with or without `-z`.
+/// Only the field separator may be stripped from a checkout path.
 pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
@@ -57,7 +57,8 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
             entries.push(entry);
         }
     };
-    for line in text.lines() {
+    let separator = if text.contains('\0') { '\0' } else { '\n' };
+    for line in text.split(separator) {
         if line.is_empty() {
             flush(&mut entries, &mut current);
             continue;
@@ -109,13 +110,51 @@ pub fn parse_worktree_list(text: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
+fn decode_listing(output: &GitOutput, nul: bool) -> Result<Vec<WorktreeEntry>> {
+    let invalid = || GitError::command("git worktree list", "incomplete or invalid listing");
+    let (field, end) = if nul { ('\0', "\0\0") } else { ('\n', "\n\n") };
+    if output.truncated || !output.stdout.ends_with(end.as_bytes()) {
+        return Err(invalid());
+    }
+    let text = std::str::from_utf8(&output.stdout)
+        .map_err(|_| GitError::command("git worktree list", "listing is not valid UTF-8"))?;
+    if !nul && text.contains('\0') {
+        return Err(invalid());
+    }
+    // Older Git prints newlines in paths literally. A path must be followed
+    // immediately by its HEAD or bare field, never by a continuation line.
+    for block in text.split_terminator(end) {
+        let mut fields = block.split(field);
+        let path = fields
+            .next()
+            .and_then(|line| line.strip_prefix("worktree "));
+        let head = fields.next().unwrap_or_default();
+        if path.is_none_or(str::is_empty)
+            || !(head == "bare" || head.starts_with("HEAD "))
+            || fields.any(|line| {
+                line == "bare" || line.starts_with("HEAD ") || line.starts_with("worktree ")
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(parse_worktree_list(text))
+}
+
+/// Branch discovery reads only Git metadata. The worktree list separately
+/// checks the folders and verifies links before granting derived access.
+pub(super) fn read_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
+    let nul = git_capabilities(&repo.workspace)?.worktree_list_z;
+    let mut args = os_args(["worktree", "list", "--porcelain"]);
+    if nul {
+        args.push("-z".into());
+    }
+    let output = run_ok(repo, args, "git worktree list failed")?;
+    decode_listing(&output, nul)
+}
+
 fn list_entries(repo: &ResolvedGitDirectory) -> Result<Vec<WorktreeEntry>> {
-    let output = run_ok(
-        repo,
-        os_args(["worktree", "list", "--porcelain"]),
-        "git worktree list failed",
-    )?;
-    let mut entries = parse_worktree_list(&String::from_utf8_lossy(&output.stdout));
+    let mut entries = read_entries(repo)?;
     for entry in &mut entries {
         entry.exists = entry_exists(&repo.workspace, &entry.path);
     }
