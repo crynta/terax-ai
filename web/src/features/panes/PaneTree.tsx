@@ -351,7 +351,7 @@ function TerminalTree(props: {
     props.focused && props.visible ? props.tab.activeLeafId : undefined,
   );
   createEffect(
-    () => props.tab.activeLeafId,
+    createMemo(() => props.tab.tree.kind === "split" && props.tab.activeLeafId),
     (_id, previous) => {
       setMaximizedLeaf((maximized) =>
         maximized === previous ? undefined : maximized,
