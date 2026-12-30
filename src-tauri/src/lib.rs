@@ -408,6 +408,8 @@ command_group!(
         modules::github::commands::github_files,
         modules::github::commands::github_mine,
         modules::github::commands::github_search,
+        modules::github::commands::github_checks,
+        modules::github::commands::github_create,
         modules::github::commands::github_merge,
         modules::turns::commands::review_page,
         modules::turns::commands::review_files,

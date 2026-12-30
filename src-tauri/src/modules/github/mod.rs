@@ -3,6 +3,7 @@
 //! untrusted text, and nothing of a pull request is checked out or run.
 
 pub mod commands;
+mod create;
 mod diff;
 mod gh;
 mod item;
@@ -19,6 +20,10 @@ use std::sync::Mutex;
 
 use super::fs::supersede::Supersede;
 pub use types::*;
+
+fn is_object(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 #[derive(Default)]
 pub struct Github {

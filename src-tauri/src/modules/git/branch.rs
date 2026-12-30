@@ -5,8 +5,8 @@ use serde::Serialize;
 
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::plumbing::{
-    branch_exists, check_branch_name, head_commit_opt, open_worktree, os_args, resolve_commit, run,
-    run_ok, stdout_text,
+    branch_exists, check_branch_name, head_commit_opt, open_worktree, os_args, resolve_commit,
+    resolve_commit_opt, run, run_ok, stdout_text,
 };
 use crate::modules::git::refs;
 use crate::modules::git::utils::ResolvedGitDirectory;
@@ -206,12 +206,64 @@ pub fn current_branch(repo: &ResolvedGitDirectory) -> Result<Option<String>> {
         .map(str::to_string))
 }
 
-/// `(full ref, short name)` of the remote-tracking branch git resolves for
-/// `branch`'s upstream, or `None` when none is configured or none maps.
-fn tracking_ref_of(
+/// The fetch URL and remote branch for a checked-out commit that matches
+/// its tracking ref. Git applies custom refspecs and URL rewrites itself.
+pub(crate) fn published_branch(
     repo: &ResolvedGitDirectory,
     branch: &str,
-) -> Result<Option<(String, String)>> {
+    head: &str,
+) -> Result<(String, String)> {
+    if !refs::is_plausible_ref_name(branch) {
+        return Err(GitError::NoUpstream);
+    }
+    let output = run_ok(
+        repo,
+        os_args([
+            "for-each-ref",
+            "--format=%(HEAD)%00%(refname:strip=2)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)",
+            &format!("refs/heads/{branch}"),
+        ]),
+        "could not read the upstream branch",
+    )?;
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| GitError::NoUpstream)?;
+    let fields = text
+        .trim_end_matches(['\r', '\n'])
+        .split('\0')
+        .collect::<Vec<_>>();
+    let ["*", local, oid, remote, upstream] = fields.as_slice() else {
+        return Err(GitError::NoUpstream);
+    };
+    let name = upstream
+        .strip_prefix("refs/heads/")
+        .ok_or(GitError::NoUpstream)?;
+    if output.truncated
+        || *local != branch
+        || *oid != head
+        || *remote == "."
+        || !refs::is_plausible_ref_name(remote)
+        || !refs::is_plausible_ref_name(name)
+        || resolve_commit_opt(repo, "@{upstream}")?.as_deref() != Some(head)
+    {
+        return Err(GitError::NoUpstream);
+    }
+    let urls = run_ok(
+        repo,
+        os_args(["remote", "get-url", "--all", "--", remote]),
+        "could not resolve the remote",
+    )?;
+    let text = std::str::from_utf8(&urls.stdout).map_err(|_| GitError::NoUpstream)?;
+    if urls.truncated || text.lines().count() != 1 {
+        return Err(GitError::NoUpstream);
+    }
+    Ok((
+        text.trim_end_matches(['\r', '\n']).to_owned(),
+        name.to_owned(),
+    ))
+}
+
+/// `(full ref, short name)` of the remote-tracking branch git resolves for
+/// `branch`'s upstream, or `None` when none is configured or none maps.
+fn tracking_ref_of(repo: &ResolvedGitDirectory, branch: &str) -> Result<Option<(String, String)>> {
     let output = run(
         repo,
         os_args([

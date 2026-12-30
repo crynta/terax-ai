@@ -40,7 +40,7 @@ additions deletions changedFiles mergeable mergeStateStatus {queue} {CHECKS}}}}}
 fn more_checks() -> String {
     format!(
         "query($owner:String!,$name:String!,$number:Int!,$after:String){{\
-repository(owner:$owner,name:$name){{pullRequest(number:$number){{{CHECKS}}}}}}}"
+repository(owner:$owner,name:$name){{pullRequest(number:$number){{headRefOid {CHECKS}}}}}}}"
     )
 }
 
@@ -274,7 +274,7 @@ impl Github {
                 added: count(&found["additions"]),
                 removed: count(&found["deletions"]),
                 files: count(&found["changedFiles"]),
-                checks: self.checks(repo, number, found, ticket)?,
+                checks: self.checks(repo, number, found, None, ticket)?,
                 mergeable: mergeable(found, state),
                 allowed: matches!(
                     repository["viewerPermission"].as_str(),
@@ -300,11 +300,39 @@ impl Github {
         Ok(item)
     }
 
+    pub fn pull_checks(
+        &self,
+        repo: &GithubRepo,
+        number: u32,
+        head: &str,
+        ticket: Option<&Ticket>,
+    ) -> Result<Option<GithubChecks>> {
+        self.admit(repo)?;
+        if number == 0 || !is_object(head) {
+            return Err(GithubProblem::NotFound);
+        }
+        let variables = [
+            ("owner", Variable::Text(&repo.owner)),
+            ("name", Variable::Text(&repo.name)),
+            ("number", Variable::Number(number)),
+        ];
+        let answer = self.query(&repo.host, &more_checks(), &variables, ticket)?;
+        let pull = &answer["repository"]["pullRequest"];
+        if pull.is_null() {
+            return Err(GithubProblem::NotFound);
+        }
+        if pull["headRefOid"] != head || commit(pull)["oid"] != head {
+            return Err(GithubProblem::Moved);
+        }
+        self.checks(repo, number, pull, Some(head), ticket)
+    }
+
     fn checks(
         &self,
         repo: &GithubRepo,
         number: u32,
         pull: &Value,
+        expected: Option<&str>,
         ticket: Option<&Ticket>,
     ) -> Result<Option<GithubChecks>> {
         let head = &commit(pull)["oid"];
@@ -329,7 +357,11 @@ impl Github {
                 ("after", Variable::Text(&cursor)),
             ];
             let answer = self.query(&repo.host, &more_checks(), &variables, ticket)?;
-            let commit = commit(&answer["repository"]["pullRequest"]);
+            let pull = &answer["repository"]["pullRequest"];
+            let commit = commit(pull);
+            if expected.is_some_and(|sha| pull["headRefOid"] != sha || commit["oid"] != sha) {
+                return Err(GithubProblem::Moved);
+            }
             // A new commit has checks of its own. The next look shows them.
             if commit["oid"] != *head {
                 break;

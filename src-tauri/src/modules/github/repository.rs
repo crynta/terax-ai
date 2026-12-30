@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::gh::{parse, strings};
 use super::{Github, GithubProblem, GithubRepo, Result};
-use crate::modules::git::{open_worktree, remote_config};
+use crate::modules::git::{open_worktree, remote_config, utils::ResolvedGitDirectory};
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 const PUBLIC: &str = "github.com";
@@ -27,6 +27,10 @@ impl Github {
         }
         let root =
             open_worktree(registry, folder, workspace).map_err(|_| GithubProblem::NotGithub)?;
+        self.worktree_repository(root)
+    }
+
+    pub(super) fn worktree_repository(&self, root: ResolvedGitDirectory) -> Result<GithubRepo> {
         let remotes =
             remote_config(&root).map_err(|error| GithubProblem::failed(String::from(error)))?;
         if remotes.is_empty() {
@@ -101,6 +105,40 @@ fn is_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+pub(super) fn from_remote(raw: &str) -> Option<GithubRepo> {
+    let url = if raw.contains("://") {
+        tauri::Url::parse(raw).ok()?
+    } else {
+        let (host, path) = raw.split_once(':')?;
+        tauri::Url::parse(&format!("ssh://{host}/{path}")).ok()?
+    };
+    if !matches!(url.scheme(), "https" | "http" | "git" | "ssh")
+        || !(url.username().is_empty() || (url.scheme() == "ssh" && url.username() == "git"))
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let mut host = url.host_str()?.to_ascii_lowercase();
+    if url.scheme() == "ssh" && host == "ssh.github.com" {
+        host = PUBLIC.into();
+    }
+    if let Some(port) = url
+        .port()
+        .filter(|_| matches!(url.scheme(), "https" | "http"))
+    {
+        host.push_str(&format!(":{port}"));
+    }
+    let path = url.path().strip_prefix('/')?.trim_end_matches('/');
+    let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    (is_name(owner) && is_name(name)).then(|| GithubRepo {
+        host,
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+    })
 }
 
 pub(super) fn from_url(url: &str) -> Option<GithubRepo> {

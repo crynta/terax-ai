@@ -58,11 +58,26 @@ impl Github {
         args: &[String],
         ticket: Option<&Ticket>,
     ) -> Result<Answer> {
+        self.run_with_input(host, folder, args, ticket, None)
+    }
+
+    pub(super) fn run_with_input(
+        &self,
+        host: &str,
+        folder: Option<&Path>,
+        args: &[String],
+        ticket: Option<&Ticket>,
+        input: Option<Vec<u8>>,
+    ) -> Result<Answer> {
         let mut command = Command::new(self.program()?);
         let overlay = server_env_overlay();
         command
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(folder.map_or_else(std::env::temp_dir, Path::to_path_buf))
@@ -85,7 +100,7 @@ impl Github {
             stderr: ERROR_BYTES,
             stop_on_stdout_cap: true,
         };
-        let out = run_with_cancellation(&mut command, TIMEOUT, limits, None, Some(&stopped))
+        let out = run_with_cancellation(&mut command, TIMEOUT, limits, input, Some(&stopped))
             .map_err(|error| match error.kind() {
                 _ if stopped() => GithubProblem::Dropped,
                 std::io::ErrorKind::NotFound => GithubProblem::NoGh,
