@@ -51,6 +51,14 @@ pub struct PaneTarget {
     pub link: Arc<agent_detect::AgentLink>,
 }
 
+#[cfg(all(unix, any(test, target_os = "macos")))]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FocusTarget {
+    pub leaf_id: u32,
+    pub pty_id: u32,
+}
+
 pub struct PtyState {
     sessions: RwLock<HashMap<u32, Arc<Session>>>,
     pending_opens: Mutex<HashMap<u32, PendingOpen>>,
@@ -295,6 +303,25 @@ impl PtyState {
     }
     pub(crate) fn pane_pty(&self, owner: &str, pane_id: u32) -> Option<u32> {
         Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner)).map(|(id, _)| id)
+    }
+
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    pub(crate) fn pane_for_tty(&self, tty: &std::path::Path) -> Option<FocusTarget> {
+        let sessions = self.sessions.read().unwrap();
+        let (id, session) = sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.owner.as_ref() == "main"
+                    && session.tty.as_deref() == Some(tty)
+                    && !session.finished.load(Ordering::Acquire)
+            })
+            .max_by_key(|(id, _)| **id)?;
+        let pane_id = session.pane_id?;
+        let (latest, _) = Self::latest_pane(&sessions, pane_id, Some("main"))?;
+        (latest == *id).then_some(FocusTarget {
+            leaf_id: pane_id,
+            pty_id: *id,
+        })
     }
 
     pub(crate) fn owned_tail(

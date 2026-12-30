@@ -279,6 +279,47 @@ pub(crate) fn with_terminal_leaf<T>(
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn focus_terminal_pane(
+    app: &AppHandle,
+    target: super::pty::FocusTarget,
+) -> Result<(), String> {
+    let service = app.state::<WorkspaceService>();
+    service.with_session(|s| {
+        let leaf = target.leaf_id;
+        if app.state::<PtyState>().pane_pty("main", leaf) != Some(target.pty_id) {
+            return Err("focus link no longer matches the terminal".into());
+        }
+        let (space_id, tab_id) = s
+            .model
+            .spaces()
+            .iter()
+            .find_map(|space| {
+                space
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        matches!(
+                            &tab.kind,
+                            TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf)
+                        )
+                    })
+                    .map(|tab| (space.meta.id.clone(), tab.id))
+            })
+            .ok_or("focus link does not match an open pane")?;
+        s.model
+            .apply(WorkspaceCommand::FocusTab { tab_id }, now())
+            .map_err(|error| format!("{error:?}"))?;
+        s.model
+            .apply_pane(tab_id, PaneAction::Focus { leaf_id: leaf })
+            .map_err(|error| format!("{error:?}"))?;
+        if s.publish(&app.state::<StateStream>(), &[space_id]) {
+            service.changed(s);
+        }
+        Ok(())
+    })
+}
+
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct ControlContext {
     window_id: &'static str,
@@ -437,7 +478,7 @@ fn forwarded_folders_and_files_survive_boot_and_reuse_tabs() {
     let mut inbox = LaunchInbox::default();
     let folder = || crate::LaunchTarget {
         dir: Some("/project".into()),
-        files: vec![],
+        ..Default::default()
     };
     inbox.forwarded.push_back(folder());
     inbox.forwarded.push_back(crate::LaunchTarget {
@@ -461,10 +502,11 @@ fn an_invalid_file_does_not_drop_later_launches() {
     inbox.forwarded.push_back(crate::LaunchTarget {
         dir: Some("/project".into()),
         files: vec![String::new()],
+        ..Default::default()
     });
     inbox.forwarded.push_back(crate::LaunchTarget {
         dir: Some("/next".into()),
-        files: vec![],
+        ..Default::default()
     });
     assert!(apply_forwarded(&mut model, &mut inbox).is_err());
     assert_eq!(inbox.forwarded.len(), 1);
@@ -480,6 +522,7 @@ fn live_folder_handoffs_do_not_reuse_a_shell_but_files_still_do() {
     let target = |files| crate::LaunchTarget {
         dir: Some("/project".into()),
         files,
+        ..Default::default()
     };
     inbox.forwarded.push_back(target(vec![]));
     apply_forwarded(&mut model, &mut inbox).unwrap();
