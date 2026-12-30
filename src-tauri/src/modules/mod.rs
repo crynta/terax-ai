@@ -7,6 +7,8 @@ pub mod attention;
 pub mod found;
 pub mod ai;
 pub mod ai_sessions;
+#[cfg(test)]
+mod antigravity;
 #[cfg(target_os = "macos")]
 pub mod app_menu;
 #[cfg(feature = "bench")]
