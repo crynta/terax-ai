@@ -35,6 +35,16 @@ test("files that both sides read check both", () => {
     assert.equal(needs(file), "web terminal rust", file);
 });
 
+test("the terminal core is compared with the one in the web", () => {
+  for (const file of [
+    "src-tauri/crates/terax-vt/src/lib.rs",
+    "src-tauri/crates/terax-vt-sys/build.rs",
+    "src-tauri/Cargo.lock",
+    "scripts/provision-native-vt.py",
+  ])
+    assert.equal(needs(file), "web terminal rust", file);
+});
+
 test("text that is compiled into the app is code", () => {
   assert.equal(needs("src-tauri/crates/terax-ai/src/prompt.md"), "web rust");
   assert.equal(needs("web/src/features/chat/help.md"), "web terminal");

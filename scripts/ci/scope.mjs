@@ -26,10 +26,15 @@ const RULES = [
   [/^packages\//, [...RUST, ...WEB]],
   [/^scripts\/vt-spike\//, [...RUST, ...WEB]],
   [/^src-tauri\/src\/modules\/pty\/scripts\//, [...RUST, "terminal"]],
-  [/^src-tauri\/crates\/terax-vt\//, [...RUST, "terminal"]],
+  [/^src-tauri\/crates\/terax-vt(-sys)?\//, [...RUST, "terminal"]],
+  [/^src-tauri\/Cargo\.(toml|lock)$/, [...RUST, "terminal"]],
+
+  [
+    /^scripts\/(provision-native-vt\.py|install-minisign-linux\.sh)$/,
+    [...RUST, "terminal"],
+  ],
 
   [/^src-tauri\//, RUST],
-  [/^scripts\/(provision-native-vt\.py|install-minisign-linux\.sh)$/, RUST],
 
   [/^(web|public)\/|^scripts\/terminal-visual\//, WEB],
   [/^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/, WEB],

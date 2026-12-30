@@ -15,16 +15,17 @@ on:
 permissions:
   contents: read
 
+# Every push to main keeps its own run, since each checks only its own files.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Line numbers in a backtrace are enough here and link faster.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # The night run takes the newest Rust, so its new warnings never stop a pull request.
+  # The night run also tries the newest Rust, so its new warnings never stop a pull request.
   LINT_TOOLCHAIN: ${{ github.event_name == 'schedule' && 'stable' || '1.100.1' }}
-  TEST_TOOLCHAIN: ${{ github.event_name == 'schedule' && 'stable' || '1.98.1' }}
+  TEST_TOOLCHAIN: '1.98.1'
 
 jobs:
   scope:
@@ -172,6 +173,21 @@ jobs:
           pnpm exec playwright install chromium --no-shell
           pnpm test:terminal-scaling
 
+      - uses: ./.github/actions/native-vt
+        if: runner.os == 'macOS'
+        with:
+          platform: macos-latest
+          target: aarch64-apple-darwin
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+        with:
+          toolchain: ${{ env.TEST_TOOLCHAIN }}
+
+      - name: Compare native VT and shipped WASM frames
+        if: runner.os == 'macOS'
+        run: node scripts/vt-spike/run.mjs --equivalence
+
   rust:
     needs: scope
     if: needs.scope.outputs.rust == 'true'
@@ -252,13 +268,6 @@ jobs:
       - name: cargo nextest with native VT
         working-directory: src-tauri
         run: cargo nextest run --locked --no-fail-fast --retries 2
-
-      - uses: ./.github/actions/web
-        if: runner.os == 'macOS'
-
-      - name: Compare native VT and shipped WASM frames
-        if: runner.os == 'macOS'
-        run: node scripts/vt-spike/run.mjs --equivalence
 
   nix:
     needs: scope

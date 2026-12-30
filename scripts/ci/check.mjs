@@ -3,6 +3,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { scope } from "./scope.mjs";
 
+const OPTIONAL = new Set(["actionlint", "nix"]);
 const args = process.argv.slice(2);
 const git = (...rest) =>
   execFileSync("git", rest, { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -30,12 +31,20 @@ const checks = [
   ["rust", "cargo clippy --all-targets --locked -- -D warnings", rust],
   ["rust", "cargo nextest run --locked", rust],
   ["workflows", "node --test scripts/ci/scope.test.mjs"],
+  ["workflows", "actionlint"],
+  ["nix", "nix flake check --no-build --all-systems"],
+  ["nix", "nix build --no-link .#terax"],
 ].filter(([area]) => needed[area]);
 
 if (!checks.length) console.log("Nothing to check for these changes.");
 for (const [, command, options] of checks) {
   console.log(`\n› ${command}`);
   if (args.includes("--list")) continue;
+  const tool = command.split(" ")[0];
+  if (OPTIONAL.has(tool) && spawnSync(tool, ["--version"]).error) {
+    console.log(`Skipped, ${tool} is not installed. CI runs it.`);
+    continue;
+  }
   const { status } = spawnSync(command, {
     ...options,
     shell: true,
