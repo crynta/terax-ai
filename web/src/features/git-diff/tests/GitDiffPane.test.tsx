@@ -151,6 +151,9 @@ it("registers find for a commit diff, reveals a folded match and releases the vi
   expect(search?.kind).toBe("editor");
   search?.open();
   const input = await ui.findByRole("textbox", { name: "Find" });
+  expect(input.closest("search")?.getAttribute("aria-label")).toBe(
+    "Find in modified file",
+  );
   expect(ui.queryByRole("button", { name: "Toggle replace" })).toBeNull();
   fireEvent.input(input, { target: { value: "line 20" } });
   flush();

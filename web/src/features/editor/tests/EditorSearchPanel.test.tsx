@@ -412,6 +412,9 @@ test("adapts an open search to read-only changes and restores focus on close", (
     true,
   );
   const input = open();
+  expect(input.closest("search")?.getAttribute("aria-label")).toBe(
+    "Find in file",
+  );
   expect(ui.queryByRole("button", { name: "Toggle replace" })).toBeNull();
   fireEvent.input(input, { target: { value: "x" } });
   flush();

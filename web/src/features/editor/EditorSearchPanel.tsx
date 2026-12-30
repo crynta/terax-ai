@@ -21,7 +21,7 @@ export function editorSearchTarget(view: () => EditorView | null) {
   };
 }
 
-function createPanel(view: EditorView): Panel {
+function createPanel(view: EditorView, scope: string): Panel {
   const dom = document.createElement("div");
   dom.className = "terax-editor-find flex min-h-0 justify-end pb-2";
   const session = createEditorSearch(view);
@@ -33,7 +33,10 @@ function createPanel(view: EditorView): Panel {
       dispose = render(
         () => (
           <FindBar
-            label={session.readOnly() ? "Find in diff" : "Find in file"}
+            label={`Find in ${scope}`}
+            emptyMessage={
+              scope === "file" ? undefined : `No matches in ${scope}`
+            }
             query={session.query().search}
             matches={session.matches()}
             onQuery={(search) => session.change({ search })}
@@ -50,7 +53,11 @@ function createPanel(view: EditorView): Panel {
   };
 }
 
-export const editorSearch = [
-  search({ top: true, createPanel }),
-  keymap.of(searchKeymap.filter(({ run }) => run !== openSearchPanel)),
-];
+export function searchIn(scope: "file" | "modified file") {
+  return [
+    search({ top: true, createPanel: (view) => createPanel(view, scope) }),
+    keymap.of(searchKeymap.filter(({ run }) => run !== openSearchPanel)),
+  ];
+}
+
+export const editorSearch = searchIn("file");

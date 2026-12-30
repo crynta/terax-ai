@@ -1,5 +1,5 @@
 import "./mergeEditor.css";
-import { editorSearch, editorSearchTarget } from "./EditorSearchPanel";
+import { editorSearchTarget, searchIn } from "./EditorSearchPanel";
 import { revealDiffMatch } from "./lib/diffSearch";
 import type { DiffSearch } from "@/features/panes";
 import { defaultKeymap } from "@codemirror/commands";
@@ -24,6 +24,7 @@ type DiffContents = {
 };
 
 const themeSlot = new Compartment();
+const editorSearch = searchIn("modified file");
 
 export function MergeEditor(
   props: DiffSearchProps & {

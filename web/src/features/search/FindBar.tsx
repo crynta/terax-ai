@@ -24,6 +24,7 @@ const selectionLimit = "Select all is limited to 1000 matches";
 
 type FindProps = {
   label: string;
+  emptyMessage?: string;
   query: string;
   matches?: SearchResult;
   onQuery(value: string): void;
@@ -75,8 +76,8 @@ function Action(props: {
   );
 }
 
-function describeMatches(result: SearchMatches) {
-  if (!result.total) return "No matches";
+function describeMatches(result: SearchMatches, emptyMessage = "No matches") {
+  if (!result.total) return emptyMessage;
   const total = `${result.total}${result.truncated ? "+" : ""}`;
   if (result.current) return `${result.current} of ${total}`;
   return `${total} ${result.total === 1 ? "match" : "matches"}`;
@@ -109,7 +110,7 @@ export function FindBar(props: FindProps) {
     const value = result();
     if (value) {
       if ("failed" in value) return "Failed. Enter to retry";
-      const count = describeMatches(value);
+      const count = describeMatches(value, props.emptyMessage);
       return selectionLimited() ? `${count} · ${selectionLimit}` : count;
     }
     if (props.query && !props.onNavigate) return "Type 2 characters";
@@ -259,7 +260,7 @@ export function FindBar(props: FindProps) {
               main-field="true"
               aria-label="Find"
               aria-invalid={invalid() ? "true" : "false"}
-              placeholder={props.editor ? "Find" : props.label}
+              placeholder={editable() ? "Find" : props.label}
               value={props.query}
               onInput={(event) => {
                 if (!composing && !event.isComposing)
