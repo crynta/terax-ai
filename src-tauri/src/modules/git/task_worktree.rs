@@ -328,7 +328,7 @@ fn create_locked(
     )
 }
 
-fn materialize(
+pub(super) fn materialize(
     registry: &WorkspaceRegistry,
     repo: &ResolvedGitDirectory,
     home: &Path,
@@ -356,11 +356,23 @@ fn materialize(
         }
         return Err(err);
     }
-    let result = (|| {
+    // Git resolves an existing branch by name when it adds the worktree.
+    let verify = |task: &TaskRecord| {
+        let checkout = task_checkout(registry, repo, task)?;
+        let head = resolve_commit(&checkout, "HEAD")?;
+        if request.base.as_deref() != Some(head.as_str()) {
+            return Err(GitError::command(
+                "task",
+                "the task branch moved during setup",
+            ));
+        }
+        Ok(checkout)
+    };
+    let checkout = verify(&task)?;
+    let prepared = (|| {
         let target = std::fs::canonicalize(&task.path)?;
         if let Some(snapshot) = snapshot {
-            let restored = open_worktree(registry, &task.path, &repo.workspace)?;
-            let hooks = super::plumbing::git_dir(&restored)?.join("terax-empty-hooks");
+            let hooks = super::plumbing::git_dir(&checkout)?.join("terax-empty-hooks");
             std::fs::create_dir_all(&hooks)?;
             let mut args = checkpoint::plumbing_config(&hooks);
             args.extend(os_args([
@@ -371,7 +383,7 @@ fn materialize(
                 "--",
                 ".",
             ]));
-            run_ok(&restored, args, "task snapshot restore failed")?;
+            run_ok(&checkout, args, "task snapshot restore failed")?;
         }
         let copy = worktree::copy_ignored_included(repo, &target, &task.include)?;
         let (shared, mut skipped) = share(&repo.local_path, &target, &task.shared)?;
@@ -384,8 +396,6 @@ fn materialize(
                     .map(|target| (relative, to_canon(target)))
             })
             .collect::<std::io::Result<_>>()?;
-        task.status = TaskStatus::Active;
-        Store::open(home)?.put(task.clone())?;
         Ok(TaskCreated {
             env: environment(&task),
             task: task.clone(),
@@ -396,6 +406,13 @@ fn materialize(
             include_truncated: copy.truncated,
         })
     })();
+    // A replacement checkout must not be activated or removed by error cleanup.
+    verify(&task)?;
+    let result = prepared.and_then(|mut created| {
+        created.task.status = TaskStatus::Active;
+        Store::open(home)?.put(created.task.clone())?;
+        Ok(created)
+    });
     if result.is_err() {
         // Keep the recorded task and port reservation if cleanup cannot complete.
         if worktree::remove(registry, &task.root, &task.path, true, &repo.workspace)
@@ -489,7 +506,23 @@ fn active_repo(
             "task path is not a linked worktree of this repository",
         ));
     }
+    task_checkout(registry, repo, task)
+}
+
+fn task_checkout(
+    registry: &WorkspaceRegistry,
+    repo: &ResolvedGitDirectory,
+    task: &TaskRecord,
+) -> Result<ResolvedGitDirectory> {
     let active = open_worktree(registry, &task.path, &repo.workspace)?;
+    if to_canon(&active.local_path) != task.path
+        || super::branch::current_branch(&active)?.as_deref() != Some(task.branch.as_str())
+    {
+        return Err(GitError::command(
+            "task",
+            "the task checkout or branch has changed",
+        ));
+    }
     if super::plumbing::common_dir(&active)? != super::plumbing::common_dir(repo)? {
         return Err(GitError::command(
             "task",
@@ -703,7 +736,9 @@ pub fn archive(
     if !force {
         let removal = inspect_archive(registry, &active, &task, &snapshot, &links)?;
         if !removal.blockers.is_empty() {
-            task.status = TaskStatus::Active;
+            if task.status == TaskStatus::Archiving {
+                task.status = TaskStatus::Active;
+            }
             Store::open(home)?.put(task.clone())?;
             return Ok(TaskArchive {
                 archive_script: task.archive_script.clone(),
@@ -714,7 +749,9 @@ pub fn archive(
             });
         }
     }
-    task.status = TaskStatus::Archiving;
+    if task.status == TaskStatus::Active {
+        task.status = TaskStatus::Archiving;
+    }
     Store::open(home)?.put(task.clone())?;
     let attempt = remove_with_shared(&task, &links, || {
         worktree::remove(registry, &task.root, &task.path, force, workspace)
@@ -733,11 +770,11 @@ pub(crate) fn complete_archive(
     let (removal, failures) = attempt;
     match removal {
         Ok(removal) => {
-            task.status = if removal.removed {
-                TaskStatus::Archived
-            } else {
-                TaskStatus::Active
-            };
+            if removal.removed {
+                task.status = TaskStatus::Archived;
+            } else if task.status == TaskStatus::Archiving {
+                task.status = TaskStatus::Active;
+            }
             recover_removed(registry, repo, &mut task, home)?;
             Store::open(home)?.put(task.clone())?;
             Ok(TaskArchive {
@@ -749,7 +786,7 @@ pub(crate) fn complete_archive(
             })
         }
         Err(error) => {
-            // A failed git remove can be partial. Keep Archiving unless the directory is gone.
+            // A failed git remove can be partial. Keep the saved status unless the directory is gone.
             let recovery = recover_removed(registry, repo, &mut task, home);
             let mut detail = format!("removal failed: {error}");
             for failure in failures {

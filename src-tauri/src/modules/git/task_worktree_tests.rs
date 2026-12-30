@@ -572,6 +572,67 @@ fn lifecycle_preserves_dirty_work_and_reallocates_ports() {
 }
 
 #[test]
+fn restore_refuses_a_branch_that_moved_after_selection() {
+    use super::worktree::{WorktreeAddRequest, WorktreeBranch};
+
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let source = super::plumbing::open_worktree(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let task = create(&repo, &home, "resume").task;
+    std::fs::write(Path::new(&task.path).join("README.md"), "saved\n").unwrap();
+    let archive = tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &task.id,
+        true,
+        &repo.ws,
+        &home,
+    )
+    .unwrap();
+    let mut task = archive.task;
+    let snapshot = archive.snapshot;
+    let request = WorktreeAddRequest {
+        path: None,
+        task_slug: None,
+        branch: WorktreeBranch::ExistingBranch {
+            name: task.branch.clone(),
+        },
+        base: Some(snapshot.parent.clone()),
+        include: vec![],
+    };
+
+    // Another Git client advances the selected branch before worktree add.
+    repo.write("README.md", "new tip\n");
+    let tip = repo.commit_all("advance the branch");
+    let branch = format!("refs/heads/{}", task.branch);
+    repo.git(&["update-ref", &branch, &tip, &snapshot.parent]);
+    let path = Path::new(&task.path);
+    std::fs::create_dir(path).unwrap();
+    task.status = TaskStatus::Creating;
+    Store::open(&home).unwrap().put(task.clone()).unwrap();
+
+    let result = tasks::materialize(
+        &repo.registry,
+        &source,
+        &home,
+        task.clone(),
+        request,
+        Some(&snapshot),
+        "",
+    );
+    assert!(result.is_err());
+    assert_eq!(git_in(path, &["rev-parse", "HEAD"]).trim(), tip);
+    assert_eq!(std::fs::read(path.join("README.md")).unwrap(), b"new tip\n");
+    let saved = Store::open(&home)
+        .unwrap()
+        .task(&task.root, &task.id)
+        .unwrap();
+    assert_eq!(saved.status, TaskStatus::Creating);
+    assert_eq!(saved.port, task.port);
+    assert_eq!(saved.snapshot.unwrap().commit, snapshot.commit);
+}
+
+#[test]
 fn clean_archive_always_snapshots_and_restore_keeps_free_ports() {
     let repo = TestRepo::new();
     let (_home, home) = scratch();
@@ -697,6 +758,72 @@ fn symlink_escapes_are_rejected_and_usage_does_not_follow_links() {
         "task"
     )
     .is_err());
+}
+
+#[test]
+fn archive_refuses_a_different_branch_at_the_recorded_path() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let task = create(&repo, &home, "topic").task;
+    let path = Path::new(&task.path);
+    git_in(path, &["checkout", "-qb", "replacement"]);
+    assert!(
+        tasks::prepare_archive(&repo.registry, &repo.path(), &task.id, &repo.ws, &home).is_err()
+    );
+    assert!(tasks::archive(
+        &repo.registry,
+        &repo.path(),
+        &task.id,
+        false,
+        &repo.ws,
+        &home
+    )
+    .is_err());
+    assert!(path.join("README.md").exists());
+    assert_eq!(
+        git_in(path, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/replacement"
+    );
+    let saved = Store::open(&home)
+        .unwrap()
+        .task(&task.root, &task.id)
+        .unwrap();
+    assert_eq!(saved.status, TaskStatus::Active);
+    assert!(saved.snapshot.is_none());
+}
+
+#[test]
+fn blocked_archive_keeps_a_pending_task_inactive() {
+    let repo = TestRepo::new();
+    let (_home, home) = scratch();
+    let mut task = create(&repo, &home, "topic").task;
+    // Simulate interruption after adding the checkout and before activating the task.
+    task.status = TaskStatus::Creating;
+    Store::open(&home).unwrap().put(task.clone()).unwrap();
+    repo.git(&["worktree", "lock", &task.path]);
+    for force in [false, true] {
+        let blocked = tasks::archive(
+            &repo.registry,
+            &repo.path(),
+            &task.id,
+            force,
+            &repo.ws,
+            &home,
+        )
+        .unwrap();
+        assert!(!blocked.removal.removed);
+        assert!(blocked
+            .removal
+            .blockers
+            .contains(&super::worktree::RemoveBlocker::Locked));
+        let saved = Store::open(&home)
+            .unwrap()
+            .task(&task.root, &task.id)
+            .unwrap();
+        assert_eq!(saved.status, TaskStatus::Creating);
+        assert_eq!(blocked.task.status, TaskStatus::Creating);
+        assert_eq!(saved.port, task.port);
+    }
 }
 
 #[test]
