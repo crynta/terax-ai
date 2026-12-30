@@ -62,6 +62,13 @@ fn disconnected_volumes_keep_their_saved_directories() {
         assert!(!missing_local_directory(&path), "{path}");
     }
     assert!(local_drive(Path::new("/media-projects")));
+
+    // The saved path can reach the same mount through a parent link.
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("system");
+    std::os::unix::fs::symlink("/", &alias).unwrap();
+    let path = alias.join(format!("mnt/terax-offline-{}/project", std::process::id()));
+    assert!(!missing_local_directory(&fs::to_canon(path)));
 }
 
 #[test]

@@ -463,7 +463,8 @@ fn missing_local_directory(saved: &str) -> bool {
             return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
         }
         #[cfg(unix)]
-        return !meta.is_symlink();
+        // A parent link can hide a mount point that still exists while offline.
+        return !meta.is_symlink() && entry.canonicalize().is_ok_and(|path| local_drive(&path));
     }
     false
 }
