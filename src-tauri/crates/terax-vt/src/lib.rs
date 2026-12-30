@@ -40,6 +40,14 @@ fn check(result: sys::GhosttyResult) -> Result<(), Error> {
     }
 }
 
+/// Only an explicit rejection leaves the previous terminal colour intact.
+pub fn rejects_color(value: &[u8]) -> bool {
+    let mut rgb = sys::GhosttyColorRgb { r: 0, g: 0, b: 0 };
+    // SAFETY: the parser only reads this slice and writes the result during the call.
+    let result = unsafe { sys::ghostty_color_parse(value.as_ptr().cast(), value.len(), &mut rgb) };
+    result == sys::GHOSTTY_INVALID_VALUE
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Terminal {

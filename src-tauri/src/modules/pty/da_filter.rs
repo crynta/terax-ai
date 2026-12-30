@@ -27,6 +27,8 @@ const DECSTR: &[u8] = b"\x1b[!p";
 const SCHEME_REPORTS_MODE: &[u8] = b"2031";
 
 const HOLD_MAX: usize = 256;
+// Ghostty uses the fixed OSC capture for dynamic colours (osc.zig, MAX_BUF).
+const DYNAMIC_LIMIT: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StringKind {
@@ -434,15 +436,16 @@ impl DaFilter {
     }
 
     fn end_osc_tail(&mut self) {
-        if let Some(mut tail) = self.osc_tail.take() {
+        if let Some(tail) = self.osc_tail.as_mut() {
             tail.finish(&self.colors);
+            self.osc_tail = None;
         }
     }
 }
 
 struct OscTail {
     kind: OscTailKind,
-    field: [u8; 4],
+    field: [u8; DYNAMIC_LIMIT],
     len: usize,
     changed: u8,
 }
@@ -453,7 +456,7 @@ enum OscTailKind {
     PaletteSpec(Option<u8>),
     PaletteReset,
     DynamicReset(u8),
-    InvalidReset,
+    Ignored,
 }
 
 impl OscTail {
@@ -469,7 +472,7 @@ impl OscTail {
         };
         let mut tail = Self {
             kind,
-            field: [0; 4],
+            field: [0; DYNAMIC_LIMIT],
             len: 0,
             changed: 0,
         };
@@ -480,23 +483,22 @@ impl OscTail {
     }
 
     fn feed(&mut self, b: u8) {
-        if b == b';' {
+        let dynamic = matches!(self.kind, OscTailKind::Dynamic(_));
+        let limit = if dynamic { DYNAMIC_LIMIT } else { 4 };
+        if !dynamic && b == b';' {
             self.end_field();
-        } else if self.len < self.field.len() {
+        } else if self.len < limit {
             self.field[self.len] = b;
             self.len += 1;
+        } else if dynamic {
+            self.kind = OscTailKind::Ignored;
         }
     }
 
     fn end_field(&mut self) {
         let text = &self.field[..self.len];
         match self.kind {
-            OscTailKind::Dynamic(slot) => {
-                if text != b"?" {
-                    self.changed |= diverged::dynamic(slot);
-                }
-                self.kind = OscTailKind::Dynamic(slot.saturating_add(1));
-            }
+            OscTailKind::Dynamic(first) => self.changed = dynamic_changes(first, text),
             OscTailKind::PaletteIndex => self.kind = OscTailKind::PaletteSpec(parse_index(text)),
             OscTailKind::PaletteSpec(index) => {
                 if text != b"?" {
@@ -510,9 +512,9 @@ impl OscTail {
                 }
             }
             OscTailKind::DynamicReset(_) if !text.is_empty() => {
-                self.kind = OscTailKind::InvalidReset;
+                self.kind = OscTailKind::Ignored;
             }
-            OscTailKind::DynamicReset(_) | OscTailKind::InvalidReset => {}
+            OscTailKind::DynamicReset(_) | OscTailKind::Ignored => {}
         }
         self.len = 0;
     }
@@ -594,6 +596,23 @@ fn answer_osc<F: FnMut(&[u8])>(
     answered
 }
 
+fn dynamic_changes(first: u8, args: &[u8]) -> u8 {
+    // Ghostty skips empty fields and stops at the first rejected value.
+    let fields = args.split(|&b| b == b';').filter(|field| !field.is_empty());
+    let mut changed = 0;
+    for (slot, field) in (first..=12).zip(fields) {
+        if field == b"?" {
+            continue;
+        }
+        #[cfg(feature = "native-vt")]
+        if terax_vt::rejects_color(field) {
+            break;
+        }
+        changed |= diverged::dynamic(slot);
+    }
+    changed
+}
+
 /// Fills `reply` for `OSC <first> ; ? ; ? ...`; false when any part is a set
 /// or cannot be answered from the theme.
 fn answer_dynamic(
@@ -610,9 +629,10 @@ fn answer_dynamic(
     for (offset, item) in args.split(|&b| b == b';').enumerate() {
         let slot = first.saturating_add(u8::try_from(offset).unwrap_or(u8::MAX));
         if item != b"?" {
-            colors.mark_diverged(diverged::dynamic(slot));
-            answerable = false;
-        } else if let Some(rgb) = theme
+            colors.mark_diverged(dynamic_changes(first, args));
+            return false;
+        }
+        if let Some(rgb) = theme
             .and_then(|theme| theme.dynamic(slot))
             .filter(|_| mask & diverged::dynamic(slot) == 0)
         {

@@ -560,11 +560,45 @@ fn a_swallowed_query_finishes_the_streamed_string_in_the_model() {
     }
 }
 
+#[cfg(feature = "native-vt")]
+#[test]
+fn rejected_dynamic_colours_keep_local_replies() {
+    for padding in [0, HOLD_MAX] {
+        let mut field = b"\x1b]10;?;#ff00000".to_vec();
+        field.extend(std::iter::repeat_n(b'0', padding));
+        field.extend_from_slice(b";red\x07");
+        for size in [1, HOLD_MAX, field.len()] {
+            let (mut f, state) = themed();
+            let (out, replies) = run_chunked(&mut f, &field, size);
+            assert_eq!(out, field);
+            assert!(replies.is_empty());
+            assert_eq!(state.diverged(), 0);
+            let (out, replies) = run(&mut f, b"\x1b]11;?\x07");
+            assert!(out.is_empty());
+            assert_eq!(replies, vec![b"\x1b]11;rgb:0909/0b0b/0c0c\x07".to_vec()]);
+        }
+    }
+}
+
+#[test]
+fn dynamic_colours_follow_the_renderer_capture_limit() {
+    for (len, expected) in [(2048, diverged::FOREGROUND), (2049, 0)] {
+        let (mut f, state) = themed();
+        let mut input = b"\x1b]10;;rgbi:0.5".to_vec();
+        input.resize(5 + len - 4, b'0');
+        input.extend_from_slice(b"/0/0\x07");
+        let (out, replies) = run_chunked(&mut f, &input, 7);
+        assert_eq!(out, input);
+        assert!(replies.is_empty());
+        assert_eq!(state.diverged(), expected);
+    }
+}
+
 #[test]
 fn a_streamed_dynamic_set_marks_its_slot() {
     let (mut f, state) = themed();
     let mut input = b"\x1b]10;?;#ff0000".to_vec();
-    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.extend(std::iter::repeat_n(b' ', HOLD_MAX));
     input.push(BEL);
     let (out, replies) = run(&mut f, &input);
     assert_eq!(out, input);
@@ -689,7 +723,7 @@ fn streamed_colour_state_matches_at_every_chunk_size() {
     input.push(BEL);
     input.extend_from_slice(b"\x1b]4;1;?\x07");
     input.extend_from_slice(b"\x1b]10;?;#ff0000");
-    input.extend(std::iter::repeat_n(b'0', HOLD_MAX));
+    input.extend(std::iter::repeat_n(b' ', HOLD_MAX));
     input.push(BEL);
     input.extend_from_slice(b"\x1b]11;?\x07");
     input.extend_from_slice(b"\x1b]111;");
