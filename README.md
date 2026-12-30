@@ -172,6 +172,7 @@ To share verified native inputs across checkouts, set `TERAX_VT_TOOLS` to the pr
 
 **Checks**
 ```bash
+pnpm check   # everything below that your change needs
 pnpm lint
 pnpm check-types
 pnpm test

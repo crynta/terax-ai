@@ -22,6 +22,7 @@
     "bench:ghostty": "vitest bench --root web src/features/terminal/tests/ghostty/AdaptedGhostty.bench.ts --run",
     "profile:ghostty": "node scripts/ghostty-profile.mjs",
     "soak:ghostty": "vitest run --config scripts/ghostty-soak.config.ts",
+    "check": "node scripts/ci/check.mjs",
     "check-types": "tsc -p web --noEmit",
     "lint": "biome lint web/src",
     "lint:fix": "biome lint --write web/src",

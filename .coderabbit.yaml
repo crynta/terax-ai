@@ -4,7 +4,7 @@ language: en-US
 # CodeRabbit is a first-pass filter, not a merge gate: humans build, run and
 # trace blast radius before merging. Review at a senior engineering level.
 tone_instructions: >-
-  Senior/staff reviewer for an ultra-lightweight, terminal-first Tauri+React app.
+  Senior/staff reviewer for an ultra-lightweight, terminal-first Tauri, Rust and Solid 2 app.
   High-signal only: architecture, regressions, performance, bundle/deps, RAM,
   security, UX. Skip trivial style and lint nits.
 
@@ -36,7 +36,6 @@ reviews:
     auto_incremental_review: true
     base_branches:
       - main
-      - migration/v0.10
     ignore_title_keywords:
       - wip
       - "[skip-review]"
@@ -90,7 +89,7 @@ reviews:
         wasted re-renders, quadratic work on hot paths, unnecessary allocations or RAM
         growth, work done while the feature is idle.
         (4) Bundle size and dependencies: flag every new dependency and whether it is
-        justified, prefer std/platform or existing deps; the bundle stays ~7-8MB.
+        justified, prefer std/platform or existing deps; the download stays about 25 MB.
         (5) Security: validation at boundaries (IPC, fs, network, AI tool surface),
         injection, path traversal, secret exposure.
         (6) Correctness: edge cases, error and failure handling, race conditions,
@@ -108,15 +107,15 @@ reviews:
         of SPAWN_LOCK or the per-session Job Object without an equivalent guarantee
         (first-tab stability, no orphaned child processes). Question any new crate on
         bundle-size grounds.
-    - path: "src/**/*.{ts,tsx}"
+    - path: "web/src/**/*.{ts,tsx}"
       instructions: >-
-        Watch for performance regressions: wasted re-renders, extra IPC round-trips,
+        Watch for performance regressions: wasted reactive work, extra IPC round-trips,
         eager work that should be lazy, heavy new dependencies. Tabs are kept mounted
         and hidden on switch (PTYs/dev servers keep streaming), so do not accept logic
         that assumes unmount-on-switch. Paths originating from OSC 7, the explorer or
         the OS must tolerate both separators (split on /[\\/]/); canonical frontend
-        form is forward-slash. New features belong in modules/<area> with App.tsx as a
-        thin coordinator.
+        form is forward-slash. New features belong in web/src/features/<area>, app/
+        stays a thin coordinator.
     - path: ".github/workflows/**"
       instructions: >-
         Release pipeline is high blast radius. Flag anything that could break the

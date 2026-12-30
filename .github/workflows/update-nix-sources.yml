@@ -13,6 +13,7 @@ jobs:
   update:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
 
@@ -83,10 +84,11 @@ jobs:
           EOF
 
       - name: Create PR
+        id: pull
         uses: peter-evans/create-pull-request@v8
         with:
-          commit-message: "update nix sources to ${{ steps.hashes.outputs.version }}"
-          title: "nix: update sources to ${{ steps.hashes.outputs.version }}"
+          commit-message: "chore(nix): update to ${{ steps.hashes.outputs.version }}"
+          title: "chore(nix): update to ${{ steps.hashes.outputs.version }}"
           body: 'Automated update of `nix/sources.json` for release ${{ steps.tag.outputs.tag }}.'
           base: main
           # Only commit the manifest; the downloaded release assets sit in the
@@ -94,3 +96,16 @@ jobs:
           add-paths: nix/sources.json
           branch: update-nix-sources/${{ steps.hashes.outputs.version }}
           delete-branch: true
+
+      # GitHub starts no checks for a pull request that a workflow opened, so
+      # start them here. It merges by itself once the package builds.
+      - name: Check and merge
+        if: steps.pull.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.pull.outputs.pull-request-branch }}
+          PR: ${{ steps.pull.outputs.pull-request-number }}
+          HEAD: ${{ steps.pull.outputs.pull-request-head-sha }}
+        run: |
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh pr merge "$PR" --auto --squash --match-head-commit "$HEAD"

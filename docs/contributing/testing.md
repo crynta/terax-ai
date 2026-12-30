@@ -4,7 +4,13 @@ This guide elaborates on `TERAX.md` and `CONTRIBUTING.md`. If anything conflicts
 
 ## Running checks locally
 
-The canonical commands are what CI runs (`.github/workflows/ci.yml`):
+```bash
+pnpm check          # what CI would run for the files you changed
+pnpm check --list   # only name it
+pnpm check --all
+```
+
+The same commands one by one:
 
 ```bash
 pnpm lint
@@ -17,6 +23,22 @@ cargo nextest run --locked        # CI uses nextest
 ```
 
 If you do not have `cargo-nextest` installed, `cargo test --locked` is the local fallback. Install nextest with `cargo install cargo-nextest`.
+
+## What CI runs
+
+`scripts/ci/scope.mjs` maps each changed file to the checks it needs:
+
+| Change | Checks |
+| --- | --- |
+| Text, pictures, issue forms | none |
+| `web/` | web checks, terminal tests on Windows and macOS |
+| `src-tauri/` | Rust on all systems, web checks |
+| Files both sides read, such as `bindings.ts` | all of these |
+| `nix/`, `flake.*` | builds the Nix package |
+| Other workflows | actionlint |
+| CI itself, or a path without a rule | everything |
+
+`CI passed` is the one check that `main` requires. Every night all jobs run on `main`, with coverage and the newest Rust. A new top-level folder needs a rule in `scope.mjs` and a case in its test. Without one it runs everything.
 
 ## What must have a test
 

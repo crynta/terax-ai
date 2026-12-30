@@ -330,6 +330,8 @@ fn checkpoints_taken_while_an_agent_writes_stay_valid_and_report_their_consisten
             let _ = std::fs::write(root.join(format!("churn{}.txt", n % 7)), "x\n");
             let _ = std::fs::remove_file(root.join(format!("churn{}.txt", (n + 3) % 7)));
             n += 1;
+            // Without a pause Git barely gets to the disk on Windows.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     });
     let mut results = Vec::new();

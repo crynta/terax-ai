@@ -1,0 +1,59 @@
+name: Set up Rust
+description: Install system libraries, native VT, the toolchain and test tools
+inputs:
+  platform:
+    description: Runner image label
+    required: true
+  target:
+    description: Rust target triple
+    required: true
+  toolchain:
+    description: Rust version
+    required: true
+  components:
+    description: Extra toolchain components
+    default: clippy
+  tools:
+    description: Cargo tools to install
+    default: cargo-nextest
+  packages:
+    description: Extra Linux packages
+    default: ''
+  cache-key:
+    description: Separates caches that hold different builds
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Install Linux libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.packages }}
+      run: |
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo apt-get install -y --no-install-recommends \
+          bubblewrap socat libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev $EXTRA
+
+    - uses: ./.github/actions/native-vt
+      with:
+        platform: ${{ inputs.platform }}
+        target: ${{ inputs.target }}
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+
+    # Only pushes to main save. Copies of every pull request would push the ones all of
+    # them share out of the 10 GB that a repository gets.
+    - uses: swatinem/rust-cache@v2
+      with:
+        workspaces: ./src-tauri -> target
+        key: ${{ inputs.cache-key }}
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+    - uses: taiki-e/install-action@v2.90.17
+      with:
+        tool: ${{ inputs.tools }}
