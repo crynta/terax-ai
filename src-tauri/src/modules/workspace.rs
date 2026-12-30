@@ -699,10 +699,7 @@ fn distro_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut names = Vec::new();
     for name in decode_listing(bytes)?.lines() {
-        if !is_safe_distro_name(name)
-            || name.trim() != name
-            || !seen.insert(name.to_ascii_lowercase())
-        {
+        if name.is_empty() || name.trim() != name || !seen.insert(name.to_ascii_lowercase()) {
             return Err(INVALID_LISTING.into());
         }
         names.push(name.to_owned());
@@ -747,7 +744,7 @@ fn distro_catalog(
     if !unmatched.is_empty() {
         return Err(INVALID_LISTING.into());
     }
-    Ok((names, default))
+    Ok((names, default.filter(|name| is_safe_distro_name(name))))
 }
 
 #[cfg(any(windows, test))]
@@ -768,6 +765,8 @@ fn list_distros(
             running: running.remove(&name),
             name,
         })
+        // Match every registered name before hiding unsupported shares.
+        .filter(|distro| is_safe_distro_name(&distro.name))
         .collect();
     if !running.is_empty() {
         return Err(INVALID_LISTING.into());
@@ -986,6 +985,29 @@ mod distro_tests {
             .unwrap_err();
             assert!(!error.contains("Partial") && !error.contains("private diagnostic"));
         }
+    }
+
+    #[test]
+    fn unsupported_share_names_do_not_hide_other_distributions() {
+        let names = b"Dev\nDev+Tools\n";
+        let table = b"NAME STATE VERSION\n* Dev  Running  2\n  Dev+Tools  Running  2\n";
+        let rows = list_distros(listing(names, names, table)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "Dev");
+        assert!(rows[0].running && rows[0].default);
+        assert_eq!(
+            default_distro(listing(names, names, table))
+                .unwrap()
+                .as_deref(),
+            Some("Dev")
+        );
+
+        let table = b"NAME STATE VERSION\n  Dev  Running  2\n* Dev+Tools  Stopped  2\n";
+        let rows = list_distros(listing(names, b"Dev\n", table)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].default);
+        assert_eq!(default_distro(listing(names, b"", table)).unwrap(), None);
+        assert!(list_distros(listing(names, b"Other+Tools\n", table)).is_err());
     }
 
     #[test]
