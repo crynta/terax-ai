@@ -58,8 +58,10 @@ fn session(path: PathBuf) -> Session {
 fn disconnected_volumes_keep_their_saved_directories() {
     for root in ["/Volumes", "/media", "/run/media", "/mnt"] {
         let path = format!("{root}/terax-offline-{}/project", std::process::id());
+        assert!(!local_drive(Path::new(&path)));
         assert!(!missing_local_directory(&path), "{path}");
     }
+    assert!(local_drive(Path::new("/media-projects")));
 }
 
 #[test]

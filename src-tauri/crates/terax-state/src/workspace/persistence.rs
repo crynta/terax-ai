@@ -261,16 +261,34 @@ pub fn load_workspace_with_local_dirs(
     if store.keys().any(|key| !key.starts_with("state:")) {
         return Err(PersistenceError::InvalidSpaces);
     }
+    let active_id = saved_active
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|id| spaces.iter().any(|space| space.id == *id))
+        .map(str::to_owned)
+        .or_else(|| spaces.first().map(|space| space.id.clone()));
     let mut workspace = Workspace::default();
     for mut meta in spaces {
         if meta.id.is_empty() || workspace.spaces.iter().any(|s| s.meta.id == meta.id) {
             return Err(PersistenceError::InvalidSpaces);
         }
+        // A saved Explorer root can be on an offline mount. Only the active
+        // space needs its root at startup. Other roots can reuse a terminal check.
+        let active = active_id.as_ref() == Some(&meta.id);
+        if active && meta.env == WorkspaceEnv::Local {
+            meta.root = meta.root.and_then(&mut resolve);
+        }
         let mut restore_dir = |cwd: String| match &meta.env {
-            WorkspaceEnv::Local => resolve(cwd),
+            WorkspaceEnv::Local => {
+                let at_root = !active && meta.root.as_ref() == Some(&cwd);
+                let cwd = resolve(cwd);
+                if at_root {
+                    meta.root.clone_from(&cwd);
+                }
+                cwd
+            }
             WorkspaceEnv::Wsl { .. } => Some(cwd),
         };
-        meta.root = meta.root.and_then(&mut restore_dir);
         let mut state = store
             .remove(&format!("state:{}", meta.id))
             .unwrap_or_default();
@@ -322,12 +340,7 @@ pub fn load_workspace_with_local_dirs(
         space.restore_layouts(&mut workspace, &current)?;
         workspace.spaces.push(space);
     }
-    workspace.active_id = saved_active
-        .as_ref()
-        .and_then(Value::as_str)
-        .filter(|id| workspace.spaces.iter().any(|space| space.meta.id == *id))
-        .map(str::to_owned)
-        .or_else(|| workspace.spaces.first().map(|space| space.meta.id.clone()));
+    workspace.active_id = active_id;
     workspace.space_mru = workspace.active_id.iter().cloned().collect();
     Ok(workspace)
 }

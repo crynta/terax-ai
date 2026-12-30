@@ -150,6 +150,32 @@ fn restore_derives_titles_and_regenerates_ids() {
 }
 
 #[test]
+fn restore_skips_an_inactive_root_unused_by_its_terminals() {
+    let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    disk["spaces"][0]["root"] = json!("/offline/project");
+    disk["state:default"]["tabs"][0]["tree"]["cwd"] = json!("/shell");
+    disk["spaces"][1]["env"] = json!({"kind": "local"});
+    disk["spaces"][1]["root"] = json!("/gone");
+    disk["state:sp-example"]["tabs"] = json!([]);
+    let mut checked = HashSet::new();
+    let restored = load_workspace_with_local_dirs(&serde_json::to_vec(&disk).unwrap(), |dir| {
+        checked.insert(dir.clone());
+        Some(if dir == "/gone" { "/home".into() } else { dir })
+    })
+    .unwrap();
+
+    assert_eq!(
+        checked,
+        HashSet::from(["/gone".to_owned(), "/shell".to_owned()])
+    );
+    assert_eq!(
+        restored.spaces[0].meta.root.as_deref(),
+        Some("/offline/project")
+    );
+    assert_eq!(restored.spaces[1].meta.root.as_deref(), Some("/home"));
+}
+
+#[test]
 fn missing_local_paths_are_repaired_before_the_active_pane_is_restored() {
     let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
     let local = &mut disk["state:default"]["tabs"];
@@ -236,6 +262,7 @@ fn a_missing_active_directory_never_inherits_a_siblings_path() {
 #[test]
 fn restoring_an_ended_session_preserves_its_original_folder() {
     let mut disk: Value = serde_json::from_slice(MAIN).unwrap();
+    disk["activeId"] = json!("default");
     let tree = &mut disk["state:default"]["tabs"][0]["tree"];
     *tree = json!({
         "kind": "leaf", "cwd": "C:/gone", "active": true, "agent": "codex:session-1"

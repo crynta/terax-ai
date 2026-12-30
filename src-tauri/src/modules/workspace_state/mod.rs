@@ -409,18 +409,11 @@ fn open_files(model: &mut Workspace, files: &[String]) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn volume_available(path: &Path, nearest: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    let Some(root) = ["/Volumes", "/media", "/run/media", "/mnt"]
-        .into_iter()
-        .map(Path::new)
-        .find(|root| path.starts_with(root))
-    else {
-        return true;
-    };
-    root.metadata()
-        .is_ok_and(|container| nearest.dev() != container.dev())
+fn local_drive(path: &Path) -> bool {
+    // Even stat can wait for a disconnected mount. Keep the saved path.
+    !["/Volumes", "/media", "/run/media", "/mnt"]
+        .iter()
+        .any(|root| path.starts_with(root))
 }
 
 #[cfg(windows)]
@@ -447,7 +440,7 @@ fn missing_local_directory(saved: &str) -> bool {
     if !path.is_absolute() || saved.starts_with("//") || saved.starts_with(r"\\") {
         return false;
     }
-    #[cfg(windows)]
+    #[cfg(any(unix, windows))]
     if !local_drive(path) {
         return false;
     }
@@ -470,7 +463,7 @@ fn missing_local_directory(saved: &str) -> bool {
             return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
         }
         #[cfg(unix)]
-        return !meta.is_symlink() && volume_available(path, &meta);
+        return !meta.is_symlink();
     }
     false
 }
