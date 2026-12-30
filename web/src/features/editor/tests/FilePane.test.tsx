@@ -467,6 +467,44 @@ it("binds a PDF preview to the version the editor read", async () => {
   );
 });
 
+it("reads the current PDF version on retry when no watch is available", async () => {
+  const path = "/root/report.pdf";
+  const first = { hash: "first", size: 42 };
+  const replacement = { hash: "replacement", size: 42 };
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  for (const version of [first, replacement]) {
+    vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+      file: { kind: "binary", size: version.size },
+      version,
+    });
+  }
+  vi.mocked(commands.assetGrant)
+    .mockRejectedValueOnce("PDF changed since it was opened")
+    .mockImplementationOnce(async (_path, _workspace, version) => {
+      if (version?.hash !== replacement.hash) throw new Error("Old version");
+      return "new-grant";
+    });
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+  await vi.waitFor(() =>
+    expect(commands.assetGrant).toHaveBeenLastCalledWith(
+      path,
+      null,
+      replacement,
+    ),
+  );
+  expect((await view.findByTitle("report.pdf")).getAttribute("src")).toContain(
+    "token=new-grant",
+  );
+});
+
 it("adopts a PDF saved by another writer when it matches the draft", async () => {
   const path = "/root/report.pdf";
   const content = "%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";

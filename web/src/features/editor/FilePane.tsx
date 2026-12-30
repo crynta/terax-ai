@@ -215,6 +215,7 @@ export function FilePane(props: FilePaneProps) {
             kind={asset.kind}
             path={asset.path}
             pdfVersion={asset.pdfVersion}
+            retry={asset.pdfVersion ? () => void doc?.load() : undefined}
             workspace={props.workspace ?? null}
             active={props.visible}
           />

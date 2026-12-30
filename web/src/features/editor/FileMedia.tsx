@@ -76,6 +76,7 @@ export function FileMedia(props: {
   kind: MediaPreviewKind;
   path: string;
   pdfVersion?: EditorFileVersion;
+  retry?: () => void;
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
@@ -98,7 +99,7 @@ export function FileMedia(props: {
               failed
               title="Could not show this file"
               detail={errorText(error())}
-              action={{ label: "Retry", run: grant.retry }}
+              action={{ label: "Retry", run: props.retry ?? grant.retry }}
             />
           )}
         </Show>
