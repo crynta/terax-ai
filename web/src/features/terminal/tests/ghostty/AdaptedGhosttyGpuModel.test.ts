@@ -319,6 +319,26 @@ describe.each(["ghostty-vt", "ghostty-vt-scalar"])(
       }
     });
 
+    it.each([
+      ["abc界", 2],
+      ["ab界", 3],
+    ] as const)(
+      "distinguishes wide-cell tails from wrap padding in %s",
+      (text, end) => {
+        const { model, write } = create(4, 2);
+        try {
+          write(text);
+          expect(model.wordRangeAt({ line: 0, column: 1 })).toEqual({
+            start: 0,
+            end,
+          });
+          expect(model.trackedSelection()).toBeNull();
+        } finally {
+          model.dispose();
+        }
+      },
+    );
+
     it("answers cursor, link, grapheme and line queries without disturbing the frame", () => {
       const { model, write } = create(60, 6);
       try {

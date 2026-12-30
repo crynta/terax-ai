@@ -169,6 +169,7 @@ export class TerminalSelectionController {
 
     const point = this.pointFromEvent(event);
     if (!point) return;
+    if (event.shiftKey) this.reconcile();
     // Canceling mouse pointerdown would suppress the native click count.
     if (event.pointerType !== "mouse") event.preventDefault();
     event.stopPropagation();

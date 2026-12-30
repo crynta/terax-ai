@@ -34,6 +34,7 @@ import {
   requestedScrollbackBytes,
 } from "./core/scrollbackBudget";
 import { clearTerminalBufferSequence } from "./core/terminalActions";
+import { wordRange } from "./selection/selectionRanges";
 import type {
   GhosttyGpuFrame,
   GhosttyGpuFrameOptions,
@@ -657,20 +658,16 @@ export class AdaptedGhosttyTerminalModel implements GhosttyTerminalModelApi {
   } {
     this.#assertLive();
     const cells = this.#readBufferLine(point.line).cells;
-    const column = clampInteger(point.column, 0, this.#colsValue - 1);
-    const category = wordCategory(cells[column] ?? "");
-    let start = column;
-    let end = column;
-    while (start > 0 && wordCategory(cells[start - 1] ?? "") === category) {
-      start -= 1;
-    }
-    while (
-      end + 1 < this.#colsValue &&
-      wordCategory(cells[end + 1] ?? "") === category
+    // A final empty cell can also be padding before a wrapped wide glyph.
+    const last = cells.length - 1;
+    if (
+      cells[last] === "" &&
+      this.#terminal.readTextRange(point.line, point.line, last, last) !==
+        cells[last - 1]
     ) {
-      end += 1;
+      cells.pop();
     }
-    return { start, end };
+    return wordRange(cells, point.column);
   }
 
   lineEndColumn(line: number): number {
@@ -1268,12 +1265,6 @@ function normalizeBufferSelection(selection: TerminalBufferSelection): {
     left: Math.min(selection.anchor.column, selection.focus.column),
     right: Math.max(selection.anchor.column, selection.focus.column),
   };
-}
-
-function wordCategory(value: string): "space" | "word" | "punctuation" {
-  if (/\s/u.test(value)) return "space";
-  if (/^[\p{Letter}\p{Number}_]$/u.test(value)) return "word";
-  return "punctuation";
 }
 
 function clampInteger(value: number, min: number, max: number): number {

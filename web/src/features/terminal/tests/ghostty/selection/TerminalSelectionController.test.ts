@@ -161,6 +161,55 @@ describe("terminal selection pointer ownership", () => {
     }
   });
 
+  it.each(["adapted", "native"])(
+    "extends the latest anchor and discards a pruned one before Shift-click (%s)",
+    async (engine) => {
+      const options = {
+        backend: "ghostty-webgpu",
+        cols: 80,
+        rows: 24,
+      } as const;
+      const model =
+        engine === "native"
+          ? new NativeTerminalModel(
+              options,
+              () => true,
+              vi.fn(),
+              vi.fn(),
+              vi.fn(),
+            )
+          : new AdaptedGhosttyTerminalModel(
+              await TeraxGhostty.loadBytes(
+                Uint8Array.from(
+                  await readFile(ghosttyWasmPath("ghostty-vt.wasm")),
+                ).buffer,
+              ),
+              options,
+            );
+      const fixture = dragFixture(model);
+      try {
+        fixture.pointer("pointerdown", 15);
+        fixture.pointer("pointerup", 45);
+        model.setSelection({
+          anchor: { line: 1, column: 7 },
+          focus: { line: 1, column: 10 },
+          rectangular: false,
+        });
+        const extend = () => {
+          fixture.pointer("pointerdown", 35, 10, false, 1, true);
+          fixture.pointer("pointerup", 35);
+          return fixture.controller.value?.anchor;
+        };
+        expect(extend()).toEqual({ line: 1, column: 7 });
+        model.setSelection(null);
+        expect(extend()).toEqual({ line: 0, column: 3 });
+      } finally {
+        fixture.controller.dispose();
+        model.dispose();
+      }
+    },
+  );
+
   it("retains a single-click drag anchor through render frames without selecting a click", () => {
     const fixture = dragFixture();
     fixture.pointer("pointerdown", 15);
@@ -271,6 +320,48 @@ describe("terminal selection pointer ownership", () => {
       fixture.controller.dispose();
     }
   });
+
+  it.each(["ghostty-vt", "ghostty-vt-scalar"])(
+    "keeps paths, combined accents and wide cells together on double-click (%s)",
+    async (artifact) => {
+      const bytes = await readFile(ghosttyWasmPath(`${artifact}.wasm`));
+      const core = await TeraxGhostty.loadBytes(Uint8Array.from(bytes).buffer);
+      const model = new AdaptedGhosttyTerminalModel(core, {
+        backend: "ghostty-webgpu",
+        cols: 80,
+        rows: 24,
+      });
+      const fixture = dragFixture(model);
+      const select = (column: number) => {
+        const x = column * 10 + 5;
+        fixture.pointer("pointerdown", x);
+        fixture.mouseDown(2, x);
+        fixture.pointer("pointerup", x);
+        return fixture.controller.text();
+      };
+      try {
+        model.write(
+          new TextEncoder().encode(
+            '\u65e5\u672c\u8a9e de\u0301ja (src/my-file.ts:12:3),"a_b"|cmd',
+          ),
+        );
+        for (let col = 0; col < 6; col++)
+          expect(select(col)).toBe("\u65e5\u672c\u8a9e");
+        expect(select(8)).toBe("de\u0301ja");
+        expect(select(12)).toBe("(");
+        expect(select(13)).toBe("src/my-file.ts:12:3");
+        expect(select(28)).toBe("src/my-file.ts:12:3");
+        expect(select(32)).toBe(")");
+        expect(select(33)).toBe(",");
+        expect(select(36)).toBe("a_b");
+        expect(select(39)).toBe("|");
+        expect(select(40)).toBe("cmd");
+      } finally {
+        fixture.controller.dispose();
+        model.dispose();
+      }
+    },
+  );
 
   it("selects words and lines using the native mouse click count", () => {
     const fixture = dragFixture();
@@ -768,6 +859,7 @@ function dragFixture(
       clientY = 10,
       ctrlKey = false,
       pointerId = 1,
+      shiftKey = false,
     ) =>
       target.dispatchEvent(
         Object.assign(new Event(type, { cancelable: true }), {
@@ -777,7 +869,7 @@ function dragFixture(
           pointerType: "mouse",
           detail: 0,
           ctrlKey,
-          shiftKey: false,
+          shiftKey,
           altKey: false,
           clientX,
           clientY,
