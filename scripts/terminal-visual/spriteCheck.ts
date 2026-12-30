@@ -155,8 +155,27 @@ export function checkSeams(
   return { boundaries, brokenBoundaries, seamPixels, worst };
 }
 
+// Keep the pattern independent of the renderer. When the lazy glyph module
+// fails to load, its code points still need to be checked.
+function spriteCodepoint(cp: number): boolean {
+  return (
+    (cp >= 0x2500 && cp <= 0x259f) ||
+    (cp >= 0x25e2 && cp <= 0x25e5) ||
+    (cp >= 0x25f8 && cp <= 0x25fa) ||
+    cp === 0x25ff ||
+    (cp >= 0x2800 && cp <= 0x28ff) ||
+    (cp >= 0xe0b0 && cp <= 0xe0bf) ||
+    cp === 0xe0d2 || cp === 0xe0d4 ||
+    (cp >= 0x1cd00 && cp <= 0x1cde5) ||
+    (cp >= 0x1fb00 && cp <= 0x1fbaf) ||
+    (cp >= 0x1fbbd && cp <= 0x1fbbf) ||
+    (cp >= 0x1fbce && cp <= 0x1fbef)
+  );
+}
+
 export type ExpectedReport = {
   readonly cells: number;
+  readonly expectedCells: number;
   readonly pixels: number;
   readonly mismatched: number;
   readonly maxDelta: number;
@@ -177,6 +196,7 @@ export function checkExpected(
 ): ExpectedReport {
   const { cellWidth, cellHeight } = geometry;
   const cells = grid(rows);
+  let expectedCells = 0;
   let compared = 0;
   let pixels = 0;
   let mismatched = 0;
@@ -186,8 +206,11 @@ export function checkExpected(
     for (let column = 0; column < cells[row].length; column += 1) {
       const cell = cells[row][column];
       const codepoint = cell.char.codePointAt(0) ?? 32;
+      if (codepoint !== 32 && !spriteCodepoint(codepoint)) continue;
+      expectedCells += 1;
+      if ((column + 1) * cellWidth > capture.width || (row + 1) * cellHeight > capture.height) continue;
       const mask = codepoint === 32 ? null : render(codepoint);
-      if (codepoint !== 32 && !mask) continue;
+      if (codepoint !== 32 && mask?.length !== cellWidth * cellHeight) continue;
       compared += 1;
       for (let y = 0; y < cellHeight; y += 1) {
         for (let x = 0; x < cellWidth; x += 1) {
@@ -214,5 +237,5 @@ export function checkExpected(
       }
     }
   }
-  return { cells: compared, pixels, mismatched, maxDelta, first };
+  return { cells: compared, expectedCells, pixels, mismatched, maxDelta, first };
 }

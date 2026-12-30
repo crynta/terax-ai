@@ -503,6 +503,8 @@ const api = {
     const result = await captureFrame();
     const meta = {
       name,
+      renderer: surfaceKind,
+      pattern: patternName,
       width: result.width,
       height: result.height,
       dpr: window.devicePixelRatio,
