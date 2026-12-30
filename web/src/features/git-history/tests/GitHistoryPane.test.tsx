@@ -295,6 +295,64 @@ it("shares a diff watch and keeps the selected commit when only refs change", as
   expect(commands.gitUnwatch).toHaveBeenCalledExactlyOnceWith("watch");
 });
 
+it("refreshes older history without closing a commit that is still present", async () => {
+  commands.gitHistoryPage
+    .mockResolvedValueOnce(page([commit(1), commit(2), commit(3)]))
+    .mockResolvedValueOnce(page([commit(1), commit(2), commit(4)]))
+    .mockResolvedValueOnce(page([commit(1)]));
+  commands.gitCommitFiles.mockResolvedValue([]);
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={null}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  fireEvent.click(
+    await view.findByRole("button", { name: /Commit subject 2/ }),
+  );
+  await screen.findByRole("dialog");
+  const changed = events.listen.mock.calls[0][1];
+  changed({ payload: { repo: "watch", kinds: ["refs"] } });
+  await view.findByText("Commit subject 4");
+  expect(view.queryByText("Commit subject 3")).toBeNull();
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(commands.gitCommitFiles).toHaveBeenCalledOnce();
+  changed({ payload: { repo: "watch", kinds: ["refs"] } });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("uses the new cursor when more history becomes available at the same head", async () => {
+  const commits = Array.from({ length: 30 }, (_, i) => commit(i));
+  commands.gitHistoryPage
+    .mockResolvedValueOnce(page(commits))
+    .mockResolvedValueOnce(page(commits, cursor))
+    .mockResolvedValueOnce(page([commit(30)]));
+  const view = render(() => (
+    <GitHistoryPane
+      repoRoot="/repo"
+      workspace={null}
+      active
+      onOpenFile={vi.fn()}
+    />
+  ));
+  const viewport = await view.findByLabelText("Git commits");
+  const changed = events.listen.mock.calls[0][1];
+  changed({ payload: { repo: "watch", kinds: ["refs"] } });
+  await waitFor(() => expect(commands.gitHistoryPage).toHaveBeenCalledTimes(2));
+  flush();
+  viewport.scrollTop = 850;
+  fireEvent.scroll(viewport);
+  expect(commands.gitHistoryPage).toHaveBeenLastCalledWith(
+    "/repo",
+    30,
+    cursor,
+    null,
+  );
+  expect(await view.findByText("Commit subject 30")).toBeTruthy();
+});
+
 it.each(["resolve", "reject"])(
   "coalesces head and ref changes when slow history and remote reads %s",
   async (outcome) => {

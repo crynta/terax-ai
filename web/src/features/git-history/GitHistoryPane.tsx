@@ -1,6 +1,7 @@
 import {
   commands,
   type GitHistoryCursor,
+  type GitHistoryPage_Serialize,
   type GitLogEntry,
   type GraphRow,
   type OpenTab_Deserialize,
@@ -96,17 +97,14 @@ export function GitHistoryPane(props: {
       : commits;
   });
   let viewport: HTMLDivElement | undefined;
+  let firstPage: GitHistoryPage_Serialize | undefined;
   let cursor: GitHistoryCursor | null = null;
   let pageRead: { dirty: boolean } | undefined;
   let remoteRead: { dirty: boolean } | undefined;
   let filesGeneration = 0;
   const requestedFiles = new Map<string, CommitFilesState>();
 
-  async function loadPage(
-    more: boolean,
-    keepMatchingHead = false,
-    [repo, workspace] = scope(),
-  ) {
+  async function loadPage(more: boolean, [repo, workspace] = scope()) {
     if (pageRead) {
       if (!more) pageRead.dirty = true;
       return;
@@ -125,12 +123,19 @@ export function GitHistoryPane(props: {
         workspace,
       );
       if (request !== pageRead || request.dirty) return;
-      if (
-        keepMatchingHead &&
-        rows()[0]?.commit.sha === page.commits[0]?.sha &&
-        rows().length > 0
-      )
-        return;
+      if (!more) {
+        // A fetch can deepen history without moving HEAD.
+        if (firstPage && JSON.stringify(firstPage) === JSON.stringify(page))
+          return;
+        firstPage = page;
+        const selected = selection();
+        if (selected) {
+          const commit = page.commits.find(
+            (c) => c.sha === selected.commit.sha,
+          );
+          setSelection(commit && { ...selected, commit });
+        }
+      }
       const graph = new Map(page.rows.map((row) => [row.sha, row]));
       const incoming = page.commits.map((commit) => ({
         commit,
@@ -140,14 +145,13 @@ export function GitHistoryPane(props: {
       setHasMore(cursor !== null);
       setRailWidth(page.railWidth);
       setRows((previous) => (more ? [...previous, ...incoming] : incoming));
-      if (!more) setSelection(undefined);
     } catch (failure) {
       if (request === pageRead && !request.dirty)
         setError({ message: normalizeError(failure), more });
     } finally {
       if (request === pageRead) {
         pageRead = undefined;
-        if (request.dirty) void loadPage(false, true, [repo, workspace]);
+        if (request.dirty) void loadPage(false, [repo, workspace]);
         else setStatus("idle");
       }
     }
@@ -182,6 +186,7 @@ export function GitHistoryPane(props: {
     setHasMore(false);
     setRemote(null);
     setSelection(undefined);
+    firstPage = undefined;
     cursor = null;
     requestedFiles.clear();
     setFileStates(new Map());
@@ -203,7 +208,7 @@ export function GitHistoryPane(props: {
       const release = watchRepository(repo, workspace, (kinds) => {
         if (kinds && !kinds.some((kind) => kind === "head" || kind === "refs"))
           return;
-        void loadPage(false, true, repository);
+        void loadPage(false, repository);
         if (kinds) void refreshRemote(repository);
       });
       window.addEventListener("resize", loadNearBottom);
