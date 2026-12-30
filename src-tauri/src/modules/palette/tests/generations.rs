@@ -28,6 +28,25 @@ fn recent_file_scope_matches_the_legacy_workspace_keys() {
 }
 
 #[test]
+fn recent_files_skip_protected_paths_and_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("palette.json");
+    let store = HistoryStore::open(&file).unwrap();
+    for (root, path) in [
+        ("/work", "/work/notes.txt"),
+        ("/work", "/work/.env.local"),
+        ("/work", "/work/.ssh/config"),
+        ("/work/.ssh", "/work/notes.txt"),
+    ] {
+        record_recent_file(&store, root, path, &WorkspaceEnv::Local).unwrap();
+    }
+    drop(store);
+    let history = HistoryStore::open(file).unwrap().snapshot();
+    assert_eq!(history.recent_files("/work", "local"), ["/work/notes.txt"]);
+    assert!(history.recent_files("/work/.ssh", "local").is_empty());
+}
+
+#[test]
 fn file_and_content_queries_read_only_the_requested_search_scope() {
     use terax_state::palette::PaletteBase;
     let included = tempfile::tempdir().unwrap();
