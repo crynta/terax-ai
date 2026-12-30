@@ -299,7 +299,14 @@ impl Session {
                 Ok(())
             })?;
         }
-        master.resize(size).map_err(|e| e.to_string())
+        #[cfg(windows)]
+        {
+            resize_conpty(master.as_ref(), size)
+        }
+        #[cfg(not(windows))]
+        {
+            master.resize(size).map_err(|e| e.to_string())
+        }
     }
 
     /// Ends a held key. After this returns, no press of it is queued any more.
@@ -457,6 +464,19 @@ fn queue_reply(input: &mpsc::Sender<InputMessage>, bytes: Vec<u8>) {
     {
         log::debug!("pty terminal reply dropped: input queue is full");
     }
+}
+
+#[cfg(any(windows, test))]
+fn resize_conpty(master: &dyn MasterPty, size: PtySize) -> Result<(), String> {
+    // The native model already has the pixels. ConPTY only uses cells, and
+    // repeating the opening size while conhost starts can stall the prompt.
+    if master
+        .get_size()
+        .is_ok_and(|current| current.cols == size.cols && current.rows == size.rows)
+    {
+        return Ok(());
+    }
+    master.resize(size).map_err(|e| e.to_string())
 }
 
 // Serializes ConPTY create and close: overlapping pseudoconsole lifecycle
@@ -1113,6 +1133,30 @@ mod cancellable_input_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/session.rs"]
 mod tests;
+
+#[test]
+fn conpty_skips_the_initial_pixel_fit_but_applies_a_split() {
+    #[cfg(windows)]
+    let _guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
+    let initial = PtySize::default();
+    let pair = native_pty_system().openpty(initial).unwrap();
+    let master = pair.master.as_ref();
+    // A changed pixel size in portable-pty tells us a resize reached the master.
+    let fit = PtySize {
+        pixel_width: 720,
+        pixel_height: 432,
+        ..initial
+    };
+    resize_conpty(master, fit).unwrap();
+    assert_eq!(master.get_size().unwrap(), initial);
+    let split = PtySize {
+        cols: 40,
+        pixel_width: 360,
+        ..fit
+    };
+    resize_conpty(master, split).unwrap();
+    assert_eq!(master.get_size().unwrap(), split);
+}
 
 #[cfg(all(test, unix))]
 #[test]
