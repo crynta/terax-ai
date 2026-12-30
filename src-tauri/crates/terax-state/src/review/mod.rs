@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize, Serializer};
 
+pub mod feedback;
 mod selection;
 pub use selection::HunkPicks;
 
