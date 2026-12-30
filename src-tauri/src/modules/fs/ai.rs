@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use globset::{Glob, GlobSetBuilder};
 use ignore::WalkBuilder;
 use regex::RegexBuilder;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, Runtime};
 
 use super::file::ReadResult;
 use super::grep::{GlobHit, GlobResponse, GrepHit, GrepResponse};
@@ -449,7 +449,10 @@ pub(crate) enum RuntimeMutation {
     },
 }
 
-fn ensure_runtime_writable(path: &Path, app: &tauri::AppHandle) -> Result<(), String> {
+fn ensure_runtime_writable<R: Runtime>(
+    path: &Path,
+    app: &tauri::AppHandle<R>,
+) -> Result<(), String> {
     readable(path)?;
     let display = super::to_canon(path);
     terax_ai::tools::security::check_writable(&display)?;
@@ -469,7 +472,7 @@ fn ensure_runtime_writable(path: &Path, app: &tauri::AppHandle) -> Result<(), St
     Ok(())
 }
 
-fn mutation_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String> {
+fn mutation_path<R: Runtime>(app: &tauri::AppHandle<R>, path: &Path) -> Result<PathBuf, String> {
     ensure_runtime_writable(path, app)?;
     let registry = app.state::<WorkspaceRegistry>();
     let mut ancestor = path;
@@ -499,8 +502,8 @@ fn mutation_path(app: &tauri::AppHandle, path: &Path) -> Result<PathBuf, String>
     }
 }
 
-pub(crate) async fn runtime_mutate(
-    app: tauri::AppHandle,
+pub(crate) async fn runtime_mutate<R: Runtime>(
+    app: tauri::AppHandle<R>,
     path: String,
     workspace: WorkspaceEnv,
     mutation: RuntimeMutation,
@@ -743,6 +746,52 @@ mod tests {
             .unwrap()
             .flatten()
             .any(|entry| entry.path() == secret));
+    }
+
+    #[tokio::test]
+    async fn workspace_grants_do_not_allow_sensitive_reads_or_writes() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = "app.terax.test".into();
+        let app = mock_builder()
+            .manage(WorkspaceRegistry::default())
+            .build(context)
+            .unwrap();
+        let registry = app.state::<WorkspaceRegistry>();
+        let root = registry.authorize(dir.path()).unwrap();
+        let (_stop, cancel) = tokio::sync::watch::channel(false);
+        let write = |path: &Path| {
+            runtime_mutate(
+                app.handle().clone(),
+                super::super::to_canon(path),
+                WorkspaceEnv::Local,
+                RuntimeMutation::File {
+                    content: "updated".into(),
+                    expected: None,
+                    new_file: false,
+                },
+                cancel.clone(),
+            )
+        };
+
+        let ordinary = root.join("notes.txt");
+        std::fs::write(&ordinary, "original").unwrap();
+        write(&ordinary).await.unwrap();
+        assert!(matches!(
+            read_file(&registry, &ordinary, 1024).unwrap(),
+            ReadResult::Text { content, .. } if content == "updated"
+        ));
+
+        std::fs::create_dir(root.join(".ssh")).unwrap();
+        for name in [".env.local", ".ssh/config"] {
+            let path = root.join(name);
+            std::fs::write(&path, "original").unwrap();
+            assert!(read_file(&registry, &path, 1024).is_err(), "{name}");
+            assert!(write(&path).await.is_err(), "{name}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"original", "{name}");
+        }
     }
 
     #[cfg(unix)]
