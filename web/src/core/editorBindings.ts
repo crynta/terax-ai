@@ -6,7 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
-	fsReadEditorFile: (path: string, workspace: WorkspaceEnv | null, force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<EditorFileRead_Serialize>("fs_read_editor_file", { path, workspace, force }, options),
+	fsReadEditorFile: (path: string, workspace: WorkspaceEnv | null, force: boolean, preserveText: boolean, options?: InvokeOptions) => __TAURI_INVOKE<EditorFileRead_Serialize>("fs_read_editor_file", { path, workspace, force, preserveText }, options),
 	fsSaveEditorFile: (path: string, content: string, expected: EditorFileVersion | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<EditorSaveResult>("fs_save_editor_file", { path, content, expected, workspace }, options),
 	fsSaveFileAs: (path: string, root: string, content: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("fs_save_file_as", { path, root, content, workspace }, options),
 	lspProbe: (command: string, refresh: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("lsp_probe", { command, refresh }, options),

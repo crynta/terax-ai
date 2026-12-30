@@ -77,13 +77,11 @@ export function FilePane(props: FilePaneProps) {
   });
   const media = createMemo(() => {
     const file = state();
+    if (file.kind !== "binary" && file.kind !== "toolarge") return null;
     const assetPath = path();
-    const kind =
-      file.kind === "binary" || file.kind === "toolarge"
-        ? mediaPreviewKind(assetPath)
-        : null;
+    const kind = mediaPreviewKind(assetPath);
     // A fresh disk snapshot needs a fresh URL even if the type and path match.
-    return kind ? { kind, path: assetPath } : null;
+    return kind ? { kind, path: assetPath, pdfVersion: file.pdfVersion } : null;
   });
   let pendingJump: PendingJump | undefined;
   let doc: ReturnType<typeof createFileDocument> | undefined;
@@ -123,7 +121,7 @@ export function FilePane(props: FilePaneProps) {
       const file = createFileDocument(
         {
           read: (force) =>
-            editorCommands.fsReadEditorFile(source, workspace, force),
+            editorCommands.fsReadEditorFile(source, workspace, force, dirty()),
           write: (content, expected) =>
             editorCommands.fsSaveEditorFile(
               source,
@@ -216,6 +214,8 @@ export function FilePane(props: FilePaneProps) {
           <FileMedia
             kind={asset.kind}
             path={asset.path}
+            pdfVersion={asset.pdfVersion}
+            retry={asset.pdfVersion ? () => void doc?.load() : undefined}
             workspace={props.workspace ?? null}
             active={props.visible}
           />

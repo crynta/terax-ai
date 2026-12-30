@@ -53,6 +53,7 @@ describe("preview asset grants", () => {
     expect(native.grant).toHaveBeenCalledExactlyOnceWith(
       "/workspace",
       workspace,
+      null,
     );
     expect(grants.urlFor(file)).toBe(
       "asset://localhost/%2Fworkspace%2Fa.png?token=current",
@@ -76,7 +77,7 @@ describe("preview asset grants", () => {
     }));
     flush();
     await tick();
-    expect(native.grant).toHaveBeenCalledExactlyOnceWith(file, workspace);
+    expect(native.grant).toHaveBeenCalledExactlyOnceWith(file, workspace, null);
 
     setRevision(1);
     flush();

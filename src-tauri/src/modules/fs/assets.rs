@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tauri::http::{Request, Response};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+use super::file::{read_editor_snapshot, EditorFileVersion};
 use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+
+const MAX_PINNED_PDF_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Grant {
@@ -16,6 +19,7 @@ struct Grant {
     directory: bool,
     workspace: WorkspaceEnv,
     icon: Option<Arc<Mutex<File>>>,
+    pdf: Option<Arc<[u8]>>,
 }
 
 #[derive(Default)]
@@ -44,6 +48,7 @@ impl AssetGrants {
         path: &str,
         workspace: WorkspaceEnv,
         generation: u64,
+        pdf_version: Option<EditorFileVersion>,
     ) -> Result<String, String> {
         let root =
             std::fs::canonicalize(resolve_path(path, &workspace)).map_err(|e| e.to_string())?;
@@ -54,16 +59,22 @@ impl AssetGrants {
         if !directory && media_type(&root).is_none() {
             return Err("only media files can be granted".into());
         }
-        self.insert(
-            Grant {
-                owner,
-                root,
-                directory,
-                workspace,
-                icon: None,
-            },
-            generation,
-        )
+        let mut grant = Grant {
+            owner,
+            root,
+            directory,
+            workspace,
+            icon: None,
+            pdf: None,
+        };
+        if let Some(version) = pdf_version {
+            if directory || media_type(&grant.root) != Some("application/pdf") {
+                return Err("a PDF version requires a PDF file".into());
+            }
+            let (file, _, _) = open_asset(&grant.root, &grant)?;
+            grant.pdf = Some(read_editor_snapshot(file, version)?.into());
+        }
+        self.insert(grant, generation)
     }
 
     pub(in crate::modules) fn grant_icon(
@@ -87,6 +98,7 @@ impl AssetGrants {
                     directory: false,
                     workspace: WorkspaceEnv::Local,
                     icon: Some(Arc::new(Mutex::new(file))),
+                    pdf: None,
                 },
                 generation,
             )
@@ -104,6 +116,16 @@ impl AssetGrants {
             || (grant.icon.is_some() && grants.values().filter(|g| g.icon.is_some()).count() >= 64)
         {
             return Err("too many active media grants".into());
+        }
+        if let Some(pdf) = &grant.pdf {
+            let pinned: usize = grants
+                .values()
+                .filter_map(|g| g.pdf.as_ref())
+                .map(|p| p.len())
+                .sum();
+            if pinned + pdf.len() > MAX_PINNED_PDF_BYTES {
+                return Err("too many open PDF previews".into());
+            }
         }
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -123,6 +145,7 @@ pub async fn asset_grant(
     webview: tauri::Webview,
     path: String,
     workspace: Option<WorkspaceEnv>,
+    pdf_version: Option<EditorFileVersion>,
 ) -> Result<String, String> {
     let owner = webview.label().to_owned();
     let generation = app.state::<AssetGrants>().generation(&owner);
@@ -132,6 +155,7 @@ pub async fn asset_grant(
             &path,
             WorkspaceEnv::from_option(workspace),
             generation,
+            pdf_version,
         )
     })
     .await
@@ -227,7 +251,7 @@ fn respond_for_workspace(
         }
         let mut file = icon.lock().map_err(|_| "icon unavailable")?;
         let size = check_icon(&file, &grant.root, registry)?;
-        return serve_file(&mut file, &grant.root, request, size);
+        return serve_file(&mut *file, &grant.root, request, size);
     }
     let path =
         std::fs::canonicalize(resolve_path(&path, &grant.workspace)).map_err(|e| e.to_string())?;
@@ -237,6 +261,20 @@ fn respond_for_workspace(
     if !within(&path, &grant) {
         return Err("outside media grant".into());
     }
+    let (mut file, actual, size) = open_asset(&path, &grant)?;
+    if let Some(pdf) = &grant.pdf {
+        // Every range must come from the same verified bytes.
+        return serve_file(
+            &mut Cursor::new(pdf.as_ref()),
+            &actual,
+            request,
+            pdf.len() as u64,
+        );
+    }
+    serve_file(&mut file, &actual, request, size)
+}
+
+fn open_asset(path: &Path, grant: &Grant) -> Result<(File, PathBuf, u64), String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -244,19 +282,19 @@ fn respond_for_workspace(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = options.open(&path).map_err(|e| e.to_string())?;
+    let file = options.open(path).map_err(|e| e.to_string())?;
     let actual = opened_path(&file)?;
     if grant.directory {
         super::read_policy::readable(&actual)?;
     }
-    if !within(&actual, &grant) {
+    if !within(&actual, grant) {
         return Err("opened asset escaped its grant".into());
     }
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("asset is not a regular file".into());
     }
-    serve_file(&mut file, &actual, request, meta.len())
+    Ok((file, actual, meta.len()))
 }
 
 fn open_icon(path: &Path) -> Option<File> {
@@ -325,7 +363,7 @@ fn check_icon(file: &File, expected: &Path, registry: &WorkspaceRegistry) -> Res
 }
 
 fn serve_file(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     actual: &Path,
     request: &Request<Vec<u8>>,
     size: u64,
@@ -573,7 +611,7 @@ mod tests {
         let queued = grants.generation("main");
         grants.revoke_owner("main");
         assert!(grants
-            .grant("main".into(), &path, WorkspaceEnv::Local, queued)
+            .grant("main".into(), &path, WorkspaceEnv::Local, queued, None)
             .is_err());
         assert!(grants.0.lock().unwrap().grants.is_empty());
         assert!(grants
@@ -581,7 +619,8 @@ mod tests {
                 "main".into(),
                 &path,
                 WorkspaceEnv::Local,
-                grants.generation("main")
+                grants.generation("main"),
+                None,
             )
             .is_ok());
     }
@@ -596,6 +635,7 @@ mod tests {
             directory: true,
             workspace: WorkspaceEnv::Local,
             icon: None,
+            pdf: None,
         };
         assert!(!within(
             Path::new(std::ffi::OsStr::from_bytes(b"/repo\xff/private.png")),
@@ -618,6 +658,7 @@ mod tests {
                 &super::super::to_canon(dir.path()),
                 WorkspaceEnv::Local,
                 0,
+                None,
             )
             .unwrap();
         assert!(respond(&grants, "main", &request(&image, &token)).is_err());
@@ -634,6 +675,7 @@ mod tests {
                 &super::super::to_canon(&image),
                 WorkspaceEnv::Local,
                 0,
+                None,
             )
             .unwrap();
         assert!(respond(&grants, "main", &request(&image, &direct)).is_ok());
@@ -656,6 +698,7 @@ mod tests {
                 &super::super::to_canon(dir.path()),
                 WorkspaceEnv::Local,
                 0,
+                None,
             )
             .unwrap();
         assert!(respond(&grants, "main", &request(&html, &token)).is_err());
@@ -674,6 +717,39 @@ mod tests {
     }
 
     #[test]
+    fn versioned_pdf_ranges_serve_only_the_snapshot_the_editor_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        let grants = AssetGrants::default();
+        let original = b"%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
+        let replacement = b"%PDF-1.4\n1 0 obj << >> endobj\n%%EOF\n";
+        let grant = || {
+            grants.grant(
+                "main".into(),
+                &super::super::to_canon(&path),
+                WorkspaceEnv::Local,
+                0,
+                Some(super::super::file::content_version(original)),
+            )
+        };
+        std::fs::write(&path, replacement).unwrap();
+        assert!(grant().is_err());
+        std::fs::write(&path, original).unwrap();
+        let token = grant().unwrap();
+        std::fs::write(&path, replacement).unwrap();
+        let mut req = request(&path, &token);
+        assert!(respond(&grants, "other", &req).is_err());
+        assert_eq!(respond(&grants, "main", &req).unwrap().body(), original);
+        req.headers_mut()
+            .insert("Range", "bytes=5-7".parse().unwrap());
+        let range = respond(&grants, "main", &req).unwrap();
+        assert_eq!(range.status(), 206);
+        assert_eq!(range.body(), b"1.7");
+        grants.revoke_owner("main");
+        assert!(respond(&grants, "main", &req).is_err());
+    }
+
+    #[test]
     fn a_pdf_is_not_sandboxed_and_never_read_as_a_page() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.PDF");
@@ -685,6 +761,7 @@ mod tests {
                 &super::super::to_canon(&path),
                 WorkspaceEnv::Local,
                 0,
+                None,
             )
             .unwrap();
         let response = respond(&grants, "main", &request(&path, &token)).unwrap();
@@ -705,6 +782,7 @@ mod tests {
                 &super::super::to_canon(&path),
                 WorkspaceEnv::Local,
                 0,
+                None,
             )
             .unwrap();
         let mut request = request(&path, &token);

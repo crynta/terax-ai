@@ -1,4 +1,4 @@
-import type { WorkspaceEnv } from "@/core/commands";
+import type { EditorFileVersion, WorkspaceEnv } from "@/core/commands";
 import { errorText } from "@/core/errorText";
 import { PaneLoading, PaneMessage } from "@/ui/PaneMessage";
 import { createAssetGrant } from "@/core/assetGrant";
@@ -75,13 +75,19 @@ function sameWorkspace(
 export function FileMedia(props: {
   kind: MediaPreviewKind;
   path: string;
+  pdfVersion?: EditorFileVersion;
+  retry?: () => void;
   workspace: WorkspaceEnv | null;
   active: boolean;
 }) {
   const workspace = createMemo(() => props.workspace, {
     equals: sameWorkspace,
   });
-  const grant = createAssetGrant(() => props.path, workspace);
+  const grant = createAssetGrant(
+    () => props.path,
+    workspace,
+    () => props.pdfVersion,
+  );
   const name = () => props.path.split(/[\\/]/).pop();
   return (
     <Show
@@ -93,7 +99,7 @@ export function FileMedia(props: {
               failed
               title="Could not show this file"
               detail={errorText(error())}
-              action={{ label: "Retry", run: grant.retry }}
+              action={{ label: "Retry", run: props.retry ?? grant.retry }}
             />
           )}
         </Show>

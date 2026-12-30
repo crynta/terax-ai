@@ -1,4 +1,8 @@
-import { commands, type WorkspaceEnv } from "@/core/commands";
+import {
+  commands,
+  type EditorFileVersion,
+  type WorkspaceEnv,
+} from "@/core/commands";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   type Accessor,
@@ -12,12 +16,14 @@ type Grant = { token: string } | { error: string };
 export function createAssetGrant(
   path: Accessor<string | null>,
   workspace: Accessor<WorkspaceEnv | null>,
+  pdfVersion?: Accessor<EditorFileVersion | undefined>,
 ) {
   const [attempt, setAttempt] = createSignal(0);
   const stablePath = createMemo(path);
   const request = createMemo(() => ({
     path: stablePath(),
     workspace: workspace(),
+    pdfVersion: pdfVersion?.() ?? null,
     attempt: attempt(),
   }));
   const [settled, setSettled] = createSignal<{
@@ -41,7 +47,12 @@ export function createAssetGrant(
       void commands.assetRevoke(value).catch(console.error);
     };
     setSettled(undefined);
-    void commands.assetGrant(scope.path, scope.workspace).then(
+    const pending = commands.assetGrant(
+      scope.path,
+      scope.workspace,
+      scope.pdfVersion,
+    );
+    void pending.then(
       (value) => {
         if (disposed) {
           revoke(value);

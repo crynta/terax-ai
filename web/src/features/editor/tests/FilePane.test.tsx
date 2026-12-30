@@ -444,6 +444,120 @@ it("saves a draft copy under the workspace root and can retry opening it", async
   expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
 });
 
+it("binds a PDF preview to the version the editor read", async () => {
+  const path = "/root/report.pdf";
+  const version = { hash: "first", size: 42 };
+  vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+    file: { kind: "binary", size: version.size },
+    version,
+  });
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  expect(await view.findByTitle("report.pdf")).toBeTruthy();
+  expect(commands.assetGrant).toHaveBeenCalledExactlyOnceWith(
+    path,
+    null,
+    version,
+  );
+});
+
+it("reads the current PDF version on retry when no watch is available", async () => {
+  const path = "/root/report.pdf";
+  const first = { hash: "first", size: 42 };
+  const replacement = { hash: "replacement", size: 42 };
+  vi.mocked(commands.fsWatchAdd).mockRejectedValueOnce("watch unavailable");
+  for (const version of [first, replacement]) {
+    vi.mocked(editorCommands.fsReadEditorFile).mockResolvedValueOnce({
+      file: { kind: "binary", size: version.size },
+      version,
+    });
+  }
+  vi.mocked(commands.assetGrant)
+    .mockRejectedValueOnce("PDF changed since it was opened")
+    .mockImplementationOnce(async (_path, _workspace, version) => {
+      if (version?.hash !== replacement.hash) throw new Error("Old version");
+      return "new-grant";
+    });
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={() => () => {}}
+    />
+  ));
+  fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+  await vi.waitFor(() =>
+    expect(commands.assetGrant).toHaveBeenLastCalledWith(
+      path,
+      null,
+      replacement,
+    ),
+  );
+  expect((await view.findByTitle("report.pdf")).getAttribute("src")).toContain(
+    "token=new-grant",
+  );
+});
+
+it("adopts a PDF saved by another writer when it matches the draft", async () => {
+  const path = "/root/report.pdf";
+  const content = "%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n";
+  const version = { hash: "external", size: content.length };
+  let capabilities: PaneCapabilities["editor"] | undefined;
+  const view = render(() => (
+    <FilePane
+      kind="editor"
+      tab={{ ...tab, path }}
+      visible
+      registerCapabilities={(next) => {
+        capabilities = next;
+        return () => {};
+      }}
+    />
+  ));
+  const editor = await view.findByRole("textbox", { name: "File editor" });
+  fireEvent.input(editor, { target: { value: content } });
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "setEditorDirty",
+      tabId: tab.id,
+      dirty: true,
+    }),
+  );
+  vi.mocked(editorCommands.fsReadEditorFile).mockImplementationOnce(
+    async (_path, _env, _force, preserveText) => ({
+      file: preserveText
+        ? { kind: "text", content, size: version.size, mtime: 2 }
+        : { kind: "binary", size: version.size },
+      version,
+    }),
+  );
+  native.events.get("fs:file-written")?.({ payload: { path } });
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+      kind: "setEditorDirty",
+      tabId: tab.id,
+      dirty: false,
+    }),
+  );
+  expect(commands.assetGrant).not.toHaveBeenCalled();
+  expect(editorCommands.fsSaveEditorFile).not.toHaveBeenCalled();
+  fireEvent.input(editor, { target: { value: "next edit" } });
+  await capabilities?.save?.();
+  expect(editorCommands.fsSaveEditorFile).toHaveBeenCalledExactlyOnceWith(
+    path,
+    "next edit",
+    version,
+    null,
+  );
+});
+
 it("registers both listeners and awaits the watch before reading a media file", async () => {
   let completeWatch!: () => void;
   vi.mocked(commands.fsWatchAdd).mockImplementationOnce(
@@ -478,8 +592,9 @@ it("registers both listeners and awaits the watch before reading a media file", 
     path,
     null,
     false,
+    false,
   );
-  expect(commands.assetGrant).toHaveBeenCalledExactlyOnceWith(path, null);
+  expect(commands.assetGrant).toHaveBeenCalledExactlyOnceWith(path, null, null);
   view.unmount();
   expect(commands.assetRevoke).toHaveBeenCalledExactlyOnceWith("grant");
 });
