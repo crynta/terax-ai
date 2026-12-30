@@ -71,6 +71,12 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      # The Intel Mac package is cross-compiled on the same host as the ARM build.
+      - name: Check the profile upgrade before packaging
+        if: matrix.rust-target != 'x86_64-apple-darwin'
+        working-directory: src-tauri
+        run: cargo test --locked -p terax --test upgrade
+
       - name: Write Apple API key to disk
         if: startsWith(matrix.platform, 'macos')
         shell: bash
