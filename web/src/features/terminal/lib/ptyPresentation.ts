@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { terminalPage } from "./ptyPage";
 
 /**
  * How urgently a terminal's output is wanted. Native uses it to pick a
@@ -159,7 +160,12 @@ let reporter: PtyPresentationReporter | null = null;
 
 function instance(): PtyPresentationReporter {
   reporter ??= new PtyPresentationReporter((ids, presentation, seq) =>
-    invoke("pty_set_presentation", { ids, class: presentation, seq }),
+    invoke("pty_set_presentation", {
+      ids,
+      class: presentation,
+      seq,
+      page: terminalPage,
+    }),
   );
   return reporter;
 }

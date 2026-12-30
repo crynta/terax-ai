@@ -13,6 +13,7 @@ mod output;
 mod presentation;
 mod protocol;
 mod queue;
+mod reload;
 mod session;
 pub(crate) mod shell_init;
 mod terminal_colors;
@@ -54,6 +55,7 @@ pub struct PaneTarget {
 pub struct PtyState {
     sessions: RwLock<HashMap<u32, Arc<Session>>>,
     pending_opens: Mutex<HashMap<u32, PendingOpen>>,
+    page: Mutex<reload::Page>,
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
@@ -73,6 +75,7 @@ impl Default for PtyState {
         Self {
             sessions: RwLock::new(HashMap::new()),
             pending_opens: Mutex::new(HashMap::new()),
+            page: Mutex::default(),
             next_id: AtomicU32::new(1),
             hub: Hub::new(),
             voice: Default::default(),
@@ -390,20 +393,25 @@ impl PtyState {
         foreground::describe(shell, front)
     }
 
-    /// The window's page navigated away (reload, HMR): its stream token dies
-    /// and its terminals stop producing output until the new page's
-    /// `pty_close_all` reaps them, exactly as when their channel went away.
+    /// Revoke the old stream and pending opens before accepting a new page.
+    /// Only a native terminal can redraw itself without its old webview.
     pub fn reset_webview(&self, label: &str) {
+        let mut page = self.page.lock().unwrap();
+        let mut pending = self.pending_opens.lock().unwrap();
+        pending.retain(|_, open| open.owner.as_ref() != label);
         self.hub.submit(Command::ResetWebview {
             label: Arc::from(label),
         });
-        self.pending_opens
-            .lock()
-            .unwrap()
-            .retain(|_, open| open.owner.as_ref() != label);
-        for session in self.sessions.read().unwrap().values() {
-            if &*session.owner == label {
-                session.close_output();
+        if label == "main" {
+            page.retire();
+        }
+        for (&id, session) in self.sessions.read().unwrap().iter() {
+            if session.owner.as_ref() == label {
+                if label == "main" {
+                    page.pause(id, session);
+                } else {
+                    session.close_output();
+                }
             }
         }
     }
@@ -430,6 +438,10 @@ impl PtyState {
     /// The webview is gone: close every terminal it owned.
     pub fn destroy_webview(&self, label: &str) {
         let owned: Vec<(u32, Arc<Session>)> = {
+            let mut page = self.page.lock().unwrap();
+            if label == "main" {
+                page.retire();
+            }
             let mut pending = self.pending_opens.lock().unwrap();
             pending.retain(|_, open| open.owner.as_ref() != label);
             self.hub.submit(Command::RemoveWebview {
@@ -512,6 +524,7 @@ pub enum PtyPane {
         leaf_id: u32,
         #[serde(rename = "tabId")]
         tab_id: u32,
+        page: Option<u32>,
     },
 }
 
@@ -530,10 +543,14 @@ pub async fn pty_open(
     presentation: Option<PtyOpenPresentation>,
     colors: Option<TerminalColors>,
 ) -> Result<u32, String> {
-    let (pane_id, tab_id) = match pane_id {
-        Some(PtyPane::Leaf(leaf_id)) => (Some(leaf_id), None),
-        Some(PtyPane::InTab { leaf_id, tab_id }) => (Some(leaf_id), Some(tab_id)),
-        None => (None, None),
+    let (pane_id, tab_id, page) = match pane_id {
+        Some(PtyPane::Leaf(leaf_id)) => (Some(leaf_id), None, None),
+        Some(PtyPane::InTab {
+            leaf_id,
+            tab_id,
+            page,
+        }) => (Some(leaf_id), Some(tab_id), page),
+        None => (None, None, None),
     };
     let workspace = WorkspaceEnv::from_option(workspace);
     let blocks = blocks.unwrap_or(false);
@@ -544,6 +561,47 @@ pub async fn pty_open(
         .try_state::<ControlState>()
         .ok_or("control state is unavailable")?;
     let app = webview.app_handle().clone();
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let (class, native_vt) = match presentation {
+        Some(PtyOpenPresentation::Options { class, native_vt }) => (class, native_vt),
+        Some(PtyOpenPresentation::Class(class)) => (class, false),
+        None => (PresentationClass::default(), false),
+    };
+    let owner: Arc<str> = Arc::from(webview.label());
+    let begin = || {
+        state.begin_open(id, owner.clone(), pane_id, || {
+            app.get_webview_window(&owner).is_some()
+        })
+    };
+    let resumed: Option<(u32, Arc<Session>)> = if let Some((tab, leaf)) = tab_id.zip(pane_id) {
+        if owner.as_ref() != "main" {
+            return Err("workspace terminals belong to the main window".into());
+        }
+        crate::modules::workspace_state::with_terminal_leaf(&app, tab, leaf, || {
+            let current = state.page.lock().unwrap();
+            current.check(page)?;
+            #[cfg(feature = "native-vt")]
+            let mut current = current;
+            #[cfg(feature = "native-vt")]
+            if let Some(pair) = current.claim(&state, page, tab, leaf, class, native_vt)? {
+                return Ok(Some(pair));
+            }
+            begin()?;
+            Ok(None)
+        })?
+    } else {
+        begin()?;
+        None
+    };
+    if let Some((retained, session)) = resumed {
+        // A hidden pane has only a placeholder grid. Let the surface send
+        // its measured size on fit, or a full-screen TUI can lose rows.
+        if let Some(colors) = colors {
+            // The session is already live. A theme error must not trigger a new open.
+            let _ = tauri::async_runtime::spawn_blocking(move || session.set_colors(colors)).await;
+        }
+        return Ok(retained);
+    }
     // A Windows helper cannot execute inside WSL without explicit path and
     // network translation. Do not inject credentials for a broken command.
     let control_env = if workspace.is_wsl() {
@@ -551,30 +609,10 @@ pub async fn pty_open(
     } else {
         pane_id.and_then(|pane_id| control.shell_env(pane_id))
     };
-    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let credential = control_env.clone();
     let pending_credential = credential.as_ref().map(|env| control.pending_shell(env));
     let control_app = app.clone();
-    let owner: Arc<str> = Arc::from(webview.label());
-    let begin = || {
-        state.begin_open(id, owner.clone(), pane_id, || {
-            app.get_webview_window(&owner).is_some()
-        })
-    };
-    if let Some((tab, leaf)) = tab_id.zip(pane_id) {
-        if owner.as_ref() != "main" {
-            return Err("workspace terminals belong to the main window".into());
-        }
-        crate::modules::workspace_state::with_terminal_leaf(&app, tab, leaf, begin)?;
-    } else {
-        begin()?;
-    }
     let hub = state.hub.clone();
-    let (class, native_vt) = match presentation {
-        Some(PtyOpenPresentation::Options { class, native_vt }) => (class, native_vt),
-        Some(PtyOpenPresentation::Class(class)) => (class, false),
-        None => (PresentationClass::default(), false),
-    };
     let result = tauri::async_runtime::spawn_blocking(move || {
         // Authorizing the directory canonicalizes it, which touches the disk
         // (a network volume, or wsl.exe for a WSL workspace): never on a worker.
@@ -824,10 +862,29 @@ pub async fn pty_native_input(
 
 #[tauri::command]
 #[specta::specta]
-pub fn pty_close(state: tauri::State<PtyState>, id: u32) -> Result<(), String> {
+pub fn pty_close(
+    webview: tauri::Webview,
+    state: tauri::State<PtyState>,
+    id: u32,
+    page: Option<u32>,
+) -> Result<(), String> {
+    let owned = {
+        let current = state.page.lock().unwrap();
+        current.check(page)?;
+        if state
+            .sessions
+            .read()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|s| s.owner.as_ref() != webview.label())
+        {
+            return Err("no session".into());
+        }
+        state.take(id)
+    };
     // Detached drop: on Windows `ClosePseudoConsole` can block until conhost
     // drains, which would freeze this Tauri worker thread and stall IPC.
-    match state.take(id) {
+    match owned {
         Some(session) => {
             log::info!("pty closed id={id}");
             reap(id, session, "close");
@@ -883,8 +940,7 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
     }
 }
 
-// A fresh webview load orphans the previous frontend's sessions in this still
-// running process; reap them on boot before any new tab spawns.
+// Explicit teardown. Page startup prunes only sessions without a live workspace leaf.
 #[tauri::command]
 #[specta::specta]
 pub fn pty_close_all(
@@ -908,14 +964,19 @@ pub fn pty_close_all(
 pub async fn pty_stream_open(
     webview: tauri::Webview,
     state: tauri::State<'_, PtyState>,
+    page: Option<u32>,
 ) -> Result<String, String> {
     let (reply, token) = tokio::sync::oneshot::channel();
-    state.hub.submit(Command::OpenStream {
-        label: Arc::from(webview.label()),
-        reply: Box::new(move |token| {
-            let _ = reply.send(token);
-        }),
-    });
+    {
+        let current = state.page.lock().unwrap();
+        current.check(page)?;
+        state.hub.submit(Command::OpenStream {
+            label: Arc::from(webview.label()),
+            reply: Box::new(move |token| {
+                let _ = reply.send(token);
+            }),
+        });
+    }
     let token = token
         .await
         .map_err(|_| "PTY stream is unavailable".to_string())?
@@ -944,8 +1005,11 @@ pub async fn pty_set_presentation(
     ids: Vec<u32>,
     class: PresentationClass,
     seq: u64,
+    page: Option<u32>,
 ) -> Result<(), String> {
     check_presentation_batch(&ids)?;
+    let current = state.page.lock().unwrap();
+    current.check(page)?;
     state.hub.submit(Command::SetPresentation {
         label: Arc::from(webview.label()),
         ids,

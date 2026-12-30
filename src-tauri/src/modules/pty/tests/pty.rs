@@ -8,6 +8,16 @@ fn open(state: &Arc<PtyState>, id: u32, owner: &str) -> Arc<Session> {
 }
 
 fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32>) -> Arc<Session> {
+    open_terminal(state, id, owner, pane_id, None)
+}
+
+fn open_terminal(
+    state: &Arc<PtyState>,
+    id: u32,
+    owner: &str,
+    pane_id: Option<u32>,
+    tab: Option<u32>,
+) -> Arc<Session> {
     let reaper = state.clone();
     let session = spawn_with(
         Host {
@@ -29,7 +39,7 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
             }),
             colors: None,
             #[cfg(feature = "native-vt")]
-            native: None,
+            native: tab.map(|_| native::NativeModel::new(80, 24, None, false).unwrap()),
         },
         PtySize::default(),
         || {
@@ -40,6 +50,9 @@ fn open_in_pane(state: &Arc<PtyState>, id: u32, owner: &str, pane_id: Option<u32
         },
     )
     .unwrap();
+    if let Some(tab) = tab {
+        session.tab.set(tab).unwrap();
+    }
     state.sessions.write().unwrap().insert(id, session.clone());
     session
 }
@@ -57,6 +70,111 @@ fn presentation_batches_are_bounded_at_the_boundary() {
     assert!(check_presentation_batch(&[]).is_ok());
     assert!(check_presentation_batch(&vec![1; MAX_PRESENTATION_BATCH]).is_ok());
     assert!(check_presentation_batch(&vec![1; MAX_PRESENTATION_BATCH + 1]).is_err());
+}
+
+#[cfg(feature = "native-vt")]
+#[test]
+fn the_next_page_claims_only_its_live_workspace_terminal() {
+    let state = Arc::new(PtyState::default());
+    let previous = open_terminal(&state, 1, "main", Some(7), Some(4));
+    let live = open_terminal(&state, 2, "main", Some(7), Some(4));
+    let removed = open_terminal(&state, 3, "main", Some(8), Some(5));
+    let other = open_terminal(&state, 4, "other", Some(7), Some(4));
+    state.reset_webview("main");
+    let (version, mut stale) = state.prepare_page(|tab, pane| (tab, pane) == (4, 7));
+    stale.sort();
+    assert_eq!(stale, [1, 3]);
+    state.reap_orphans(stale);
+    assert!(previous.queue_closed());
+    assert!(removed.queue_closed());
+    assert!(!live.queue_closed());
+    assert!(!other.queue_closed());
+    assert!(state.prepare_page(|_, _| false).1.is_empty());
+
+    let (send, receive) = std::sync::mpsc::channel();
+    state.hub.submit(Command::OpenStream {
+        label: Arc::from("main"),
+        reply: Box::new(move |result| send.send(result.is_ok()).unwrap()),
+    });
+    assert!(receive.recv_timeout(Duration::from_secs(5)).unwrap());
+    let claim = |page, tab, native| {
+        state
+            .page
+            .lock()
+            .unwrap()
+            .claim(&state, page, tab, 7, PresentationClass::Focused, native)
+    };
+    assert!(claim(None, 4, true).is_err());
+    assert!(claim(Some(version - 1), 4, true).is_err());
+    assert!(claim(Some(version), 5, true).is_err());
+    assert_eq!(
+        claim(Some(version), 4, false).err().as_deref(),
+        Some("This pane still has a native terminal")
+    );
+    assert!(!live.queue_closed());
+    let (id, restored) = claim(Some(version), 4, true).unwrap().unwrap();
+    assert_eq!(id, 2);
+    assert!(Arc::ptr_eq(&live, &restored));
+    assert!(claim(Some(version), 4, true).unwrap().is_none());
+    state.close_waiting(&[7]);
+    assert!(!live.queue_closed());
+    state.destroy_webview("main");
+    assert!(live.queue_closed());
+    assert!(!other.queue_closed());
+    state.destroy_webview("other");
+}
+
+#[cfg(feature = "native-vt")]
+#[test]
+fn an_exited_shell_does_not_block_an_adapted_retry() {
+    let state = Arc::new(PtyState::default());
+    let shell = open_terminal(&state, 1, "main", Some(7), Some(4));
+    state.reset_webview("main");
+    let (version, stale) = state.prepare_page(|_, _| true);
+    assert!(stale.is_empty());
+    shell.finished.store(true, Ordering::Release);
+    let result = state.page.lock().unwrap().claim(
+        &state,
+        Some(version),
+        4,
+        7,
+        PresentationClass::Focused,
+        false,
+    );
+    state.destroy_webview("main");
+    assert!(result.unwrap().is_none());
+}
+
+#[cfg(feature = "native-vt")]
+#[test]
+fn a_hidden_terminal_can_close_before_it_is_shown_again() {
+    let state = Arc::new(PtyState::default());
+    let terminal = open_terminal(&state, 1, "main", Some(7), Some(4));
+    state.reset_webview("main");
+    let (page, _) = state.prepare_page(|_, _| true);
+    state.reset_webview("main");
+    assert!(state.page.lock().unwrap().check(Some(page)).is_err());
+    assert!(state.prepare_page(|_, _| true).1.is_empty());
+    state.close_waiting(&[8]);
+    assert!(!terminal.queue_closed());
+    state.close_waiting(&[7]);
+    assert!(terminal.queue_closed());
+    assert!(state.sessions.read().unwrap().is_empty());
+}
+
+#[cfg(feature = "native-vt")]
+#[test]
+fn reloading_keeps_the_native_workspace_terminal_alive() {
+    let state = Arc::new(PtyState::default());
+    let terminal = open_terminal(&state, 1, "main", Some(7), Some(4));
+    let legacy = open_in_pane(&state, 2, "main", Some(8));
+
+    state.reset_webview("main");
+    let still_live = !terminal.queue_closed();
+    assert!(legacy.queue_closed());
+    state.destroy_webview("main");
+    assert!(terminal.queue_closed());
+    assert!(still_live);
 }
 
 #[test]

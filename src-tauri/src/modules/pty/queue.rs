@@ -31,6 +31,8 @@ struct QueueState {
     exit_ack_deadline: Option<(Instant, Duration)>,
     exit_code: Option<i32>,
     drain_timed_out: bool,
+    /// Navigation left this terminal without a receiver until the pane is reopened.
+    waiting_for_page: bool,
     /// The exit frame was handed to the transport (or nobody can take it).
     finished: bool,
     /// Extra bytes the reader may retain beyond `MAX_BUFFERED_BYTES`.
@@ -197,6 +199,7 @@ impl OutputQueue {
                 exit_ack_deadline: None,
                 exit_code: None,
                 drain_timed_out: false,
+                waiting_for_page: false,
                 finished: false,
                 overdraft: 0,
             }),
@@ -546,6 +549,17 @@ impl OutputQueue {
         self.poke();
     }
 
+    /// Serialize a new page's claim with the existing exit deadline. The hub
+    /// may not have processed the accepted rebind command when the timer fires.
+    pub fn set_waiting_for_page(&self, waiting: bool) -> bool {
+        let mut state = self.lock();
+        if self.is_abandoned() || state.finished || state.drain_timed_out {
+            return false;
+        }
+        state.waiting_for_page = waiting;
+        true
+    }
+
     pub fn finish_reading(&self) {
         self.lock().reader_done = true;
         self.changed.notify_all();
@@ -612,6 +626,9 @@ impl OutputQueue {
             );
         }
         state.drain_timed_out = true;
+        if state.waiting_for_page {
+            state.finished = true;
+        }
         self.closed.store(true, Ordering::Release);
         state.clear_pending();
     }

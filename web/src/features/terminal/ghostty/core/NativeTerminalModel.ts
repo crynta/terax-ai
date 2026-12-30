@@ -19,8 +19,8 @@ import { NativeCellView } from "./nativeCells";
 import {
   type NativeFrame,
   type NativeFrameMetadata,
-  type TerminalImages,
   ROW_SPACE_BOUNDS,
+  type TerminalImages,
 } from "./nativeFrame";
 
 type Intent = { kind: string; [key: string]: unknown };
@@ -292,8 +292,10 @@ export class NativeTerminalModel implements GhosttyTerminalModelApi {
       if (
         metadata.selection !== undefined &&
         (metadata.selectionSeq ?? 0) >= this.selectionSeq
-      )
+      ) {
         this.selection = metadata.selection;
+        this.selectionSeq = metadata.selectionSeq ?? 0;
+      }
       this.searchGeneration = Math.max(
         this.searchGeneration,
         metadata.search?.generation ?? 0,

@@ -6,13 +6,14 @@ import {
 } from "@/core/commands";
 import { useTopic } from "@/core/state";
 import type { BeginEditorNavigation } from "@/features/panes";
-import { toast } from "@/ui/toast";
 import {
   createPtyBridge,
   type PtyColors,
 } from "@/features/terminal/lib/ptyBridge";
+import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
 import { untrack } from "solid-js";
+import { terminalPage } from "./lib/ptyPage";
 import { useTerminalAgents } from "./terminalAgents";
 import {
   createTerminalSettings,
@@ -90,11 +91,11 @@ export function useTerminalSessionServices(
           presentation,
           colors ? wireColors(colors) : null,
         ),
-      streamOpen: commands.ptyStreamOpen,
+      streamOpen: () => commands.ptyStreamOpen(terminalPage),
       resize: (id, cols, rows) =>
         commands.ptyResize(id, cols, rows, null, null),
       setColors: (id, colors) => commands.ptySetColors(id, wireColors(colors)),
-      close: commands.ptyClose,
+      close: (id) => commands.ptyClose(id, terminalPage),
     },
     getWorkspace: () => env,
     // PTY lifecycle and agent detection publish directly to the Rust topic.

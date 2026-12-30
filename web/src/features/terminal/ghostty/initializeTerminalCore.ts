@@ -1,5 +1,7 @@
 import type { TerminalCoreKind } from "@/features/terminal/backend/selection";
 
+const RECONNECT =
+  "Retry to reconnect to this terminal, or close the pane to stop it. If this is your only tab, open another one first.";
 const NATIVE_INIT_FAILURE = "native terminal initialization failed:";
 
 export class NativeTerminalInitializationError extends Error {
@@ -16,22 +18,44 @@ export class NativeTerminalInitializationError extends Error {
   }
 }
 
+function hasRetainedTerminal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : error;
+  return message === "This pane still has a native terminal";
+}
+
 export async function initializeTerminalCore(
-  preferred: TerminalCoreKind,
+  preferred: TerminalCoreKind | "retained",
   initialize: (kind: TerminalCoreKind) => Promise<void>,
   isCurrent: () => boolean,
-  onFallback: (error: NativeTerminalInitializationError) => void,
+  onFallback: (reason: NativeTerminalInitializationError | "retained") => void,
 ): Promise<void> {
-  try {
-    await initialize(preferred);
-  } catch (error) {
-    if (
-      preferred !== "native" ||
-      !(error instanceof NativeTerminalInitializationError)
-    )
-      throw error;
-    if (!isCurrent()) return;
-    onFallback(error);
-    await initialize("adapted");
+  async function openAdapted() {
+    try {
+      return await initialize("adapted");
+    } catch (error) {
+      if (!hasRetainedTerminal(error)) throw error;
+      if (!isCurrent()) return;
+      onFallback("retained");
+      return "retained";
+    }
   }
+
+  if (preferred === "adapted" && (await openAdapted()) !== "retained") return;
+
+  try {
+    return await initialize("native");
+  } catch (error) {
+    if (!(error instanceof NativeTerminalInitializationError)) throw error;
+    if (!isCurrent()) return;
+    // We just saw a live shell. Only a fresh PTY open can tell us it exited.
+    if (
+      preferred === "adapted" &&
+      !error.message.startsWith(NATIVE_INIT_FAILURE)
+    )
+      throw new Error(RECONNECT);
+    onFallback(error);
+  }
+
+  // The process may have exited while the user was deciding whether to retry.
+  if ((await openAdapted()) === "retained") throw new Error(RECONNECT);
 }

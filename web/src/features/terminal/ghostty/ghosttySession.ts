@@ -86,7 +86,7 @@ export type GhosttySession = {
   readonly backend: GhosttyBackend;
   services: GhosttySessionServices;
   tabId: number | undefined;
-  nativeInitFailed: boolean;
+  coreFallback: "adapted" | "retained" | null;
   readonly blocksEnabled: boolean;
   initialCwd: string | undefined;
   lastCwd: string | null;
@@ -574,7 +574,7 @@ function ensureSession(
     backend,
     services,
     tabId: undefined,
-    nativeInitFailed: false,
+    coreFallback: null,
     blocksEnabled,
     initialCwd,
     lastCwd: null,
@@ -613,14 +613,15 @@ function initializeSession(session: GhosttySession): Promise<void> {
     session,
     (generation) =>
       initializeTerminalCore(
-        session.nativeInitFailed ? "adapted" : selectedTerminalCore(),
+        session.coreFallback ?? selectedTerminalCore(),
         (kind) => initializeSessionGeneration(session, generation, kind),
         () => !session.disposed && generation === session.generation,
         (error) => {
-          session.nativeInitFailed = true;
+          session.coreFallback = error === "retained" ? "retained" : "adapted";
           disposeSessionPresentation(session);
           session.rendererError = null;
           session.callbacks.onError?.(null);
+          if (error === "retained") return;
           console.warn(
             `[terax] Native terminal initialization failed for pane ${session.leafId}; using adapted WASM:`,
             error.message,
@@ -958,6 +959,7 @@ async function initializeSessionGeneration(
     return;
   }
   mark("ptyReadyMs");
+  if (session.coreFallback === "retained") session.coreFallback = null;
   session.pty = pty;
   session.callbacks.onPty?.(pty.id);
   flushFit?.();

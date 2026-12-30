@@ -77,7 +77,8 @@ const core = vi.hoisted(() => ({
   },
   setPaneVisible: vi.fn(() => true),
 }));
-const native = vi.hoisted(() => vi.fn(async () => core));
+const nativeCore = vi.hoisted(() => ({ ...core, connectOutput: vi.fn() }));
+const native = vi.hoisted(() => vi.fn(async () => nativeCore));
 const adapted = vi.hoisted(() => vi.fn(async () => core));
 const refresh = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn(async () => {}));
@@ -182,6 +183,15 @@ function mount(
   });
 }
 
+function expectNativeReconnect() {
+  expect(openPty).toHaveBeenCalledTimes(2);
+  const [first, retry] = openPty.mock.calls;
+  expect(first[2].native).toBeUndefined();
+  expect(retry[2].native).toBe(nativeCore.connectOutput);
+  expect(first[6]).toEqual({ leafId, tabId });
+  expect(retry[6]).toEqual(first[6]);
+}
+
 beforeEach(() => {
   Object.defineProperty(document, "fonts", {
     configurable: true,
@@ -210,7 +220,7 @@ describe("shared terminal session", () => {
       .mockReturnValueOnce(false)
       .mockReturnValue(true);
     const model = { ...core.model, nativeInput };
-    native.mockResolvedValueOnce({ ...core, model });
+    native.mockResolvedValueOnce({ ...nativeCore, model });
     mount(document.createElement("div")).setPresentation(true, false);
     expect(await whenGhosttySessionReady(leafId)).toBe(true);
     expect(submitToGhosttySession(leafId, "echo test")).toBe(false);
@@ -314,6 +324,77 @@ describe("shared terminal session", () => {
     expect(renderer.dispose).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("reconnects a retained terminal without changing the adapted preference", async () => {
+    const key = "terax.experimental.terminal-backend";
+    localStorage.setItem(key, "adapted");
+    openPty.mockRejectedValueOnce("This pane still has a native terminal");
+    try {
+      mount(document.createElement("div")).setPresentation(true, false);
+      expect(await whenGhosttySessionReady(leafId)).toBe(true);
+      expect(adapted).toHaveBeenCalledOnce();
+      expect(native).toHaveBeenCalledOnce();
+      expect(core.model.dispose).toHaveBeenCalledOnce();
+      expectNativeReconnect();
+      expect(ghosttyPtyIdForLeaf(leafId)).toBe(7);
+      expect(close).not.toHaveBeenCalled();
+      expect(localStorage.getItem(key)).toBe("adapted");
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it("does not reconnect a pane closed during an adapted open", async () => {
+    const key = "terax.experimental.terminal-backend";
+    localStorage.setItem(key, "adapted");
+    openPty.mockImplementationOnce(async () => {
+      disposeGhosttySession(leafId);
+      throw new Error("This pane still has a native terminal");
+    });
+    try {
+      mount(document.createElement("div")).setPresentation(true, false);
+      expect(await whenGhosttySessionReady(leafId)).toBe(false);
+      expect(openPty).toHaveBeenCalledOnce();
+      expect(native).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it.each(["native", "adapted"])(
+    "retries the retained core directly with %s selected",
+    async (preferred) => {
+      const key = "terax.experimental.terminal-backend";
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const onError = vi.fn();
+      localStorage.setItem(key, preferred);
+      openPty.mockRejectedValueOnce("This pane still has a native terminal");
+      native.mockRejectedValueOnce(new Error("unavailable"));
+      try {
+        mount(document.createElement("div"), { onError }).setPresentation(
+          true,
+          false,
+        );
+        expect(await whenGhosttySessionReady(leafId)).toBe(false);
+        expect(onError).toHaveBeenLastCalledWith({
+          kind: "startup",
+          message: expect.stringContaining("close the pane to stop it"),
+        });
+        ghosttySessionActions(leafId).retry();
+        await vi.waitFor(() => expect(ghosttyPtyIdForLeaf(leafId)).toBe(7));
+        expect(adapted).toHaveBeenCalledOnce();
+        expect(native).toHaveBeenCalledTimes(2);
+        expectNativeReconnect();
+        expect(close).not.toHaveBeenCalled();
+        expect(localStorage.getItem(key)).toBe(preferred);
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+        localStorage.removeItem(key);
+      }
+    },
+  );
 
   it("uses the adapted core when native model initialization fails", async () => {
     native.mockRejectedValueOnce(new Error("unavailable"));

@@ -243,6 +243,18 @@ fn terminal_leaf(
     }
 }
 
+fn can_reconnect(model: &Workspace, tab: TabId, leaf: u32) -> bool {
+    // Background tabs can still have a live shell. Cold tabs have been
+    // disposed or restored from disk and must start a fresh terminal.
+    model
+        .space_for_tab(tab)
+        .and_then(|space| space.tabs.iter().find(|t| t.id == tab))
+        .is_some_and(|t| {
+            !t.cold
+                && matches!(&t.kind, TabKind::Terminal(terminal) if terminal.tree.has_leaf(leaf))
+        })
+}
+
 pub(crate) fn local_leaf_cwd(app: &AppHandle, tab: TabId, leaf: u32) -> Option<String> {
     app.state::<WorkspaceService>()
         .with_session(|s| {
@@ -622,9 +634,18 @@ pub(crate) fn open_pending(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn workspace_boot(webview: Webview) -> Result<(), String> {
+pub(crate) async fn workspace_boot(webview: Webview) -> Result<u32, String> {
     let app = main_app(&webview)?;
-    fs::blocking(move || boot(&app)).await
+    fs::blocking(move || {
+        boot(&app)?;
+        let ptys = app.state::<PtyState>();
+        let (page, orphans) = app.state::<WorkspaceService>().with_session(|s| {
+            Ok(ptys.prepare_page(|tab, leaf| can_reconnect(&s.model, tab, leaf)))
+        })?;
+        ptys.reap_orphans(orphans);
+        Ok(page)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -680,7 +701,7 @@ pub(crate) async fn workspace_switch_environment(
                 .ok_or("could not resolve home directory")?,
             WorkspaceEnv::Wsl { distro } => workspace::wsl_home(distro.clone())?,
         };
-        service.with_session(|s| {
+        let disposed = service.with_session(|s| {
             let disposed = s
                 .model
                 .switch_environment(&space_id, env.clone(), home.clone(), now())
@@ -698,7 +719,9 @@ pub(crate) async fn workspace_switch_environment(
                 service.changed(s);
             }
             Ok(disposed)
-        })
+        })?;
+        app.state::<PtyState>().close_waiting(&disposed);
+        Ok(disposed)
     })
     .await
 }
@@ -847,7 +870,7 @@ pub(crate) async fn workspace_close(
         let ptys = app.state::<PtyState>();
         let service = app.state::<WorkspaceService>();
         let running = (confirmed.target == CloseTarget::Window).then(|| losses::running(&app));
-        service.with_session(|s| {
+        let result = service.with_session(|s| {
             if s.pending_plan.as_ref() != Some(&confirmed) {
                 return Err("StaleClosePlan".into());
             }
@@ -874,7 +897,9 @@ pub(crate) async fn workspace_close(
                 service.changed(s);
             }
             Ok(result)
-        })
+        })?;
+        ptys.close_waiting(&result.dispose_leaf_ids);
+        Ok(result)
     })
     .await
 }
