@@ -51,7 +51,7 @@ fn literal_index_commands_isolate_inherited_pathspec_modes_in_the_child() {
                 args.insert(0, "--literal-pathspecs".into());
             }
             harden_inspection(&mut args);
-            let mut child = super::build_git_command(&workspace, None, &args).unwrap();
+            let mut child = super::build_git_command(&workspace, None, &args, None).unwrap();
             super::strip_inherited_git_env(&mut child, &args);
             for mode in [
                 "GIT_ICASE_PATHSPECS",
@@ -187,6 +187,7 @@ fn builds_wsl_git_command_with_cd_and_exec() {
         },
         Some("/home/vinicios/Nova pasta/repo"),
         &[OsString::from("status"), OsString::from("--short")],
+        None,
     )
     .expect("valid WSL distro");
     let program = cmd.get_program().to_string_lossy().into_owned();
@@ -219,6 +220,7 @@ fn rejects_unsafe_wsl_distro_name_for_git_command() {
         },
         None,
         &[],
+        None,
     )
     .unwrap_err();
     assert!(err.to_string().contains("unsafe WSL distro name"));
@@ -324,4 +326,26 @@ fn decode_text_null_at_sniff_boundary() {
     let mut within = vec![b'a'; 8191];
     within.push(0);
     assert!(matches!(decode_text(within), TextSource::Binary));
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_reset_uses_the_locked_guest_index_as_one_argument() {
+    let cmd = build_git_command(
+        &WorkspaceEnv::Wsl {
+            distro: "Debian".into(),
+        },
+        Some("/work/project"),
+        &[OsString::from("reset")],
+        Some(std::ffi::OsStr::new("/work/a project/.git/index.lock")),
+    )
+    .unwrap();
+    let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+    assert!(args.ends_with(&[
+        "--exec",
+        "/usr/bin/env",
+        "GIT_INDEX_FILE=/work/a project/.git/index.lock",
+        "git",
+        "reset"
+    ]));
 }

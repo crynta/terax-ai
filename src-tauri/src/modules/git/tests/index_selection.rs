@@ -572,3 +572,76 @@ fn unstage_handles_inherited_literal_pathspecs() {
         );
     }
 }
+
+#[test]
+fn another_client_cannot_replace_the_source_during_a_rename_reset() {
+    for replacement in ["README.md", "README.md/child"] {
+        let repo = crate::modules::git::testutil::TestRepo::new();
+        repo.git(&["mv", "README.md", "moved"]);
+        let root = authorized_repo_root(&repo.registry, &repo.path(), &repo.ws).unwrap();
+        let lock = rename::RenameIndex::acquire(&repo.registry, &root).unwrap();
+        check_staged_renames(&root, &[renamed("README.md", "moved")]).unwrap();
+        repo.write(replacement, "another change");
+        let add = || {
+            run_git(
+                &repo.ws,
+                Some(&repo.path()),
+                ["add", "--", replacement],
+                DEFAULT_TIMEOUT_SECS,
+            )
+            .unwrap()
+        };
+        let result = add();
+        assert_ne!(result.exit_code, Some(0));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("index.lock"));
+        lock.reset(&root, &["moved".into(), "README.md".into()])
+            .unwrap();
+        lock.commit().unwrap();
+        assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(repo.read(replacement), "another change");
+        assert_eq!(add().exit_code, Some(0));
+    }
+}
+
+#[test]
+fn cancelled_rename_reset_leaves_the_original_split_index_readable() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.git(&["mv", "README.md", "moved"]);
+    repo.write("other", "staged");
+    repo.git(&["add", "other"]);
+    repo.write("other", "unstaged");
+    repo.git(&["config", "core.splitIndex", "true"]);
+    repo.git(&["config", "splitIndex.maxPercentChange", "100"]);
+    repo.git(&["update-index", "--split-index"]);
+    assert!(!repo
+        .git(&["rev-parse", "--shared-index-path"])
+        .trim()
+        .is_empty());
+    let before = std::fs::read(repo.root.join(".git/index")).unwrap();
+    repo.git(&["config", "splitIndex.maxPercentChange", "0"]);
+    repo.git(&["config", "splitIndex.sharedIndexExpire", "now"]);
+    let root = authorized_repo_root(&repo.registry, &repo.path(), &repo.ws).unwrap();
+    let lock = rename::RenameIndex::acquire(&repo.registry, &root).unwrap();
+    lock.reset(&root, &["moved".into(), "README.md".into()])
+        .unwrap();
+    drop(lock);
+    assert_eq!(before, std::fs::read(repo.root.join(".git/index")).unwrap());
+    assert!(repo.git(&["ls-files"]).lines().any(|name| name == "moved"));
+    assert_eq!(repo.staged("other"), "staged");
+    assert_eq!(repo.read("other"), "unstaged");
+}
+
+#[test]
+fn rename_reset_leaves_an_existing_lock_untouched() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.git(&["mv", "README.md", "moved"]);
+    repo.write(".git/index.lock", "in use");
+    assert!(unstage(
+        &repo.registry,
+        &repo.path(),
+        &[renamed("README.md", "moved")],
+        &repo.ws
+    )
+    .is_err());
+    assert_eq!(repo.read(".git/index.lock"), "in use");
+}

@@ -228,7 +228,7 @@ impl TempIndex {
                 crate::modules::git::utils::git_arg(&self.path),
             )],
             stdin,
-            stdout_cap: 0,
+            ..Default::default()
         }
     }
 }

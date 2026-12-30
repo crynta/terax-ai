@@ -449,6 +449,8 @@ pub fn stage(
     ensure_success(&output, "git add failed")
 }
 
+mod rename;
+
 pub fn unstage(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -467,8 +469,17 @@ pub fn unstage(
             paths.push(index_path(&repo_root, from, Some(&entry.path))?);
         }
     }
+    let index = entries
+        .iter()
+        .any(|entry| entry.renamed_from.is_some())
+        .then(|| rename::RenameIndex::acquire(registry, &repo_root))
+        .transpose()?;
     check_index_selection(&repo_root, &paths, true)?;
-    check_staged_renames(&repo_root, entries)?;
+    if let Some(index) = index {
+        check_staged_renames(&repo_root, entries)?;
+        index.reset(&repo_root, &paths)?;
+        return index.commit();
+    }
     let output = run_git(
         &repo_root.workspace,
         Some(&repo_root.git_path),
@@ -496,11 +507,7 @@ pub fn unstage(
 fn check_staged_renames(repo: &ResolvedGitDirectory, entries: &[UnstageEntry]) -> Result<()> {
     let mut expected = entries
         .iter()
-        .filter_map(|entry| Some((entry.path.as_str(), entry.renamed_from.as_deref()?)))
-        .peekable();
-    if expected.peek().is_none() {
-        return Ok(());
-    }
+        .filter_map(|entry| Some((entry.path.as_str(), entry.renamed_from.as_deref()?)));
     let status = run_git_capped(
         &repo.workspace,
         Some(&repo.git_path),
