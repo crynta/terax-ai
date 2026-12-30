@@ -23,6 +23,7 @@ import {
   ghosttyCwdForLeaf,
   ghosttySelectionForLeaf,
   interruptGhosttySession,
+  invalidateGhosttyDropTarget,
   queuePromptPaste,
   submitToGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -101,6 +102,7 @@ function ShellEditor(props: PromptProps & { mode: BlockMode }) {
         commands.historyList(query, limit).catch(() => []),
       onPasteTargetChange: () => {
         pasteRevision++;
+        if (prompt()) invalidateGhosttyDropTarget(leaf);
       },
       onChange: activity,
       onSubmit(text) {
