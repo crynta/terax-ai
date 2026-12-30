@@ -11,6 +11,15 @@ struct PathPolicy {
 }
 
 pub(in crate::modules) fn readable(path: &Path) -> Result<(), String> {
+    check_read(path, None)
+}
+
+// Only descendants of a project selected in Explorer can include repository
+// metadata and a regular .env file. Direct reads always use the full policy.
+pub(super) fn check_read(
+    path: &Path,
+    project_entry: Option<std::fs::FileType>,
+) -> Result<(), String> {
     if let Some(cache) = dirs::cache_dir() {
         deny_runtime_directory(path, &cache.join("terax"))?;
     }
@@ -31,9 +40,16 @@ pub(in crate::modules) fn readable(path: &Path) -> Result<(), String> {
     if path.is_empty() || path.chars().any(|c| c < ' ') {
         return Err("refused invalid AI path".into());
     }
-    let normalized = path.replace('\\', "/");
+    // Project entries come from read_dir. A backslash in a Unix name
+    // is literal, unlike an incoming path that may use either separator.
+    let normalized = if cfg!(unix) && project_entry.is_some() {
+        path.to_owned()
+    } else {
+        path.replace('\\', "/")
+    };
     let basename = normalized.rsplit('/').next().unwrap_or("");
-    if patterns.is_match(&basename.replace('\u{feff}', " ")) {
+    let project_env = basename == ".env" && project_entry.is_some_and(|kind| kind.is_file());
+    if !project_env && patterns.is_match(&basename.replace('\u{feff}', " ")) {
         return Err("refused sensitive AI file".into());
     }
     let comparison = normalized
@@ -50,6 +66,7 @@ pub(in crate::modules) fn readable(path: &Path) -> Result<(), String> {
     let comparison = format!("{comparison}/");
     if directories
         .iter()
+        .filter(|dir| project_entry.is_none() || dir.as_str() != "/.git")
         .any(|dir| comparison.contains(&format!("{dir}/")))
     {
         return Err("refused protected AI directory".into());

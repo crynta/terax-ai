@@ -83,15 +83,26 @@ fn copy_batch(
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
     let dest = copy_destination(dest_dir, root, workspace, registry)?;
-    copy_to_directory(sources, dest_dir, &dest, index, rename_on_conflict)
+    copy_to_directory(
+        sources,
+        dest_dir,
+        &dest,
+        workspace,
+        None,
+        index,
+        rename_on_conflict,
+    )
 }
 
 /// Copies into an already-authorized canonical destination while using the
 /// caller's workspace spelling for the result paths.
+/// Only Explorer supplies a verified canonical source root.
 pub(crate) fn copy_to_directory(
     sources: Vec<String>,
     dest_dir: &str,
     dest: &Path,
+    workspace: &WorkspaceEnv,
+    source_root: Option<&Path>,
     index: &FileIndexState,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
@@ -100,7 +111,15 @@ pub(crate) fn copy_to_directory(
     }
     let mut result = CopyResult::default();
     for source in sources {
-        match copy_item(Path::new(&source), dest, rename_on_conflict) {
+        let path = Path::new(&source);
+        let resolved = (source.starts_with('/') && !path.is_absolute())
+            .then(|| resolve_path(&source, workspace));
+        match copy_item(
+            resolved.as_deref().unwrap_or(path),
+            dest,
+            source_root,
+            rename_on_conflict,
+        ) {
             Ok(name) => result
                 .created
                 .push(to_canon(Path::new(dest_dir).join(name))),
@@ -116,7 +135,12 @@ pub(crate) fn copy_to_directory(
     Ok(result)
 }
 
-fn copy_item(src: &Path, dest: &Path, rename_on_conflict: bool) -> io::Result<OsString> {
+fn copy_item(
+    src: &Path,
+    dest: &Path,
+    source_root: Option<&Path>,
+    rename_on_conflict: bool,
+) -> io::Result<OsString> {
     if !src.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -133,11 +157,20 @@ fn copy_item(src: &Path, dest: &Path, rename_on_conflict: bool) -> io::Result<Os
             "destination already exists",
         ));
     }
-    if metadata.is_dir() && dest.starts_with(std::fs::canonicalize(src)?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot copy a folder into itself",
-        ));
+    let mut selected_dir = None;
+    if !metadata.is_symlink() {
+        let actual = std::fs::canonicalize(src)?;
+        check_copy_source(&actual, None)?;
+        if metadata.is_dir() && dest.starts_with(&actual) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot copy a folder into itself",
+            ));
+        }
+        if metadata.is_dir() && source_root.is_some_and(|root| actual.starts_with(root)) {
+            check_copy_source(src, None)?;
+            selected_dir = Some(actual);
+        }
     }
 
     // Publish only complete items; the same-filesystem rename is no-replace.
@@ -145,7 +178,12 @@ fn copy_item(src: &Path, dest: &Path, rename_on_conflict: bool) -> io::Result<Os
         .prefix(".terax-copy-")
         .tempdir_in(dest)?;
     let staged = staging.path().join("item");
-    copy_recursive(src, &staged, 0)?;
+    copy_recursive(
+        selected_dir.as_deref().unwrap_or(src),
+        &staged,
+        0,
+        selected_dir.is_some(),
+    )?;
     publish_copy(&staged, dest, name, metadata.is_dir(), rename_on_conflict)
 }
 
@@ -185,7 +223,12 @@ fn publish_copy(
     ))
 }
 
-fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
+fn check_copy_source(src: &Path, project_entry: Option<std::fs::FileType>) -> io::Result<()> {
+    super::read_policy::check_read(src, project_entry)
+        .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "copy source is protected"))
+}
+
+fn copy_recursive(src: &Path, dst: &Path, depth: usize, project: bool) -> io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -194,29 +237,64 @@ fn copy_recursive(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
     }
     let metadata = std::fs::symlink_metadata(src)?;
     let kind = metadata.file_type();
+    check_copy_source(src, (project && depth > 0).then_some(kind))?;
     if kind.is_symlink() {
         copy_symlink(src, dst)
     } else if kind.is_dir() {
         std::fs::create_dir(dst)?;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
-            copy_recursive(&entry.path(), &dst.join(entry.file_name()), depth + 1)?;
+            copy_recursive(
+                &entry.path(),
+                &dst.join(entry.file_name()),
+                depth + 1,
+                project,
+            )?;
         }
         Ok(())
     } else if kind.is_file() {
-        let mut source = std::fs::File::open(src)?;
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dst)?;
-        io::copy(&mut source, &mut target)?;
-        target.set_permissions(metadata.permissions())
+        copy_regular_file(src, dst)
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "only files, folders and symbolic links can be copied",
         ))
     }
+}
+
+fn copy_regular_file(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    #[cfg(windows)]
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    // The entry can change between the directory scan and this open.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let mut source = options.open(src)?;
+    let metadata = source.metadata()?;
+    #[cfg(windows)]
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)?;
+    io::copy(&mut source, &mut target)?;
+    target.set_permissions(metadata.permissions())
 }
 
 #[cfg(unix)]

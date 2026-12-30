@@ -517,6 +517,7 @@ pub async fn explorer_copy(
         copy_into(
             &app,
             &root,
+            &root.canonical,
             sources,
             dest_dir,
             rename_on_conflict.unwrap_or(false),
@@ -557,7 +558,7 @@ pub async fn explorer_paste(
                 .ok_or("the destination folder is no longer available")?
                 .to_owned()
         };
-        let (sources, failed) = if let Some(clipboard) = internal {
+        let (sources, failed) = if let Some(clipboard) = &internal {
             if !app
                 .state::<WorkspaceRegistry>()
                 .is_authorized(&clipboard.root)
@@ -566,12 +567,13 @@ pub async fn explorer_paste(
             }
             clipboard.resolve()
         } else {
-            (os_paths, Vec::new())
+            native_clipboard(os_paths)?
         };
         let mut result = if sources.is_empty() {
             CopyResult::default()
         } else {
-            copy_into(&app, &root, sources, dest_dir, true)?
+            let source_root = internal.as_ref().map_or(&root.canonical, |clip| &clip.root);
+            copy_into(&app, &root, source_root, sources, dest_dir, true)?
         };
         result.failed.extend(failed);
         Ok(result)
@@ -590,16 +592,22 @@ fn check_current(app: &AppHandle, root: &Arc<Root>, owner: &str) -> Result<(), S
 fn copy_into(
     app: &AppHandle,
     root: &Root,
+    source_root: &Path,
     sources: Vec<String>,
     dest_dir: String,
     rename_on_conflict: bool,
 ) -> Result<CopyResult, String> {
     root.check_path(&dest_dir)?;
     let dest = root.authorize_dir(app, &dest_dir)?;
+    if !app.state::<WorkspaceRegistry>().is_authorized(source_root) {
+        return Err("copy source workspace is no longer authorized".into());
+    }
     let result = copy_to_directory(
         sources,
         &dest_dir,
         &dest,
+        &root.workspace,
+        Some(source_root),
         &app.state::<FileIndexState>(),
         rename_on_conflict,
     )?;
@@ -673,6 +681,26 @@ fn clipboard_entry(resolved: &Path, root: &Path) -> Result<String, String> {
     let filename = resolved.file_name().ok_or("clipboard entry has no name")?;
     let resolved = canonical.join(filename);
     Ok(to_canon(resolved))
+}
+
+fn native_clipboard(paths: Vec<String>) -> Result<(Vec<String>, Vec<CopyFailure>), String> {
+    if paths.len() > MAX_COPY_SOURCES {
+        return Err(format!("copy at most {MAX_COPY_SOURCES} items at a time"));
+    }
+    // A clipboard path belongs to the host, even when pasting into WSL.
+    let mut sources = Vec::new();
+    let mut failed = Vec::new();
+    for source in paths {
+        if Path::new(&source).is_absolute() {
+            sources.push(source);
+        } else {
+            failed.push(CopyFailure {
+                source,
+                message: "copy source must be absolute".into(),
+            });
+        }
+    }
+    Ok((sources, failed))
 }
 
 impl Clipboard {
