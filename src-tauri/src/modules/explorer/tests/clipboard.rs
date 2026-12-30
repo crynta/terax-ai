@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn native_clipboard_requires_host_paths() {
+    let host = std::env::temp_dir()
+        .join("host.txt")
+        .to_string_lossy()
+        .into_owned();
+    let paths = vec![
+        host.clone(),
+        "relative.txt".into(),
+        #[cfg(windows)]
+        "/mnt/c/workspace.txt".into(),
+    ];
+    let (sources, failed) = native_clipboard(paths.clone()).unwrap();
+    assert_eq!(sources, [host]);
+    let failures = failed.iter().map(|f| f.source.as_str()).collect::<Vec<_>>();
+    assert_eq!(failures, paths[1..]);
+    assert!(native_clipboard(vec![String::new(); MAX_COPY_SOURCES + 1]).is_err());
+}
+
+#[test]
 fn paste_reads_current_contents_and_keeps_valid_items_in_a_partial_batch() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

@@ -567,7 +567,7 @@ pub async fn explorer_paste(
             }
             clipboard.resolve()
         } else {
-            (os_paths, Vec::new())
+            native_clipboard(os_paths)?
         };
         let mut result = if sources.is_empty() {
             CopyResult::default()
@@ -681,6 +681,26 @@ fn clipboard_entry(resolved: &Path, root: &Path) -> Result<String, String> {
     let filename = resolved.file_name().ok_or("clipboard entry has no name")?;
     let resolved = canonical.join(filename);
     Ok(to_canon(resolved))
+}
+
+fn native_clipboard(paths: Vec<String>) -> Result<(Vec<String>, Vec<CopyFailure>), String> {
+    if paths.len() > MAX_COPY_SOURCES {
+        return Err(format!("copy at most {MAX_COPY_SOURCES} items at a time"));
+    }
+    // A clipboard path belongs to the host, even when pasting into WSL.
+    let mut sources = Vec::new();
+    let mut failed = Vec::new();
+    for source in paths {
+        if Path::new(&source).is_absolute() {
+            sources.push(source);
+        } else {
+            failed.push(CopyFailure {
+                source,
+                message: "copy source must be absolute".into(),
+            });
+        }
+    }
+    Ok((sources, failed))
 }
 
 impl Clipboard {
