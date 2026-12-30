@@ -76,6 +76,20 @@ Dictation uses the microphone only between the person's start and stop. Recordin
 
 In a terminal with Claude in front, Terax opens no microphone. It reads Claude's voice settings and key without writing them, and repeats that key into the terminal, so Claude records and sends the audio under the person's Claude account. The key is let go before any other input is queued, and when a permission or question opens, Claude leaves the foreground, the terminal closes or ten minutes pass.
 
+### Bedrock profile credentials
+
+The [Bedrock profile option](ai-subsystem.md#amazon-bedrock) stores the
+profile name, Region and model settings. Rust reads existing credentials
+directly from the host user's AWS files. It ignores environment
+credentials, AWS path and endpoint overrides, and never runs a credential
+process. The webview receives no AWS keys or session tokens.
+
+Only a saved Bedrock endpoint can request signing. The general HTTP
+proxy has no signing option. The native client requires the exact
+regional HTTPS endpoint, pins public IPs, skips proxies and refuses
+redirects. HTTP failures omit the response body because it can quote
+signed request headers.
+
 ## OSC trust gating
 
 The terminal parses OSC sequences from the PTY byte stream:

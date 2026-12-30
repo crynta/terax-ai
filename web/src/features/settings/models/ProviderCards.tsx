@@ -5,7 +5,7 @@ import type {
 import type { EndpointEdit } from "@/core/settingsBindings";
 import { Icon } from "@/ui/Icon";
 import { ArrowUpRight01Icon, ChevronDown } from "@hugeicons/core-free-icons";
-import type { ProviderInfo } from "@/features/chat";
+import { endpointConfigured, type ProviderInfo } from "@/features/chat";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createSignal, Show, untrack } from "solid-js";
 import { useSettings } from "../form";
@@ -178,7 +178,11 @@ export function EndpointCard(props: {
   busy: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(
-    untrack(() => !props.endpoint.baseURL.trim()),
+    untrack(() =>
+      props.endpoint.bedrock
+        ? !endpointConfigured(props.endpoint)
+        : !props.endpoint.baseURL.trim(),
+    ),
   );
   const test = useEndpointTest();
   return (
@@ -198,7 +202,8 @@ export function EndpointCard(props: {
           />
           <ProviderIcon provider="openai-compatible" size={15} />
           <span class="truncate text-[12.5px] font-medium">
-            {props.endpoint.name || "OpenAI Compatible"}
+            {props.endpoint.name ||
+              (props.endpoint.bedrock ? "Amazon Bedrock" : "OpenAI Compatible")}
           </span>
           <Show when={props.endpoint.modelId.trim()}>
             <span class="truncate font-mono text-[10.5px] text-muted-foreground">
@@ -206,9 +211,7 @@ export function EndpointCard(props: {
             </span>
           </Show>
           <Show
-            when={
-              props.endpoint.baseURL.trim() && props.endpoint.modelId.trim()
-            }
+            when={!props.endpoint.bedrock && endpointConfigured(props.endpoint)}
           >
             <Connected />
           </Show>
@@ -230,17 +233,53 @@ export function EndpointCard(props: {
               class="h-8 flex-1 text-[12px] md:text-[12px]"
             />
           </FieldRow>
-          <EndpointUrl
-            value={props.endpoint.baseURL}
-            placeholder="https://api.example.com/v1"
-            save={(baseURL) => props.save({ kind: "baseURL", value: baseURL })}
-            test={test}
-          />
+          <Show
+            when={props.endpoint.bedrock}
+            fallback={
+              <EndpointUrl
+                value={props.endpoint.baseURL}
+                placeholder="https://api.example.com/v1"
+                save={(baseURL) =>
+                  props.save({ kind: "baseURL", value: baseURL })
+                }
+                test={test}
+              />
+            }
+          >
+            {(aws) => (
+              <>
+                <p class="text-[11px] text-muted-foreground">
+                  Use a local AWS profile with keys in ~/.aws/credentials or
+                  ~/.aws/config. SSO and role profiles are unsupported.
+                </p>
+                <FieldRow label="AWS profile">
+                  <ModelInput
+                    label="AWS profile"
+                    value={aws().profile}
+                    placeholder="work"
+                    save={(value) => props.save({ kind: "awsProfile", value })}
+                  />
+                </FieldRow>
+                <FieldRow label="AWS Region">
+                  <ModelInput
+                    label="AWS Region"
+                    value={aws().region}
+                    placeholder="us-east-1"
+                    save={(value) => props.save({ kind: "awsRegion", value })}
+                  />
+                </FieldRow>
+              </>
+            )}
+          </Show>
           <FieldRow label="Model ID">
             <ModelInput
               label="Model ID"
               value={props.endpoint.modelId}
-              placeholder="gpt-4o, qwen3-max, glm-4.6, …"
+              placeholder={
+                props.endpoint.bedrock
+                  ? "openai.gpt-oss-20b-1:0"
+                  : "gpt-4o, qwen3-max, glm-4.6, …"
+              }
               save={(modelId) =>
                 props.save({ kind: "modelId", value: modelId })
               }
@@ -266,15 +305,17 @@ export function EndpointCard(props: {
               <span class="text-[10.5px] text-muted-foreground">tokens</span>
             </div>
           </FieldRow>
-          <FieldRow label="API key">
-            <KeyEditor
-              masked={props.credential.masked}
-              save={props.credential.save}
-              clear={props.credential.clear}
-              busy={props.busy}
-            />
-          </FieldRow>
-          <EndpointTestStatus test={test} />
+          <Show when={!props.endpoint.bedrock}>
+            <FieldRow label="API key">
+              <KeyEditor
+                masked={props.credential.masked}
+                save={props.credential.save}
+                clear={props.credential.clear}
+                busy={props.busy}
+              />
+            </FieldRow>
+            <EndpointTestStatus test={test} />
+          </Show>
         </div>
       </Show>
     </div>

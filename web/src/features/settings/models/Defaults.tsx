@@ -3,6 +3,7 @@ import { shortcutLabel } from "@/features/shortcuts";
 import {
   compatModelIdForEndpoint,
   DEFAULT_MODEL_ID,
+  endpointConfigured,
   getAutocompleteEligibleModels,
   getCompatModelInfo,
   getPickerModels,
@@ -99,7 +100,7 @@ export function Defaults(props: { configured: ReadonlySet<ProviderId> }) {
   );
   const compatible = createMemo(() =>
     endpoints()
-      .filter((endpoint) => endpoint.baseURL.trim() && endpoint.modelId.trim())
+      .filter(endpointConfigured)
       .map((endpoint) =>
         getCompatModelInfo(compatModelIdForEndpoint(endpoint.id), endpoints()),
       ),

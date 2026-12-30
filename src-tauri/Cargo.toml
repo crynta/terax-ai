@@ -1,6 +1,6 @@
 [package]
 name = "terax"
-version = "1.0.2"
+version = "1.1.1"
 description = "Terax — an open-source AI-native terminal emulator"
 authors = ["crynta"]
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ default-members = [".", "crates/terax-ai", "crates/terax-cli", "crates/terax-con
 resolver = "2"
 
 [workspace.package]
-version = "1.0.2"
+version = "1.1.1"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -95,6 +95,9 @@ reqwest = { version = "0.13", default-features = false, features = [
 	"stream",
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+aws-credential-types = "1.4"
+aws-runtime = "1.12"
+aws-sigv4 = "1.8"
 bytes = "1"
 base64 = "0.23"
 sha2 = "0.10"
@@ -102,7 +105,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 notify = "9.0.0"
-tokio = { version = "1", default-features = false, features = ["macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = ["fs", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
 trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 which = "8.0.4"

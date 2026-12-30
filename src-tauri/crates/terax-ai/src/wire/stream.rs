@@ -12,6 +12,8 @@ const MAX_STREAM_BYTES: usize = 32 * 1024 * 1024;
 pub struct Decoder {
     protocol: Protocol,
     is_xai: bool,
+    bedrock: bool,
+    gpt_oss: Option<ReasoningPrefix>,
     last_xai_reasoning: Option<(Option<String>, String)>,
     sse: Sse,
     parts: Vec<Value>,
@@ -34,11 +36,61 @@ struct Call {
     metadata: Option<Value>,
 }
 
+// Bedrock GPT-OSS can put several reasoning blocks at the start of content.
+// Once answer text starts, tags are ordinary text.
+#[derive(Default)]
+struct ReasoningPrefix {
+    pending: String,
+    whitespace: usize,
+    inside: bool,
+    seen: bool,
+}
+
+impl ReasoningPrefix {
+    fn push(&mut self, text: &str) -> Option<String> {
+        const OPEN: &str = "<reasoning>";
+        const CLOSE: &str = "</reasoning>";
+        self.pending.push_str(text);
+        let mut start = 0;
+        loop {
+            if self.inside {
+                let Some(end) = self.pending[start..].find(CLOSE) else {
+                    let keep = self
+                        .pending
+                        .rfind('<')
+                        .filter(|&i| CLOSE.starts_with(&self.pending[i..]))
+                        .unwrap_or(self.pending.len());
+                    self.pending.drain(..keep);
+                    return None;
+                };
+                start += end + CLOSE.len();
+                self.inside = false;
+                self.seen = true;
+            }
+            let content = self.pending[start + self.whitespace..].trim_start();
+            if content.len() < OPEN.len() && OPEN.starts_with(content) {
+                self.whitespace = self.pending.len() - start - content.len();
+                self.pending.drain(..start);
+                return None;
+            }
+            if !content.starts_with(OPEN) {
+                self.pending.drain(..start);
+                return Some(std::mem::take(&mut self.pending));
+            }
+            start = self.pending.len() - content.len() + OPEN.len();
+            self.whitespace = 0;
+            self.inside = true;
+        }
+    }
+}
+
 impl Decoder {
     pub fn new(protocol: Protocol) -> Self {
         Self {
             protocol,
             is_xai: false,
+            bedrock: false,
+            gpt_oss: None,
             last_xai_reasoning: None,
             sse: Sse::default(),
             parts: Vec::new(),
@@ -55,8 +107,12 @@ impl Decoder {
     }
 
     pub fn for_target(target: &ModelTarget) -> Self {
+        let bedrock = target.bedrock.is_some();
         Self {
             is_xai: target.provider == "xai",
+            bedrock,
+            gpt_oss: (bedrock && target.model_id.contains("openai.gpt-oss-"))
+                .then(ReasoningPrefix::default),
             ..Self::new(target.protocol)
         }
     }
@@ -106,7 +162,8 @@ impl Decoder {
         if self.closed {
             return events;
         }
-        if matches!(self.protocol, Protocol::Chat | Protocol::Gemini)
+        if !self.bedrock
+            && matches!(self.protocol, Protocol::Chat | Protocol::Gemini)
             && let Some(reason) = self.finish_reason.take()
             && self.sse.at_boundary()
         {
@@ -128,6 +185,9 @@ impl Decoder {
     }
 
     fn frame(&mut self, frame: Frame, events: &mut Vec<WireEvent>) -> Result<(), WireError> {
+        if self.bedrock && frame.event == "error" {
+            return Err(WireError("Bedrock reported a stream error".into()));
+        }
         if frame.data.trim() == "[DONE]" {
             return match self.protocol {
                 Protocol::Chat | Protocol::Gemini => {
@@ -662,6 +722,12 @@ impl Decoder {
             return Ok(());
         };
         let delta = &choice["delta"];
+        if self.bedrock
+            && (self.finish_reason.is_some()
+                || delta.get("role").is_some_and(|role| role != "assistant"))
+        {
+            return Err(malformed("Bedrock assistant delta"));
+        }
         let details = delta["reasoning_details"]
             .as_array()
             .filter(|details| !details.is_empty());
@@ -689,12 +755,35 @@ impl Decoder {
         };
         self.text((0, 0), reasoning, true, metadata, events);
         if let Some(text) = delta["content"].as_str() {
-            self.text((0, 1), text, false, None, events);
+            if let Some(prefix) = &mut self.gpt_oss {
+                if let Some(answer) = prefix.push(text) {
+                    self.gpt_oss = None;
+                    self.text((0, 1), &answer, false, None, events);
+                }
+            } else {
+                self.text((0, 1), text, false, None, events);
+            }
         }
         for tool in array(&delta["tool_calls"]) {
             let index = number(tool, "index")?;
             let function = &tool["function"];
-            if !self.calls.contains_key(&index) {
+            if self.bedrock
+                && (!function.is_object()
+                    || tool.get("type").is_some_and(|kind| kind != "function")
+                    || function
+                        .get("arguments")
+                        .is_some_and(|value| !value.is_string()))
+            {
+                return Err(malformed("Bedrock tool fragment"));
+            }
+            if let Some(call) = self.calls.get(&index) {
+                if self.bedrock
+                    && (tool.get("id").is_some_and(|id| id != &call.id)
+                        || function.get("name").is_some_and(|name| name != &call.name))
+                {
+                    return Err(malformed("Bedrock tool identity"));
+                }
+            } else {
                 self.start_call(
                     index,
                     string(tool, "id")?,
@@ -708,6 +797,31 @@ impl Decoder {
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
+            if self.bedrock {
+                match reason {
+                    "tool_calls" if !self.calls.is_empty() => {}
+                    "stop" if self.calls.is_empty() => {}
+                    "length" => {
+                        return Err(WireError(
+                            "Bedrock reached the response length limit".into(),
+                        ));
+                    }
+                    "content_filter" => {
+                        return Err(WireError("Bedrock filtered the response".into()));
+                    }
+                    _ => return Err(malformed("Bedrock finish reason")),
+                }
+                if let Some(prefix) = self.gpt_oss.take() {
+                    if prefix.inside
+                        || (prefix.seen
+                            && self.calls.is_empty()
+                            && prefix.pending.trim().is_empty())
+                    {
+                        return Err(WireError("Bedrock ended during reasoning".into()));
+                    }
+                    self.text((0, 1), &prefix.pending, false, None, events);
+                }
+            }
             self.finish_reason = Some(normalize_finish(reason).into());
         }
         Ok(())

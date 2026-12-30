@@ -1,6 +1,7 @@
 export {
   compatModelIdForEndpoint,
   DEFAULT_MODEL_ID,
+  endpointConfigured,
   getAutocompleteEligibleModels,
   getCompatModelInfo,
   getPickerModels,

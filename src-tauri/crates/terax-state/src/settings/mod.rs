@@ -25,7 +25,17 @@ pub struct SettingsPatch(pub Map<String, Value>);
 
 impl<'de> Deserialize<'de> for SettingsPatch {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Map::deserialize(deserializer).map(Self)
+        let patch = Map::deserialize(deserializer)?;
+        if patch
+            .get("customEndpoints")
+            .and_then(Value::as_array)
+            .is_some_and(|endpoints| endpoints.iter().any(|ep| !ep["bedrock"].is_null()))
+        {
+            return Err(serde::de::Error::custom(
+                "Add AWS profiles in Models and keys",
+            ));
+        }
+        Ok(Self(patch))
     }
 }
 
@@ -300,6 +310,7 @@ impl Settings {
                 base_url: self.openai_compatible_base_url.clone(),
                 model_id: self.openai_compatible_model_id.clone(),
                 context_limit: self.openai_compatible_context_limit,
+                bedrock: None,
             });
         }
         self.repair_model_lists();
@@ -312,7 +323,7 @@ impl Settings {
         self.default_model_id = self
             .default_model_id
             .strip_prefix("compat-")
-            .and_then(|_| self.custom_endpoints.first())
+            .and_then(|_| self.custom_endpoints.iter().find(|ep| ep.bedrock.is_none()))
             .map(|endpoint| format!("compat-{}", endpoint.id))
             .unwrap_or_else(|| Self::default().default_model_id);
     }
@@ -457,6 +468,9 @@ fn custom_endpoints(value: Value) -> Result<Vec<CustomEndpoint>, String> {
     for endpoint in &endpoints {
         if endpoint.id.trim().is_empty() || !ids.insert(&endpoint.id) {
             return Err("Custom endpoint IDs must be unique and nonempty".into());
+        }
+        if endpoint.bedrock.is_some() && !endpoint.base_url.is_empty() {
+            return Err("Bedrock uses a fixed regional endpoint".into());
         }
         if !valid_context_limit(endpoint.context_limit) {
             return Err(format!(

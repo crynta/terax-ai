@@ -152,6 +152,20 @@ Get Terax for macOS, Windows and Linux on [terax.app](https://terax.app/#downloa
 2. Pick a provider and paste your API key. For local inference, point Terax at your LM Studio / MLX / Ollama endpoint.
 3. Keys are kept in the macOS Keychain or the Windows Credential Manager. On Linux they are in a file that only your user can read.
 
+### Amazon Bedrock
+
+In **Models and keys**, choose **Add provider > Amazon Bedrock**. Enter
+the name of an existing AWS profile, a commercial AWS Region and a
+model ID supported by [Bedrock Runtime Chat Completions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html).
+For example, try `openai.gpt-oss-20b-1:0` in `us-east-1` if your profile
+has access. Select the saved model for chat or code completion.
+
+Enter only the profile name in Terax. The desktop app reads the keys
+and optional session token from `~/.aws/credentials` or `~/.aws/config`.
+SSO, role and process profiles are unsupported. For a Bedrock API key,
+use **OpenAI Compatible** with the regional base URL instead.
+See [Bedrock setup](docs/architecture/ai-subsystem.md#amazon-bedrock).
+
 ## Build from source
 
 **Prerequisites**

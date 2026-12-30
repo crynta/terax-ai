@@ -712,6 +712,11 @@ export type BackgroundProcInfo_Serialize = {
 	exit_code: number | null,
 };
 
+export type BedrockProfile = {
+	profile: string,
+	region: string,
+};
+
 export type BranchCreated = {
 	name: string,
 	commit: string,
@@ -994,12 +999,24 @@ export type CurrentTool_Serialize = {
 	startedAt: number,
 };
 
-export type CustomEndpoint = {
+export type CustomEndpoint = CustomEndpoint_Serialize | CustomEndpoint_Deserialize;
+
+export type CustomEndpoint_Deserialize = {
 	id: string,
 	name: string,
 	baseURL: string,
 	modelId: string,
 	contextLimit: number | null,
+	bedrock?: BedrockProfile | null,
+};
+
+export type CustomEndpoint_Serialize = {
+	id: string,
+	name: string,
+	baseURL: string,
+	modelId: string,
+	contextLimit: number | null,
+	bedrock?: BedrockProfile,
 };
 
 export type Delivery = "queued" | "sent" | "acknowledged" | "failed";
@@ -3474,7 +3491,7 @@ export type SettingsPatchFields_Deserialize = {
 	openaiCompatibleBaseURL?: string,
 	openaiCompatibleModelId?: string,
 	openaiCompatibleContextLimit?: number,
-	customEndpoints?: CustomEndpoint[],
+	customEndpoints?: CustomEndpoint_Deserialize[],
 	openrouterModelId?: string,
 	sttProvider?: SttProvider,
 	groqSttModel?: string,
@@ -3547,7 +3564,7 @@ export type SettingsPatchFields_Serialize = {
 	openaiCompatibleBaseURL?: string,
 	openaiCompatibleModelId?: string,
 	openaiCompatibleContextLimit?: number,
-	customEndpoints?: CustomEndpoint[],
+	customEndpoints?: CustomEndpoint_Serialize[],
 	openrouterModelId?: string,
 	sttProvider?: SttProvider,
 	groqSttModel?: string,
@@ -3643,7 +3660,7 @@ export type Settings_Deserialize = {
 	openaiCompatibleBaseURL: string,
 	openaiCompatibleModelId: string,
 	openaiCompatibleContextLimit: number | null,
-	customEndpoints: CustomEndpoint[],
+	customEndpoints: CustomEndpoint_Deserialize[],
 	openrouterModelId: string,
 	sttProvider: SttProvider,
 	groqSttModel: string,
@@ -3717,7 +3734,7 @@ export type Settings_Serialize = {
 	openaiCompatibleBaseURL: string,
 	openaiCompatibleModelId: string,
 	openaiCompatibleContextLimit: number | null,
-	customEndpoints: CustomEndpoint[],
+	customEndpoints: CustomEndpoint_Serialize[],
 	openrouterModelId: string,
 	sttProvider: SttProvider,
 	groqSttModel: string,

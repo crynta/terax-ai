@@ -20,6 +20,14 @@ async fn retries_resolver_failures_only_before_validated_requests() {
     }
 }
 
+#[tokio::test]
+async fn bedrock_does_not_relay_aws_authentication_details() {
+    let response =
+        || tauri::http::Response::new(r#"{"message":"x-amz-security-token: example"}"#).into();
+    assert!(error_body(Profile::Bedrock, response()).await.is_null());
+    assert!(error_body(Profile::Provider, response()).await["message"].is_string());
+}
+
 #[test]
 fn only_explicit_missing_response_codes_trigger_history_replay() {
     use serde_json::json;

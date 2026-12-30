@@ -1541,6 +1541,41 @@ pub struct CustomEndpoint {
     pub base_url: String,
     pub model_id: String,
     pub context_limit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock: Option<BedrockProfile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct BedrockProfile {
+    pub profile: String,
+    pub region: String,
+}
+
+impl BedrockProfile {
+    pub fn base_url(&self) -> Result<String, WireError> {
+        if self.profile.trim().is_empty() {
+            return Err(WireError("Enter an AWS profile name for Bedrock".into()));
+        }
+        let mut parts = self.region.split('-');
+        if !matches!(
+            parts.next(),
+            Some("us" | "ca" | "eu" | "ap" | "sa" | "af" | "me" | "il" | "mx")
+        ) || !parts.next().is_some_and(|s| {
+            (2..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+        }) || !parts
+            .next()
+            .is_some_and(|s| matches!(s.as_bytes(), [b'1'..=b'9'] | [b'1'..=b'9', b'0'..=b'9']))
+            || parts.next().is_some()
+        {
+            return Err(WireError(
+                "Enter a commercial AWS Region such as us-east-1".into(),
+            ));
+        }
+        Ok(format!(
+            "https://bedrock-runtime.{}.amazonaws.com/openai/v1",
+            self.region
+        ))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1553,6 +1588,7 @@ pub struct ModelTarget {
     pub context_limit: u64,
     pub keeps_reasoning: bool,
     pub supports_temperature: bool,
+    pub(crate) bedrock: Option<BedrockProfile>,
     pub(crate) base_url: String,
 }
 
@@ -1579,16 +1615,27 @@ pub fn resolve_model(model_id: &str, settings: &ModelSettings) -> Result<ModelTa
             .iter()
             .find(|ep| ep.id == endpoint_id)
             .ok_or_else(|| WireError("Custom endpoint was not found".into()))?;
+        let base_url = match &endpoint.bedrock {
+            Some(aws) if endpoint.base_url.is_empty() => aws.base_url()?,
+            Some(_) => return Err(WireError("Bedrock does not accept a custom URL".into())),
+            None => endpoint.base_url.clone(),
+        };
         let mut target = resolve_model(
             "openai-compatible-custom",
             &ModelSettings {
-                openai_compatible_base_url: Some(endpoint.base_url.clone()),
+                openai_compatible_base_url: Some(base_url),
                 openai_compatible_model_id: Some(endpoint.model_id.clone()),
                 ..ModelSettings::default()
             },
         )?;
         target.context_limit = endpoint.context_limit;
-        target.keyring_account = Some(format!("compat-{endpoint_id}-api-key"));
+        if let Some(aws) = &endpoint.bedrock {
+            target.provider = "bedrock";
+            target.keyring_account = None;
+            target.bedrock = Some(aws.clone());
+        } else {
+            target.keyring_account = Some(format!("compat-{endpoint_id}-api-key"));
+        }
         return Ok(target);
     }
     let model = MODELS
@@ -1603,6 +1650,9 @@ pub fn resolve_completion_model(
     model_id: &str,
     settings: &ModelSettings,
 ) -> Result<ModelTarget, WireError> {
+    if provider == "openai-compatible" && model_id.starts_with("compat-") {
+        return resolve_model(model_id, settings);
+    }
     let model = MODELS
         .iter()
         .filter(|model| model.provider == provider)
@@ -1722,6 +1772,7 @@ fn target_for_model(
                 "openrouter" | "openai-compatible" | "lmstudio" | "mlx" | "ollama"
             ),
         supports_temperature: model.supports_temperature,
+        bedrock: None,
         base_url: base_url.to_owned(),
     })
 }

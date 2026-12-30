@@ -12,6 +12,7 @@ use tauri::ipc::{InvokeBody, JavaScriptChannelId, Request, Response};
 use tauri::{State, WebviewWindow};
 use terax_ai::runtime::RequestError;
 
+mod bedrock;
 mod clients;
 mod ip;
 mod stream;
@@ -326,7 +327,11 @@ fn provider_message(body: &serde_json::Value, secrets: &[String]) -> Option<Stri
     (!line.is_empty()).then_some(line)
 }
 
-async fn error_body(mut response: reqwest::Response) -> serde_json::Value {
+async fn error_body(profile: Profile, mut response: reqwest::Response) -> serde_json::Value {
+    // AWS errors can quote signed headers and the canonical request.
+    if profile == Profile::Bedrock {
+        return serde_json::Value::Null;
+    }
     const MAX_ERROR_BYTES: usize = 8 * 1024;
     let read = async {
         let mut body = Vec::new();
@@ -372,10 +377,18 @@ impl terax_ai::runtime::Transport for ProviderTransport {
         use terax_ai::runtime::Body;
         Box::pin(async move {
             let has_previous_response = request.body["previous_response_id"].is_string();
-            let body = serde_json::to_vec(&request.body).map_err(|e| permanent(e.to_string()))?;
+            let body = Bytes::from(
+                serde_json::to_vec(&request.body).map_err(|e| permanent(e.to_string()))?,
+            );
             if body.len() > MAX_REQUEST_BYTES {
                 return Err(permanent("provider request exceeds size limit".into()));
             }
+            let profile = if request.bedrock.is_some() {
+                bedrock::validate(&request)?;
+                Profile::Bedrock
+            } else {
+                Profile::Provider
+            };
             let secrets: Vec<String> = ["authorization", "x-api-key", "x-goog-api-key"]
                 .iter()
                 .filter_map(|name| request.headers.get(*name))
@@ -385,22 +398,25 @@ impl terax_ai::runtime::Transport for ProviderTransport {
             if let Some((name, value)) = opencode_session(&request.url) {
                 headers.insert(name.into(), value.into());
             }
-            let req = guarded_request(
-                Profile::Provider,
+            let mut req = guarded_request(
+                profile,
                 &request.url,
                 "POST",
                 request.allow_private,
                 Some(headers),
-                Some(body.into()),
+                Some(body.clone()),
             )
             .await?;
+            if let Some(aws) = &request.bedrock {
+                req = req.headers(bedrock::headers(aws, &request.url, &body).await?);
+            }
             let response = req.send().await.map_err(|e| RequestError {
                 retryable: e.is_connect() || e.is_timeout(),
                 ..permanent(e.without_url().to_string())
             })?;
             let status = response.status();
             if !status.is_success() {
-                let body = error_body(response).await;
+                let body = error_body(profile, response).await;
                 let message = match provider_message(&body, &secrets) {
                     Some(reason) => format!("{reason} (HTTP {})", status.as_u16()),
                     None => format!("provider returned HTTP {status}"),

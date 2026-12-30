@@ -2,6 +2,7 @@ import type { Settings_Serialize } from "@/core/commands";
 import { listenProviderKeysChanged } from "@/core/providerKeys";
 import { commands } from "@/core/settingsBindings";
 import {
+  endpointConfigured,
   KEYRING_SERVICE,
   PROVIDERS,
   type ProviderId,
@@ -57,7 +58,7 @@ export function providerAvailability(
       (prefs.mlxBaseURL?.trim() && prefs.mlxModelId?.trim()) ||
       (prefs.openaiCompatibleBaseURL?.trim() &&
         prefs.openaiCompatibleModelId?.trim()) ||
-      prefs.customEndpoints?.some((e) => e.baseURL.trim() && e.modelId.trim())
+      prefs.customEndpoints?.some(endpointConfigured)
     );
   }
   return {

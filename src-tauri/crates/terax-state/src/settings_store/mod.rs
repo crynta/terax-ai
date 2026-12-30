@@ -11,7 +11,8 @@ use specta::Type;
 use tempfile::NamedTempFile;
 
 use crate::settings::{
-    CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, Welcome, SCHEMA_VERSION,
+    BedrockProfile, CustomEndpoint, EndpointEdit, FieldErrors, LspActivation, Settings, Welcome,
+    SCHEMA_VERSION,
 };
 use crate::themes::{validate_theme, Theme};
 use crate::Change;
@@ -166,13 +167,24 @@ impl SettingsStore {
             let mut endpoints = settings.custom_endpoints.clone();
             let mut patch = Map::new();
             match edit {
-                EndpointEdit::Add => endpoints.push(CustomEndpoint {
-                    id,
-                    name: String::new(),
-                    base_url: String::new(),
-                    model_id: String::new(),
-                    context_limit: 128_000.0,
-                }),
+                EndpointEdit::Add | EndpointEdit::AddBedrock => {
+                    let bedrock = matches!(edit, EndpointEdit::AddBedrock);
+                    endpoints.push(CustomEndpoint {
+                        id,
+                        name: if bedrock {
+                            "Amazon Bedrock".into()
+                        } else {
+                            String::new()
+                        },
+                        base_url: String::new(),
+                        model_id: String::new(),
+                        context_limit: 128_000.0,
+                        bedrock: bedrock.then(|| BedrockProfile {
+                            profile: String::new(),
+                            region: "us-east-1".into(),
+                        }),
+                    });
+                }
                 EndpointEdit::Remove => {
                     endpoints.retain(|e| e.id != id);
                     if settings.autocomplete_provider
@@ -181,7 +193,7 @@ impl SettingsStore {
                     {
                         if let Some(next) = endpoints
                             .iter()
-                            .find(|endpoint| !endpoint.model_id.is_empty())
+                            .find(|ep| ep.bedrock.is_none() && !ep.model_id.is_empty())
                         {
                             patch.insert(
                                 "autocompleteModelId".into(),
@@ -207,12 +219,23 @@ impl SettingsStore {
                             "The endpoint was removed".into(),
                         )])
                     })?;
-                    match field {
-                        EndpointEdit::Name(value) => endpoint.name = value,
-                        EndpointEdit::BaseUrl(value) => endpoint.base_url = value,
-                        EndpointEdit::ModelId(value) => endpoint.model_id = value,
-                        EndpointEdit::ContextLimit(value) => endpoint.context_limit = value,
-                        EndpointEdit::Add | EndpointEdit::Remove => unreachable!(),
+                    match (field, &mut endpoint.bedrock) {
+                        (EndpointEdit::Name(value), _) => endpoint.name = value,
+                        (EndpointEdit::BaseUrl(value), None) => endpoint.base_url = value,
+                        (EndpointEdit::AwsProfile(value), Some(aws)) => {
+                            aws.profile = value.trim().into()
+                        }
+                        (EndpointEdit::AwsRegion(value), Some(aws)) => {
+                            aws.region = value.trim().into()
+                        }
+                        (EndpointEdit::ModelId(value), _) => endpoint.model_id = value,
+                        (EndpointEdit::ContextLimit(value), _) => endpoint.context_limit = value,
+                        _ => {
+                            return Err(FieldErrors::from([(
+                                "customEndpoints".into(),
+                                "This field does not apply to the provider".into(),
+                            )]))
+                        }
                     }
                 }
             }

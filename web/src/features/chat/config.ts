@@ -1,6 +1,8 @@
+import type { CustomEndpoint as SettingsEndpoint } from "@/core/commands";
 import type { ProviderId } from "./providers";
 
 export {
+  endpointConfigured,
   getProvider,
   KEYRING_SERVICE,
   PROVIDERS,
@@ -10,11 +12,7 @@ export {
   providerSupportsKey,
 } from "./providers";
 
-export type CustomEndpoint = {
-  id: string;
-  name: string;
-  baseURL: string;
-  modelId: string;
+export type CustomEndpoint = Omit<SettingsEndpoint, "contextLimit"> & {
   contextLimit: number;
 };
 
@@ -784,7 +782,7 @@ export function getCompatModelInfo(
     label: ep?.modelId || name,
     hint: name,
     description: ep
-      ? `${name} — ${ep.baseURL}`
+      ? `${name} (${ep.bedrock?.region ?? ep.baseURL})`
       : "Custom OpenAI-compatible endpoint",
     capabilities: { intelligence: 3, speed: 3, cost: 3 },
   };

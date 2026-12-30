@@ -1,3 +1,5 @@
+mod bedrock;
+
 use std::{collections::VecDeque, sync::Mutex};
 
 use bytes::Bytes;

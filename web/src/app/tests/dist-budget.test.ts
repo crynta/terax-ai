@@ -232,6 +232,22 @@ describe("built startup graph", () => {
     });
   }
 
+  it("checks provider availability without loading the chat model catalog", () => {
+    const { trace } = analyzeDist(outDir, ["index.html"])["index.html"];
+    const assets = join(outDir, "assets");
+    const catalog = readdirSync(assets).filter((file) => {
+      if (!file.endsWith(".js.map")) return false;
+      const map = JSON.parse(readFileSync(join(assets, file), "utf8"));
+      return map.sources.some((path: string) =>
+        path.endsWith("/features/chat/config.ts"),
+      );
+    });
+    expect(catalog.length).toBeGreaterThan(0);
+    for (const file of catalog) {
+      expect(trace.files.has(`assets/${file.slice(0, -4)}`), file).toBe(false);
+    }
+  });
+
   it("emits Catppuccin SVG images separately without their bodies in JavaScript", () => {
     const assets = join(outDir, "assets");
     const directory = readdirSync(assets).find((file) =>
