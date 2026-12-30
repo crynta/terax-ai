@@ -33,6 +33,12 @@ fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
             })
             .unwrap();
         let (frame, _) = model.metadata().unwrap();
+        let frame = serde_json::to_value(MetadataTrailer {
+            state: &frame,
+            event_start: 0,
+            events: Vec::new(),
+        })
+        .unwrap();
         assert_eq!(frame["selectionSeq"], 2);
         assert_eq!(
             frame["selection"],
@@ -51,6 +57,49 @@ fn selection_frames_keep_the_drag_anchor_and_copy_in_reading_order() {
             .unwrap();
         assert_eq!(copied.as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn metadata_trailer_keeps_marker_coordinates_and_empty_state_on_the_wire() {
+    let mut model = NativeModel::new(10, 3, None, true).unwrap();
+    model.terminal.write(b"\x1b]133;A\x07abcd\x1b]133;C\x07ef");
+    let markers = model.terminal.marker_positions();
+    assert_eq!(markers.len(), 2);
+    let (state, pending) = model.metadata().unwrap();
+    assert!(!pending);
+    let mut expected = json!({
+        "ansiModes": [12],
+        "cursorColumn": 6,
+        "cursorLine": 0,
+        "history": 0,
+        "kittyFlags": 0,
+        "markers": [
+            {"column": 0, "id": markers[0].0, "line": 0},
+            {"column": 4, "id": markers[1].0, "line": 0}
+        ],
+        "modes": [7, 25, 1007],
+        "offset": 0,
+        "origin": 0,
+        "search": {
+            "active": false, "complete": true, "generation": 0,
+            "pending": false, "selectedIndex": -1, "totalMatches": 0
+        },
+        "searchMatches": [],
+        "selection": null,
+        "selectionSeq": 0
+    });
+    assert_eq!(
+        serde_json::to_vec(&state).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    let trailer = MetadataTrailer {
+        state: &state,
+        event_start: 7,
+        events: Vec::new(),
+    };
+    expected["eventStart"] = json!(7);
+    expected["events"] = json!([]);
+    assert_eq!(serde_json::to_value(trailer).unwrap(), expected);
 }
 
 #[test]
