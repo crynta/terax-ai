@@ -16,15 +16,32 @@ export class NativeTerminalInitializationError extends Error {
   }
 }
 
+export function hasRetainedTerminal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : error;
+  return message === "This pane still has a native terminal";
+}
+
 export async function initializeTerminalCore(
   preferred: TerminalCoreKind,
   initialize: (kind: TerminalCoreKind) => Promise<void>,
   isCurrent: () => boolean,
-  onFallback: (error: NativeTerminalInitializationError) => void,
+  onFallback: (reason: NativeTerminalInitializationError | "retained") => void,
 ): Promise<void> {
   try {
     await initialize(preferred);
   } catch (error) {
+    // A native PTY owns its model. Only its original core can resume it.
+    if (preferred === "adapted" && hasRetainedTerminal(error)) {
+      if (!isCurrent()) return;
+      onFallback("retained");
+      try {
+        await initialize("native");
+      } catch (failure) {
+        if (failure instanceof NativeTerminalInitializationError) throw error;
+        throw failure;
+      }
+      return;
+    }
     if (
       preferred !== "native" ||
       !(error instanceof NativeTerminalInitializationError)

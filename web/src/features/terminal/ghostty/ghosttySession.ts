@@ -47,6 +47,7 @@ import {
 import { getWebGpuTerminalRuntime } from "./gpu/WebGpuTerminalRuntime";
 import { WebGpuTerminalSurface } from "./gpu/WebGpuTerminalSurface";
 import {
+  hasRetainedTerminal,
   initializeTerminalCore,
   NativeTerminalInitializationError,
 } from "./initializeTerminalCore";
@@ -617,10 +618,11 @@ function initializeSession(session: GhosttySession): Promise<void> {
         (kind) => initializeSessionGeneration(session, generation, kind),
         () => !session.disposed && generation === session.generation,
         (error) => {
-          session.nativeInitFailed = true;
+          session.nativeInitFailed = error !== "retained";
           disposeSessionPresentation(session);
           session.rendererError = null;
           session.callbacks.onError?.(null);
+          if (error === "retained") return;
           console.warn(
             `[terax] Native terminal initialization failed for pane ${session.leafId}; using adapted WASM:`,
             error.message,
@@ -631,7 +633,13 @@ function initializeSession(session: GhosttySession): Promise<void> {
       session.cancelFocusRetry?.();
       session.shellExited = session.pty === null;
       if (!session.pty) disposeSessionPresentation(session);
-      session.startupError = toError(error).message;
+      if (hasRetainedTerminal(error)) {
+        session.nativeInitFailed = false;
+        session.startupError =
+          "Retry to reconnect to the running terminal, or close the pane to stop it. If this is your only tab, open another one first.";
+      } else {
+        session.startupError = toError(error).message;
+      }
       console.error("[terax] Ghostty session initialization failed:", error);
       session.callbacks.onError?.(sessionFailure(session));
     },

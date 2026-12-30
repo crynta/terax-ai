@@ -107,7 +107,11 @@ fn the_next_page_claims_only_its_live_workspace_terminal() {
     assert!(claim(None, 4, true).is_err());
     assert!(claim(Some(version - 1), 4, true).is_err());
     assert!(claim(Some(version), 5, true).is_err());
-    assert!(claim(Some(version), 4, false).is_err());
+    assert_eq!(
+        claim(Some(version), 4, false).err().as_deref(),
+        Some("This pane still has a native terminal")
+    );
+    assert!(!live.queue_closed());
     let (id, restored) = claim(Some(version), 4, true).unwrap().unwrap();
     assert_eq!(id, 2);
     assert!(Arc::ptr_eq(&live, &restored));
