@@ -71,6 +71,8 @@ it.each([false, true])(
     );
     expect(custom('fmt "# {file}"')).toBe("fmt '# my file.ts'");
     expect(custom("fmt tag#{file}")).toBe("fmt 'tag#my file.ts'");
+    expect(custom("fmt only.ts # {file}")).toBe("fmt only.ts # {file}");
+    expect(custom("# {file}\nfmt only.ts")).toBe("# {file}\nfmt only.ts");
     expect(custom("fmt # reason")).toBe("fmt 'my file.ts' # reason");
   },
 );
@@ -91,6 +93,7 @@ it("preserves PowerShell block comments without substituting their contents", ()
   expect(custom("fmt <# it's\n{file} #> {file}")).toBe(
     "fmt <# it's\n{file} #> 'my file.ts'",
   );
+  expect(custom("fmt only.ts <# {file} #>")).toBe("fmt only.ts <# {file} #>");
   expect(custom("fmt <# unfinished {file}")).toBeNull();
   expect(custom('fmt "<# {file} #>"')).toBe("fmt '<# my file.ts #>'");
 });
@@ -170,4 +173,17 @@ it("keeps POSIX assignments only in command position", () => {
     "fmt && FILE='my file.ts' wrapper",
   );
   expect(custom('DIR="$HOME/{file}" wrapper')).toBeNull();
+});
+
+it("keeps PowerShell named parameters outside the quoted value", () => {
+  const custom = (template: string) =>
+    buildFormatterCommand("custom", "it's here.ts", template, true);
+  expect(custom("fmt -Path:{file}")).toBe("fmt -Path:'it''s here.ts'");
+  expect(custom('fmt -LiteralPath:"{file}"')).toBe(
+    "fmt -LiteralPath:'it''s here.ts'",
+  );
+  expect(custom('fmt "-Path:{file}"')).toBe("fmt '-Path:it''s here.ts'");
+  expect(custom("fmt -Output:sub/{file}")).toBe(
+    "fmt -Output:'sub/it''s here.ts'",
+  );
 });

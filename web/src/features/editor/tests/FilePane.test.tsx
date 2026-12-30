@@ -721,6 +721,7 @@ it.each([
       cwd,
       20,
       workspace,
+      windows && workspace.kind === "local",
     );
   },
 );

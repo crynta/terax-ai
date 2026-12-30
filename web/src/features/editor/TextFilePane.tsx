@@ -323,6 +323,7 @@ export function TextFilePane(props: TextFileProps) {
                   parentDir(source, windows),
                   20,
                   environment,
+                  windows,
                 );
                 if (result.timed_out) throw new Error(`${formatter} timed out`);
                 if (result.exit_code !== 0)

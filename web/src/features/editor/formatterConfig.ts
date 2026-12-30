@@ -84,12 +84,12 @@ function fillTemplate(template: string, path: string, windows: boolean) {
   let result = "";
   let position: "start" | "argument" | "groupEnd" = "start";
   let redirect = false;
-  let filled = false;
   const substitutions: boolean[] = [];
   let combined = -1;
   function finish(trailing = "") {
     if (redirect || substitutions.length) return null;
-    if (filled) return result + trailing;
+    // A placeholder in a comment must not add another input to the command.
+    if (command.includes(marker)) return result + trailing;
     if (position !== "argument") return null;
     const arg = quoteShellArg(path, windows);
     if (combined !== -1) {
@@ -138,18 +138,19 @@ function fillTemplate(template: string, path: string, windows: boolean) {
           ? (/^[A-Za-z_][A-Za-z0-9_]*=/.exec(word)?.[0] ?? "")
           : "";
       if (word.includes(marker)) {
-        const literal = unescapeForShell(
-          word.slice(assignment.length),
-          windows,
-        );
+        // PowerShell parses -Path:'value' as a named argument only if the
+        // parameter name is outside the quotes.
+        const prefix = windows
+          ? (/^-[a-zA-Z_][a-zA-Z0-9_-]*:/.exec(word)?.[0] ?? "")
+          : assignment;
+        const literal = unescapeForShell(word.slice(prefix.length), windows);
         if (literal === null) return null;
         result +=
-          assignment +
+          prefix +
           quoteShellArg(
             literal.replaceAll(marker, () => path),
             windows,
           );
-        filled = true;
       } else {
         result += word;
       }
