@@ -436,16 +436,33 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
     assert_eq!(undone.original_content, undone.modified_content);
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unreadable_status_entry_does_not_hide_a_staged_addition() {
-    use std::os::unix::ffi::OsStrExt;
+    use crate::modules::git::testutil::git_command;
+    use std::io::Write;
+    use std::process::Stdio;
 
     let repo = TestRepo::new();
     repo.write("added", "new file\n");
-    let other = std::ffi::OsStr::from_bytes(b"other-\xff");
-    std::fs::write(repo.root.join(other), "other\n").unwrap();
-    repo.git(&["add", "-A"]);
+    repo.git(&["add", "added"]);
+
+    // Git can store names that the host file system rejects.
+    let blob = repo.git(&["rev-parse", "HEAD:README.md"]);
+    let mut index = git_command(&repo.root, &["update-index", "-z", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = index.stdin.take().unwrap();
+    write!(input, "100644 {}\t", blob.trim()).unwrap();
+    input.write_all(b"other-\xff\0").unwrap();
+    drop(input);
+    assert!(index.wait().unwrap().success());
+    let status = git_command(&repo.root, &["status", "--porcelain=v2", "-z"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert!(status.stdout.contains(&0xff));
+
     let added = crate::modules::git::operations::diff_content(
         &repo.registry,
         &repo.path(),
