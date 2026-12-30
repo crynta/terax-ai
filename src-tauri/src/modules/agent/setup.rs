@@ -44,9 +44,31 @@ fn own_entry<'a>(entry: &'a Value, agent: &str) -> Option<&'a str> {
     (named && entry.get("args") == Some(&json!(["mcp", agent]))).then_some(command)
 }
 
-/// The program of the Terax this one took the entry over from.
+/// The program of the Terax this one took the entry over from, unless that one
+/// has been removed since. Its receipt is next to its program.
 fn taken_over<'a>(original: Option<&'a Value>, agent: &str, cli: &str) -> Option<&'a str> {
-    own_entry(original?, agent).filter(|command| *command != cli)
+    own_entry(original?, agent).filter(|command| *command != cli && set_up(command, agent))
+}
+
+fn set_up(command: &str, agent: &str) -> bool {
+    Path::new(command)
+        .with_file_name(format!("{agent}.receipt"))
+        .exists()
+}
+
+/// Whether the original holds the entry of a Terax that is gone.
+fn outdated(file: File, original: Option<&str>, cli: &str) -> Result<bool, String> {
+    let (entry, agent) = match file {
+        File::Codex => (toml_entry(original.unwrap_or_default())?, "codex"),
+        File::Claude => (
+            agent_json::member(json_text(original), &["mcpServers", "terax"])?,
+            "claude",
+        ),
+        _ => return Ok(false),
+    };
+    Ok(entry
+        .and_then(|entry| own_entry(&entry, agent).map(str::to_owned))
+        .is_some_and(|command| command != cli && !set_up(&command, agent)))
 }
 
 fn codex_command(text: &str) -> Result<std::ops::Range<usize>, String> {
@@ -597,7 +619,7 @@ fn prepare(
             let left = if let Some(record) = prior {
                 if record.digest == record.installed {
                     before.clone()
-                } else if hash(old) == record.installed {
+                } else if hash(old) == record.installed && !outdated(*file, initial, cli)? {
                     backup.clone()
                 } else if before.is_none() {
                     before.clone()
@@ -1595,8 +1617,10 @@ mod tests {
     #[test]
     fn an_entry_of_another_terax_is_taken_over_and_keeps_what_was_added() {
         let home = tempfile::tempdir().unwrap();
-        let other =
-            "/Users/ada/Library/Application Support/Terax/bridges/app.crynta.terax.preview/terax";
+        let theirs = home.path().join("Terax/bridges/app.crynta.terax.preview");
+        fs::create_dir_all(&theirs).unwrap();
+        let other = theirs.join("terax");
+        let other = other.to_str().unwrap();
         for (file, agent, text) in [
             (
                 File::Claude,
@@ -1637,14 +1661,7 @@ mod tests {
             assert!(!again.incomplete && again.preview.files.is_empty());
 
             // The other one no longer owns the entry, so it must not remove it.
-            let theirs = home.path().join("Terax/bridges/app.crynta.terax.preview");
-            let left = transform(
-                file,
-                Some(&changed),
-                theirs.join("terax").to_str().unwrap(),
-                true,
-                None,
-            );
+            let left = transform(file, Some(&changed), other, true, None);
             assert_eq!(left.unwrap(), changed);
 
             // Removing gives the entry back, also after somebody else wrote.
@@ -1652,11 +1669,23 @@ mod tests {
                 .replace("PRIVATE", "NEW")
                 .replace("model = \"o\"", "model = \"p\"");
             assert_ne!(edited, changed);
-            fs::write(&path, &edited).unwrap();
-            apply(prepare(&dir, agent, &paths, true).unwrap());
-            let back = fs::read_to_string(&path).unwrap();
-            let theirs = json!(other).to_string();
-            assert_eq!(back, edited.replace(&cli, &theirs));
+            let removed = |text: &str| {
+                fs::write(&path, text).unwrap();
+                prepare(&dir, agent, &paths, true).unwrap().edits[0]
+                    .after
+                    .clone()
+                    .unwrap()
+            };
+            // Without its receipt the other Terax is gone, and so is its entry.
+            for text in [&changed, &edited] {
+                let left = removed(text);
+                assert!(!left.contains("bridges"), "{left}");
+                assert!(left.contains("mine") || left.contains("model"), "{left}");
+            }
+            fs::write(theirs.join(format!("{agent}.receipt")), "[]").unwrap();
+            assert_eq!(removed(&changed), text);
+            let back = json!(other).to_string();
+            assert_eq!(removed(&edited), edited.replace(&cli, &back));
         }
     }
 
