@@ -1,8 +1,12 @@
 import { commands } from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes/PaneContent";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
-import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession";
+import {
+  focusGhosttySession,
+  ghosttyPtyIdForLeaf,
+} from "@/features/terminal/ghostty/ghosttySession";
 import { cleanup, render } from "@solidjs/testing-library";
+import { listen } from "@tauri-apps/api/event";
 import { type ComponentProps, createSignal, flush, onSettled } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TerminalPane } from "../TerminalPane";
@@ -29,10 +33,15 @@ vi.mock("../launchAgentGroup", () => ({
   createAgentGroupLauncher: () => vi.fn(),
 }));
 vi.mock("../terminalFileDrop", () => ({ createTerminalFileDrop: () => drop }));
+vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => vi.fn()),
+}));
 vi.mock("@/core/commands", () => ({
   commands: { ptySessionShell: shell, workspacePane: vi.fn(async () => null) },
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
+  focusGhosttySession: vi.fn(),
   ghosttyPtyIdForLeaf: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
@@ -59,6 +68,67 @@ vi.mock("../TerminalPane", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+});
+
+it("ignores delayed focus links after switching panes, tabs or shells", () => {
+  const leaf = (id: number) =>
+    ({ kind: "leaf", id, slotId: null, cwd: null }) as const;
+  let activeTabId = 4;
+  let activeLeafId = 13;
+  const view = render(() => {
+    createTerminalFeature({
+      space: () => ({
+        activeTabId,
+        tabMru: [4],
+        tabs: [
+          {
+            kind: "terminal",
+            id: 4,
+            title: "Shell",
+            activeLeafId,
+            tree: {
+              kind: "split",
+              id: 11,
+              dir: "row",
+              children: [leaf(12), leaf(13)],
+              ratios: [null, null],
+            },
+            cwd: null,
+            blocks: false,
+            cold: false,
+            private: false,
+            customTitle: null,
+          },
+        ],
+      }),
+      spaceId: () => "work",
+      environment: () => ({ kind: "local" }),
+      close: vi.fn(),
+      beginEditorNavigation: vi.fn(),
+      toggleAssistant: vi.fn(),
+    });
+    return null;
+  });
+  flush();
+  const [event, receive] = vi.mocked(listen).mock.calls[0];
+  expect(event).toBe("terax:focus-pane");
+  const deliver = () =>
+    receive({ event, id: 1, payload: { leafId: 12, ptyId: 88 } });
+  vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
+  deliver();
+  activeLeafId = 12;
+  activeTabId = 5;
+  deliver();
+  activeTabId = 4;
+  vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(89);
+  deliver();
+  expect(focusGhosttySession).not.toHaveBeenCalled();
+  vi.mocked(ghosttyPtyIdForLeaf).mockReturnValue(88);
+  deliver();
+  expect(focusGhosttySession).toHaveBeenCalledExactlyOnceWith(12);
+  view.unmount();
+  deliver();
+  expect(focusGhosttySession).toHaveBeenCalledOnce();
 });
 
 it("routes shell actions to the registered leaf and rechecks focus after looking up its shell", async () => {

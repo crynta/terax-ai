@@ -280,9 +280,16 @@ pub(crate) fn with_terminal_leaf<T>(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn focus_terminal_pane(app: &AppHandle, leaf: u32) -> Result<(), String> {
+pub(crate) fn focus_terminal_pane(
+    app: &AppHandle,
+    target: super::pty::FocusTarget,
+) -> Result<(), String> {
     let service = app.state::<WorkspaceService>();
     service.with_session(|s| {
+        let leaf = target.leaf_id;
+        if app.state::<PtyState>().pane_pty("main", leaf) != Some(target.pty_id) {
+            return Err("focus link no longer matches the terminal".into());
+        }
         let (space_id, tab_id) = s
             .model
             .spaces()

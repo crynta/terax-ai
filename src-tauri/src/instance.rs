@@ -247,11 +247,16 @@ fn dispatch_activation(
     has_directory: bool,
     ttys: &[String],
     raise: impl FnOnce() -> bool,
+    acknowledge: impl FnOnce() -> bool,
     mut focus: impl FnMut(&str),
 ) -> bool {
     // A focus link raises the window itself, only after it finds a pane.
     // A stale link is still a handled request, so acknowledge the sender.
     if (has_directory || ttys.is_empty()) && !raise() {
+        return false;
+    }
+    // The workspace lock needed for focus must not delay a file handoff.
+    if !acknowledge() {
         return false;
     }
     for tty in ttys {
@@ -291,12 +296,15 @@ pub(crate) fn activate(app: &tauri::AppHandle, target: LaunchTarget) -> bool {
                 main.show().is_ok() && main.set_focus().is_ok()
             };
             #[cfg(target_os = "macos")]
-            let handled = dispatch_activation(has_directory, &focus_ttys, raise, |tty| {
-                crate::focus_tty(&handle, tty);
-            });
+            dispatch_activation(
+                has_directory,
+                &focus_ttys,
+                raise,
+                || tx.send(()).is_ok(),
+                |tty| crate::focus_tty(&handle, tty),
+            );
             #[cfg(not(target_os = "macos"))]
-            let handled = raise();
-            if handled {
+            if raise() {
                 let _ = tx.send(());
             }
         })

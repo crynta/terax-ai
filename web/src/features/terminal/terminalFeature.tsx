@@ -58,9 +58,20 @@ export function createTerminalFeature(options: {
   if (IS_MAC) {
     onSettled(() => {
       let disposed = false;
-      const subscription = listen<number>("terax:focus-pane", ({ payload }) => {
-        if (!disposed) focusGhosttySession(payload);
-      }).catch(() => undefined);
+      const subscription = listen<{ leafId: number; ptyId: number }>(
+        "terax:focus-pane",
+        ({ payload: { leafId, ptyId } }) => {
+          if (disposed) return;
+          const space = options.space();
+          const tab = space?.tabs.find((item) => item.id === space.activeTabId);
+          if (
+            tab?.kind === "terminal" &&
+            tab.activeLeafId === leafId &&
+            ghosttyPtyIdForLeaf(leafId) === ptyId
+          )
+            focusGhosttySession(leafId);
+        },
+      ).catch(() => undefined);
       return () => {
         disposed = true;
         void subscription.then((stop) => stop?.());

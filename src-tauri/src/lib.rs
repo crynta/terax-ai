@@ -181,10 +181,10 @@ fn focus_tty(app: &tauri::AppHandle, tty: &str) {
     let Some(state) = app.try_state::<pty::PtyState>() else {
         return;
     };
-    let Some(pane_id) = state.pane_for_tty(tty.as_ref()) else {
+    let Some(target) = state.pane_for_tty(tty.as_ref()) else {
         return;
     };
-    if let Err(error) = modules::workspace_state::focus_terminal_pane(app, pane_id) {
+    if let Err(error) = modules::workspace_state::focus_terminal_pane(app, target) {
         log::warn!("Could not focus the requested pane: {error}");
         return;
     }
@@ -193,7 +193,7 @@ fn focus_tty(app: &tauri::AppHandle, tty: &str) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = window.emit("terax:focus-pane", pane_id);
+        let _ = window.emit("terax:focus-pane", target);
     }
 }
 

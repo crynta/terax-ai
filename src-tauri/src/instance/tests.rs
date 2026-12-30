@@ -100,6 +100,7 @@ fn stale_focus_links_are_acknowledged_without_raising_the_window() {
         false,
         &links,
         || panic!("a focus-only request must wait for a matching pane"),
+        || true,
         |tty| tried.push(tty.to_owned()),
     ));
     assert_eq!(tried, links);
@@ -108,22 +109,42 @@ fn stale_focus_links_are_acknowledged_without_raising_the_window() {
         false,
         &[],
         || false,
+        || unreachable!(),
         |_| unreachable!()
     ));
     assert!(!dispatch_activation(
         true,
         &links,
         || false,
+        || unreachable!(),
         |_| unreachable!()
     ));
-    tried.clear();
+}
+
+#[test]
+fn opening_a_file_does_not_wait_for_the_focus_link() {
+    let links = ["/dev/ttys004".to_string()];
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut tried = Vec::new();
     assert!(dispatch_activation(
         true,
         &links,
         || true,
-        |tty| tried.push(tty.to_owned())
+        || tx.send(()).is_ok(),
+        |tty| {
+            rx.try_recv()
+                .expect("activation must already be acknowledged");
+            tried.push(tty.to_owned());
+        }
     ));
     assert_eq!(tried, links);
+    assert!(!dispatch_activation(
+        true,
+        &links,
+        || true,
+        || false,
+        |_| panic!("a timed-out launch must not move focus")
+    ));
 }
 
 #[test]
