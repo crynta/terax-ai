@@ -1259,6 +1259,10 @@ it("closes the active split pane once when the menu asks for it", async () => {
     slotId: null,
   });
   vi.mocked(useTopic).mockImplementation(((name: string) => {
+    if (name === "settings")
+      return {
+        value: { shortcuts: { "tab.close": [{ key: "w", meta: true }] } },
+      };
     if (name === "workspace")
       return {
         value: {
@@ -1306,4 +1310,53 @@ it("closes the active split pane once when the menu asks for it", async () => {
   view.unmount();
   await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
   vi.mocked(listen).mockImplementation(async () => () => {});
+});
+
+it("honors a disabled Cmd+W when a focused preview triggers the native menu", () => {
+  const handlers = new Map<string, () => void>();
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    handlers.set(name, handler as unknown as () => void);
+    return () => {};
+  });
+  vi.mocked(useTopic).mockImplementation(((name: string) => {
+    if (name === "settings")
+      return { value: { lspActivation: {}, shortcuts: { "tab.close": [] } } };
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Project", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (name === "space:a")
+      return {
+        value: {
+          activeTabId: 8,
+          tabMru: [8],
+          tabs: [
+            { id: 8, kind: "preview", title: "Preview", url: "", cold: false },
+          ],
+        },
+      };
+    return {};
+  }) as unknown as typeof useTopic);
+  const view = render(() => (
+    <App
+      registry={{ preview: () => <iframe title="Active preview document" /> }}
+    />
+  ));
+  try {
+    const frame = view.getByTitle("Active preview document");
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+    const close = handlers.get("terax:close-tab");
+    expect(close).toBeDefined();
+    close?.();
+    expect(requestClose).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    vi.mocked(listen).mockImplementation(async () => () => {});
+  }
 });

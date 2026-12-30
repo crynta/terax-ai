@@ -93,7 +93,6 @@ import { loadUpdaterNotice } from "@/features/updater";
 import { loadWelcome } from "@/features/welcome";
 import { Dialog } from "@/ui/dialog";
 import { isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import {
   createEffect,
@@ -102,7 +101,6 @@ import {
   For,
   Loading,
   lazy,
-  onSettled,
   Show,
 } from "solid-js";
 
@@ -752,13 +750,6 @@ export function App(props: {
           : { kind: "tab", tabId: tab.id },
       );
   };
-  if (native)
-    onSettled(() => {
-      const listening = listen("terax:close-tab", () => {
-        if (!close.pending()) closeTab();
-      });
-      return () => void listening.then((stop) => stop()).catch(console.error);
-    });
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -893,6 +884,7 @@ export function App(props: {
   const shortcut = (id: keyof ShortcutHandlers) =>
     shortcutLabel(id, overrides());
   installShortcuts({
+    nativeClose: native,
     handlers,
     user: overrides,
     isDisabled: (id, e) =>

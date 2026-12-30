@@ -9,6 +9,7 @@ import {
   SHORTCUTS,
 } from "@/features/shortcuts/shortcutCatalog";
 import { isTerminalSurfaceTarget } from "@/core/terminalSurfaceTarget";
+import { listen } from "@tauri-apps/api/event";
 import { createMemo, onSettled } from "solid-js";
 
 export type { ShortcutId } from "@/core/commands";
@@ -71,6 +72,8 @@ export function installShortcuts(options: {
   user?: () => Overrides | undefined;
   /** Works while the others are held. */
   always?: boolean;
+  /** Only the main window owns the native Command+W accelerator. */
+  nativeClose?: boolean;
   handlers: () => ShortcutHandlers;
   isDisabled?: (id: ShortcutId, e: KeyboardEvent) => boolean;
   shortcuts?: typeof SHORTCUTS;
@@ -92,7 +95,30 @@ export function installShortcuts(options: {
       handlers[id]?.(event);
     };
     window.addEventListener("keydown", dispatch, true);
-    return () => window.removeEventListener("keydown", dispatch, true);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    if (options.nativeClose) {
+      void listen("terax:close-tab", () => {
+        if (!disposed)
+          dispatch(
+            new KeyboardEvent("keydown", {
+              key: "w",
+              code: "KeyW",
+              metaKey: true,
+            }),
+          );
+      })
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisten = stop;
+        })
+        .catch(console.error);
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener("keydown", dispatch, true);
+    };
   });
 }
 
