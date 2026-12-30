@@ -161,7 +161,6 @@ impl Space {
                 let kind = TerminalTab {
                     tree: PaneNode::leaf(leaf, cwd.clone()),
                     active_leaf_id: leaf,
-                    last_focus_request: None,
                     cwd,
                     blocks: terminal.blocks,
                     private: false,

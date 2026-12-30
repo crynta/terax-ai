@@ -2872,9 +2872,9 @@ export type PaletteTheme = {
 
 export type PaneAction = PaneAction_Serialize | PaneAction_Deserialize;
 
-export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number; requestId?: number | null } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
+export type PaneAction_Deserialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds?: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
 
-export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number; requestId?: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
+export type PaneAction_Serialize = { kind: "split"; direction: SplitDir } | { kind: "focus"; leafId: number } | { kind: "cycle"; forward: boolean } | { kind: "swap"; direction: PaneDirection; bounds: PaneBounds[] | null } | { kind: "resize"; splitId: number; ratios: number[] } | { kind: "setCwd"; leafId: number; cwd: string };
 
 /**  The agent session of a pane, saved so the same one can continue later. */
 export type PaneAgent = {
@@ -4069,7 +4069,6 @@ export type TerminalTab = TerminalTab_Serialize | TerminalTab_Deserialize;
 export type TerminalTab_Deserialize = {
 	tree: PaneNode_Deserialize,
 	activeLeafId: number,
-	lastFocusRequest?: number | null,
 	cwd?: string | null,
 	blocks: boolean,
 	private: boolean,
@@ -4079,7 +4078,6 @@ export type TerminalTab_Deserialize = {
 export type TerminalTab_Serialize = {
 	tree: PaneNode_Serialize,
 	activeLeafId: number,
-	lastFocusRequest?: number,
 	cwd: string | null,
 	blocks: boolean,
 	private: boolean,

@@ -11,8 +11,6 @@ pub const MAX_PANES_PER_TAB: usize = 4;
 pub struct TerminalTab {
     pub tree: PaneNode,
     pub active_leaf_id: LeafId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_focus_request: Option<u32>,
     pub cwd: Option<String>,
     pub blocks: bool,
     pub private: bool,
@@ -114,8 +112,6 @@ pub enum PaneAction {
     },
     Focus {
         leaf_id: LeafId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_id: Option<u32>,
     },
     Cycle {
         forward: bool,
@@ -690,17 +686,10 @@ impl Workspace {
                 terminal.active_leaf_id = leaf_id;
                 return Ok(Some(leaf_id));
             }
-            PaneAction::Focus {
-                leaf_id,
-                request_id,
-            } => {
-                if request_id.is_some() && request_id <= terminal.last_focus_request {
-                    return Ok(None);
-                }
+            PaneAction::Focus { leaf_id } => {
                 if !terminal.tree.has_leaf(leaf_id) {
                     return Err(WorkspaceError::InvalidValue);
                 }
-                terminal.last_focus_request = request_id.or(terminal.last_focus_request);
                 terminal.focus(leaf_id);
             }
             PaneAction::Cycle { forward } => {

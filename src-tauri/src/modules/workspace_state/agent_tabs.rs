@@ -13,13 +13,7 @@ impl Session {
                     .apply(WorkspaceCommand::FocusTab { tab_id: tab }, now())
                     .map_err(|e| format!("{e:?}"))?;
                 self.model
-                    .apply_pane(
-                        tab,
-                        PaneAction::Focus {
-                            leaf_id: leaf,
-                            request_id: None,
-                        },
-                    )
+                    .apply_pane(tab, PaneAction::Focus { leaf_id: leaf })
                     .map_err(|e| format!("{e:?}"))?;
                 return Ok((tab, space));
             }
@@ -181,13 +175,7 @@ pub(crate) fn want_ended(app: &AppHandle, key: &str) -> Option<TabId> {
                 .apply(WorkspaceCommand::FocusTab { tab_id: tab }, now())
                 .map_err(|e| format!("{e:?}"))?;
             s.model
-                .apply_pane(
-                    tab,
-                    PaneAction::Focus {
-                        leaf_id: leaf,
-                        request_id: None,
-                    },
-                )
+                .apply_pane(tab, PaneAction::Focus { leaf_id: leaf })
                 .map_err(|e| format!("{e:?}"))?;
             s.publish(&app.state::<StateStream>(), &[space]);
             service.changed(s);

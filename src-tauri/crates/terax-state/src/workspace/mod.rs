@@ -672,7 +672,6 @@ impl Workspace {
             kind: TabKind::Terminal(TerminalTab {
                 tree: PaneNode::leaf(leaf_id, cwd.clone()),
                 active_leaf_id: leaf_id,
-                last_focus_request: None,
                 cwd,
                 blocks,
                 private,
@@ -866,7 +865,6 @@ impl Workspace {
                     kind: TabKind::Terminal(TerminalTab {
                         tree,
                         active_leaf_id,
-                        last_focus_request: None,
                         cwd,
                         blocks: false,
                         private: false,

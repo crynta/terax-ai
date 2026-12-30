@@ -4,6 +4,7 @@ import { App } from "@/app/App";
 import {
   type ClosePlan,
   commands,
+  type PaneNode,
   type Welcome,
   type UpdaterStatus_Serialize,
 } from "@/core/commands";
@@ -1245,20 +1246,22 @@ it("offers to set up the agents until that is answered, and again when asked", a
   }
 });
 
-it("closes the active split pane once when the menu asks for it", async () => {
-  const stop = vi.fn<() => void>();
-  const handlers = new Map<string, () => void>();
-  vi.mocked(listen).mockImplementation(async (name, handler) => {
-    handlers.set(name, handler as unknown as () => void);
-    return name === "terax:close-tab" ? stop : () => {};
-  });
+function renderSplitTerminal() {
   const leaf = (id: number) => ({
-    kind: "leaf",
+    kind: "leaf" as const,
     id,
     cwd: "/work",
     slotId: null,
   });
-  vi.mocked(useTopic).mockImplementation(((name: string) => {
+  const split = (neighbor: number): PaneNode => ({
+    kind: "split",
+    id: neighbor + 10,
+    dir: "row",
+    children: [leaf(neighbor), leaf(3)],
+    ratios: [0.5, 0.5],
+  });
+  const [tree, setTree] = createSignal<PaneNode>(split(2));
+  function topic(name: string): ReturnType<typeof useTopic> {
     if (name === "workspace")
       return {
         value: {
@@ -1280,19 +1283,60 @@ it("closes the active split pane once when the menu asks for it", async () => {
               title: "Shell",
               activeLeafId: 3,
               cold: false,
-              tree: {
-                kind: "split",
-                id: 9,
-                dir: "row",
-                children: [leaf(2), leaf(3)],
+              blocks: false,
+              private: true,
+              get tree() {
+                return tree();
               },
             },
           ],
         },
       };
     return {};
-  }) as unknown as typeof useTopic);
-  const view = render(() => <App registry={{ terminal: () => null }} />);
+  }
+  vi.mocked(useTopic).mockImplementation(topic);
+  const view = render(() => (
+    <App
+      registry={{
+        terminal: (pane) => (
+          <textarea
+            hidden={!pane.visible}
+            aria-label={`Shell ${pane.leaf.id}`}
+          />
+        ),
+      }}
+    />
+  ));
+  function setNeighbor(neighbor: number | null) {
+    setTree(neighbor === null ? leaf(3) : split(neighbor));
+    flush();
+  }
+  return { view, setNeighbor };
+}
+
+it("shows both terminals when a split is recreated with the same pane active", () => {
+  const { view, setNeighbor } = renderSplitTerminal();
+  expect(view.getByRole("textbox", { name: "Shell 2" })).toBeTruthy();
+  fireEvent.click(view.getAllByRole("button", { name: "Maximize pane" })[1]);
+  flush();
+  expect(view.queryByRole("textbox", { name: "Shell 2" })).toBeNull();
+
+  setNeighbor(null);
+  // A split and a quick focus cycle can arrive in one workspace update.
+  setNeighbor(4);
+  expect(view.getByRole("textbox", { name: "Shell 3" })).toBeTruthy();
+  expect(view.getByRole("textbox", { name: "Shell 4" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Restore panes" })).toBeNull();
+});
+
+it("closes the active split pane once when the menu asks for it", async () => {
+  const stop = vi.fn<() => void>();
+  const handlers = new Map<string, () => void>();
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    handlers.set(name, handler as unknown as () => void);
+    return name === "terax:close-tab" ? stop : () => {};
+  });
+  const { view } = renderSplitTerminal();
   const close = handlers.get("terax:close-tab");
   close?.();
   expect(requestClose).toHaveBeenCalledExactlyOnceWith({
