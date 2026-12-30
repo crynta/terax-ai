@@ -280,7 +280,7 @@ export const SETTINGS = {
   editorCustomFormatCommand: {
     page: "editor",
     label: "Formatter command",
-    text: "{file} stands for the saved file.",
+    text: "Use {file} for the saved file. Keep shell variables in separate arguments.",
     words: "custom command formatter format",
     under: "editorFormatOnSave",
   },

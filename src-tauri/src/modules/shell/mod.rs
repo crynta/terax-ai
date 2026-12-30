@@ -46,6 +46,7 @@ pub async fn shell_run_command(
     cwd: Option<String>,
     timeout_secs: Option<u64>,
     workspace: Option<WorkspaceEnv>,
+    require_powershell: Option<bool>,
 ) -> Result<CommandOutput, String> {
     let trimmed = command.trim().to_string();
     if trimmed.is_empty() {
@@ -67,7 +68,14 @@ pub async fn shell_run_command(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        run_blocking_inner(trimmed, cwd_path, workspace, dur, None)
+        run_blocking_inner(
+            trimmed,
+            cwd_path,
+            workspace,
+            dur,
+            None,
+            require_powershell.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -81,14 +89,30 @@ pub(crate) fn clamp_timeout(timeout_secs: Option<u64>) -> Duration {
     )
 }
 
+fn check_requested_shell(cmd: &Command, require_powershell: bool) -> Result<(), String> {
+    // A formatter may already have quoted the file name for PowerShell.
+    if require_powershell {
+        let name = std::path::Path::new(cmd.get_program())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if !name.eq_ignore_ascii_case("pwsh.exe") && !name.eq_ignore_ascii_case("powershell.exe") {
+            return Err("This command needs PowerShell.".into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run_blocking_inner(
     command: String,
     cwd: Option<String>,
     workspace: WorkspaceEnv,
     dur: Duration,
     cancelled: Option<&dyn Fn() -> bool>,
+    require_powershell: bool,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_oneshot_command(&command, &workspace, cwd.as_deref())?;
+    check_requested_shell(&cmd, require_powershell)?;
     if let (WorkspaceEnv::Local, Some(dir)) = (&workspace, cwd) {
         cmd.current_dir(dir);
     }
@@ -360,6 +384,16 @@ pub(crate) fn build_oneshot_command(
     }
 }
 
+#[test]
+fn powershell_arguments_do_not_fall_back_to_command_prompt() {
+    for shell in ["bin/pwsh.exe", "PowerShell.EXE"] {
+        assert!(check_requested_shell(&Command::new(shell), true).is_ok());
+    }
+    let cmd = Command::new("cmd.exe");
+    assert!(check_requested_shell(&cmd, true).is_err());
+    assert!(check_requested_shell(&cmd, false).is_ok());
+}
+
 #[cfg(test)]
 #[path = "tests/stop_status.rs"]
 mod stop_status_tests;
@@ -375,6 +409,7 @@ mod tests {
             WorkspaceEnv::Local,
             Duration::from_secs(timeout_secs),
             None,
+            false,
         )
         .expect("run")
     }

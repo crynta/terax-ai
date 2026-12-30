@@ -103,6 +103,7 @@ impl ShellSession {
             effective_workspace,
             timeout,
             cancelled,
+            false,
         )?;
         self.pristine.store(false, Ordering::Release);
 

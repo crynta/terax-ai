@@ -280,7 +280,7 @@ export const commands = {
 	 *  the user's interactive PTY — that would fight their input. AI tool calls
 	 *  are presented in chat as their own structured result.
 	 */
-	shellRunCommand: (command: string, cwd: string | null, timeoutSecs: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<CommandOutput_Serialize>("shell_run_command", { command, cwd, timeoutSecs, workspace }, options),
+	shellRunCommand: (command: string, cwd: string | null, timeoutSecs: number | null, workspace: WorkspaceEnv | null, requirePowershell: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<CommandOutput_Serialize>("shell_run_command", { command, cwd, timeoutSecs, workspace, requirePowershell }, options),
 	shellSessionOpen: (cwd: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("shell_session_open", { cwd, workspace }, options),
 	shellSessionRun: (id: number, command: string, cwd: string | null, timeoutSecs: number | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionRunOutput_Serialize>("shell_session_run", { id, command, cwd, timeoutSecs, workspace }, options),
 	shellSessionClose: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("shell_session_close", { id }, options),
