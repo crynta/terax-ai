@@ -68,10 +68,30 @@ run("cargo", cargoArgs);
 
 const extension = target.includes("windows") ? ".exe" : "";
 const profile = release ? "release" : "debug";
-const targetDir = resolve(
-  root,
-  process.env.CARGO_TARGET_DIR || join(tauriDir, "target"),
-);
+function cargoTargetDir() {
+  const metadata = spawnSync(
+    "cargo",
+    [
+      "metadata",
+      "--format-version",
+      "1",
+      "--no-deps",
+      "--manifest-path",
+      join(tauriDir, "Cargo.toml"),
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  if (!metadata.error && metadata.status === 0) {
+    try {
+      const targetDirectory = JSON.parse(metadata.stdout).target_directory;
+      if (typeof targetDirectory === "string" && targetDirectory) {
+        return resolve(targetDirectory);
+      }
+    } catch {}
+  }
+  return join(tauriDir, "target");
+}
+const targetDir = cargoTargetDir();
 const source = join(
   targetDir,
   target,
