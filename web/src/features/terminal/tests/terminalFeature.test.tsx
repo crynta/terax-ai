@@ -39,8 +39,10 @@ vi.mock("../launchAgentGroup", () => ({
 vi.mock("@/core/commands", () => ({
   commands: { ptySessionShell: shell, workspacePane: vi.fn(async () => null) },
 }));
+const pasteNow = (insert: () => void) => insert();
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: vi.fn(),
+  ghosttyDropTarget: vi.fn(() => pasteNow),
   pasteIntoGhosttySession: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),

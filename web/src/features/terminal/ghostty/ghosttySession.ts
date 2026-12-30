@@ -401,6 +401,14 @@ export function clearGhosttySession(leafId: number): boolean {
   return true;
 }
 
+export function ghosttyDropTarget(leafId: number) {
+  return sessions.get(leafId)?.input?.fileDropTarget();
+}
+
+export function invalidateGhosttyDropTarget(leafId: number) {
+  sessions.get(leafId)?.input?.invalidateDropTarget();
+}
+
 export function queuePromptPaste(
   leafId: number,
   text: PasteSnapshot,

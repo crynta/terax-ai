@@ -4,6 +4,7 @@ import { IS_WINDOWS } from "@/core/platform";
 import { type ShellDialect, shellDialect } from "@/core/shellQuote";
 import { listenWindowFileDrop } from "@/core/windowFileDrop";
 import {
+  ghosttyDropTarget,
   ghosttyPtyIdForLeaf,
   pasteIntoGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
@@ -52,6 +53,7 @@ type DropFocus = {
 };
 
 type DropQueue = {
+  target: NonNullable<ReturnType<typeof ghosttyDropTarget>>;
   input: Element | null;
   focusedLeaf?: number;
   jobs: Array<{
@@ -128,7 +130,8 @@ export function createTerminalFileDrop(
     if (!active || !hit || !paths.length) return false;
     const { id: leaf, element } = hit;
     const id = ghosttyPtyIdForLeaf(leaf);
-    if (id === null) return false;
+    const insertWhenReady = ghosttyDropTarget(leaf);
+    if (id === null || !insertWhenReady) return false;
     const focus = options.focus?.(leaf);
     const origin = options.workspace?.();
     if (options.focus && (!focus || !origin)) return false;
@@ -149,7 +152,9 @@ export function createTerminalFileDrop(
     const input = document.activeElement;
     const previous = pending.get(id);
     const queue: DropQueue =
-      previous?.input === input ? previous : { input, jobs: [] };
+      previous?.input === input && previous.target === insertWhenReady
+        ? previous
+        : { target: insertWhenReady, input, jobs: [] };
     pending.set(id, queue);
     const focused = document.hasFocus();
     const isCurrent = () => {
@@ -161,7 +166,8 @@ export function createTerminalFileDrop(
         pending.get(id) !== queue ||
         queue.input !== document.activeElement ||
         (focused && !document.hasFocus()) ||
-        ghosttyPtyIdForLeaf(leaf) !== id
+        ghosttyPtyIdForLeaf(leaf) !== id ||
+        ghosttyDropTarget(leaf) !== insertWhenReady
       )
         return false;
       const next = options.focus?.(leaf);
@@ -185,19 +191,22 @@ export function createTerminalFileDrop(
       deliver(dialect) {
         const paste = (values: string[]) => {
           if (!isCurrent() || !validPaths(values)) return;
-          pasting = queue;
-          try {
-            const pasted = pasteIntoGhosttySession(
-              leaf,
-              formatDroppedPaths(values, dialect),
-            );
-            if (pasted && element.contains(document.activeElement)) {
-              queue.input = document.activeElement;
-              queue.focusedLeaf = leaf;
+          return insertWhenReady(() => {
+            if (!isCurrent()) return;
+            pasting = queue;
+            try {
+              const pasted = pasteIntoGhosttySession(
+                leaf,
+                formatDroppedPaths(values, dialect),
+              );
+              if (pasted && element.contains(document.activeElement)) {
+                queue.input = document.activeElement;
+                queue.focusedLeaf = leaf;
+              }
+            } finally {
+              pasting = undefined;
             }
-          } finally {
-            pasting = undefined;
-          }
+          });
         };
         if (!plan || workspace?.kind !== "wsl")
           return files instanceof Promise ? files.then(paste) : paste(files);

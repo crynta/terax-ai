@@ -1,6 +1,8 @@
 import { createExplorerDrag } from "@/features/explorer/drag";
 import { createRoot, flush } from "solid-js";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { GhosttyTerminalModelApi } from "../ghostty/GhosttyTerminalModel";
+import { GhosttyInputController } from "../ghostty/input/GhosttyInputController";
 import { prepareWslDrop } from "../lib/wslDrop";
 import { createTerminalFileDrop } from "../terminalFileDrop";
 
@@ -9,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   terminalDriveRoots: vi.fn(),
   terminalDropPaths: vi.fn(),
   ptyForLeaf: vi.fn(),
+  dropTarget: vi.fn(),
   paste: vi.fn(),
   error: vi.fn(),
   native: false,
@@ -22,11 +25,13 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: mocks.ptyForLeaf,
+  ghosttyDropTarget: mocks.dropTarget,
   pasteIntoGhosttySession: mocks.paste,
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.dropTarget.mockReturnValue((insert: () => void) => insert());
 });
 
 it.each([
@@ -228,6 +233,112 @@ it.each(["control", "window"])(
     await vi.waitFor(() =>
       expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(7, "/home/fresh "),
     );
+  },
+);
+
+function setupInput() {
+  const drop = setupGuest();
+  const input = drop.left.appendChild(document.createElement("textarea"));
+  input.focus();
+  const send = vi.fn<NonNullable<GhosttyTerminalModelApi["nativeInput"]>>(
+    () => true,
+  );
+  const controller = new GhosttyInputController({
+    input,
+    pointerTarget: drop.left,
+    model: {
+      nativeInput: send,
+      modes: () => ({ alternateScreen: false }),
+      scrollToBottom: () => false,
+    } as unknown as GhosttyTerminalModelApi,
+    onData: vi.fn(),
+    onCopy: () => false,
+    cellSize: () => ({ width: 10, height: 20 }),
+    isWindows: true,
+  });
+  mocks.dropTarget.mockImplementation(() => controller.fileDropTarget());
+  mocks.paste.mockImplementation((_: number, text: string) => {
+    controller.paste(text);
+    input.focus();
+    return true;
+  });
+  onTestFinished(() => {
+    controller.dispose();
+    mocks.paste.mockReset();
+  });
+  return { ...drop, input, controller, send };
+}
+
+it.each(["stable", "return", "blur", "pty", "distro", "edit"])(
+  "checks a translated drop at its clipboard queue position (%s)",
+  async (change) => {
+    const drop = setupInput();
+    let finish!: (value: string) => void;
+    drop.controller.paste(
+      new Promise<string>((done) => {
+        finish = done;
+      }),
+    );
+    mocks.terminalDriveRoots.mockResolvedValueOnce(["/data/c"]);
+    drop.dropPath(["C:/later"], 1, 2);
+    await new Promise((done) => setTimeout(done, 0));
+    if (change === "return") {
+      drop.right.tabIndex = 0;
+      drop.right.focus();
+      drop.input.focus();
+    }
+    if (change === "blur") window.dispatchEvent(new Event("blur"));
+    if (change === "pty") mocks.ptyForLeaf.mockReturnValue(19);
+    if (change === "distro") drop.switchDistro();
+    if (change === "edit") drop.controller.invalidateDropTarget();
+    drop.controller.paste("after");
+    finish("before");
+    await new Promise((done) => setTimeout(done, 0));
+    const expected =
+      change === "stable"
+        ? ["before", "/data/c/later ", "after"]
+        : ["before", "after"];
+    const pasted = drop.send.mock.calls.flatMap(([event]) =>
+      event.kind === "paste" ? [event.text] : [],
+    );
+    expect(pasted).toEqual(expected);
+  },
+);
+
+it.each([true, false])(
+  "cancels a WSL lookup on a forwarded interrupt (clipboard pending: %s)",
+  async (pending) => {
+    const drop = setupInput();
+    if (pending) drop.controller.paste(new Promise<string>(() => {}));
+    let resolve!: (roots: string[]) => void;
+    mocks.terminalDriveRoots.mockReturnValueOnce(
+      new Promise<string[]>((done) => {
+        resolve = done;
+      }),
+    );
+    drop.dropPath(["C:/later"], 1, 2);
+    await Promise.resolve();
+    expect(mocks.terminalDriveRoots).toHaveBeenCalledOnce();
+    drop.input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        ctrlKey: true,
+        key: "c",
+        code: "KeyC",
+        cancelable: true,
+      }),
+    );
+    expect(drop.send).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "key", utf8: "c" }),
+    );
+    if (!pending) {
+      drop.dropPath(["/home/fresh"], 1, 2);
+      await Promise.resolve();
+      expect(mocks.paste).toHaveBeenCalledExactlyOnceWith(7, "/home/fresh ");
+    }
+    resolve(["/mnt/c"]);
+    await new Promise((done) => setTimeout(done, 0));
+    if (pending) expect(mocks.paste).not.toHaveBeenCalled();
+    else expect(mocks.paste).toHaveBeenCalledOnce();
   },
 );
 

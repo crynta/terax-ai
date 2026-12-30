@@ -93,6 +93,8 @@ export class GhosttyInputController {
   >();
   private readonly wheel = new WheelAccumulator();
   private readonly pasteQueue = new Set<QueuedPaste>();
+  private dropTarget?: (insert: () => void) => void | Promise<void>;
+  private insertingDrop = false;
   private composing = false;
   /** Kept for an anchor that loads after the first keys. */
   private composition = "";
@@ -203,6 +205,32 @@ export class GhosttyInputController {
       this.deliverPaste(text);
   }
 
+  // A file drop can still be resolving paths when Ctrl+C clears this queue.
+  // Keep the same target until then, even if the clipboard is idle.
+  fileDropTarget() {
+    this.dropTarget ??= (insert) => {
+      if (!this.pasteQueue.size) return insert();
+      return new Promise<void>((resolve, reject) => {
+        this.enqueuePaste({
+          cancel: resolve,
+          deliver: () => {
+            this.insertingDrop = true;
+            try {
+              insert();
+              resolve();
+            } catch (error) {
+              reject(error);
+            } finally {
+              this.insertingDrop = false;
+            }
+          },
+        });
+        this.drainPastes();
+      });
+    };
+    return this.dropTarget;
+  }
+
   // Leave synchronous pastes to the caller, including CodeMirror in block mode.
   deferPaste(text: PasteSnapshot, insert: (value: string) => void): boolean {
     if (typeof text !== "string") {
@@ -211,7 +239,8 @@ export class GhosttyInputController {
       }, text);
       return true;
     }
-    if (this.pasteQueue.size === 0) return false;
+    // A drop at the head of the queue must stay ahead of later pastes.
+    if (this.pasteQueue.size === 0 || this.insertingDrop) return false;
     this.enqueuePaste({ deliver: () => insert(text), cancel: () => {} });
     this.drainPastes();
     return true;
@@ -462,7 +491,7 @@ export class GhosttyInputController {
   }
 
   private cancelOnInterrupt(event: KeyboardEvent, encoded?: Uint8Array): void {
-    if (this.pasteQueue.size === 0) return;
+    if (!this.dropTarget && this.pasteQueue.size === 0) return;
     if (encoded?.byteLength === 1) {
       if (encoded[0] === 3) this.cancelPendingPastes();
       return;
@@ -481,7 +510,12 @@ export class GhosttyInputController {
       this.cancelPendingPastes();
   }
 
+  invalidateDropTarget(): void {
+    this.dropTarget = undefined;
+  }
+
   cancelPendingPastes(): void {
+    this.invalidateDropTarget();
     for (const entry of this.pasteQueue) entry.cancel();
     this.pasteQueue.clear();
   }

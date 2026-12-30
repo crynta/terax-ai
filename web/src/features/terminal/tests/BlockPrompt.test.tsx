@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => {
     selectedText: vi.fn(),
     submit: vi.fn().mockReturnValue(true),
     interrupt: vi.fn(),
+    invalidateDrop: vi.fn(),
     queuePromptPaste: vi.fn<typeof queuePromptPaste>(),
     commands: {
       historyCommands: vi.fn().mockResolvedValue(["git"]),
@@ -106,6 +107,7 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttySelectionForLeaf: mocks.selectedText,
   submitToGhosttySession: mocks.submit,
   interruptGhosttySession: mocks.interrupt,
+  invalidateGhosttyDropTarget: mocks.invalidateDrop,
   queuePromptPaste: mocks.queuePromptPaste,
 }));
 vi.mock("../terminalSettings", () => ({
@@ -226,6 +228,7 @@ it("keeps delayed clipboard text in the original editable prompt", () => {
   interrupted("interrupted");
   const moved = paste(true);
   options.onPasteTargetChange?.();
+  expect(mocks.invalidateDrop).toHaveBeenCalledWith(3);
   moved("moved");
   const submitted = paste(true);
   options.onSubmit("echo test");
