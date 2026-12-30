@@ -287,6 +287,64 @@ fn staging_cannot_replace_a_separately_staged_ancestor_or_descendant() {
 }
 
 #[test]
+fn staging_an_explicit_directory_includes_indexed_children_only_in_that_directory() {
+    use crate::modules::git::testutil::TestRepo;
+
+    for repo in [TestRepo::new(), TestRepo::unborn()] {
+        repo.write("src/box[1]/old", "staged");
+        repo.write("src/box[1]-other/file", "sibling");
+        repo.write("src/box1/file", "literal");
+        repo.git(&["add", "-A"]);
+        repo.write("src/box[1]/old", "updated");
+        repo.write("src/box[1]/nested/new", "new");
+        repo.write("src/box[1]-other/file", "later");
+        repo.write("src/box1/file", "later");
+
+        stage(
+            &repo.registry,
+            &repo.path(),
+            &["src/box[1]/".into()],
+            &repo.ws,
+        )
+        .unwrap();
+        assert_eq!(repo.staged("src/box[1]/old"), "updated");
+        assert_eq!(repo.staged("src/box[1]/nested/new"), "new");
+        assert_eq!(repo.staged("src/box[1]-other/file"), "sibling");
+        assert_eq!(repo.staged("src/box1/file"), "literal");
+    }
+}
+
+#[test]
+fn an_explicit_directory_cannot_replace_a_separately_staged_file() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.write("entry", "staged file");
+    repo.git(&["add", "entry"]);
+    std::fs::remove_file(repo.root.join("entry")).unwrap();
+    repo.write("entry/sub/file", "working copy");
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+    for path in ["entry/", "entry/sub/"] {
+        assert!(stage(&repo.registry, &repo.path(), &[path.into()], &repo.ws).is_err());
+        assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+    }
+}
+
+#[test]
+fn an_explicit_directory_does_not_consume_a_differently_cased_sibling() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    repo.git(&["config", "core.ignorecase", "true"]);
+    repo.write("Folder/item", "staged");
+    repo.git(&["add", "Folder/item"]);
+    std::fs::remove_file(repo.root.join("Folder/item")).unwrap();
+    std::fs::remove_dir(repo.root.join("Folder")).unwrap();
+    repo.write("folder/item", "replacement");
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+
+    assert!(stage(&repo.registry, &repo.path(), &["folder/".into()], &repo.ws).is_err());
+    assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+    assert_eq!(repo.read("folder/item"), "replacement");
+}
+
+#[test]
 fn staging_explicit_directories_and_tracked_submodules_still_works() {
     use crate::modules::git::testutil::{git_in, TestRepo};
     let repo = TestRepo::new();

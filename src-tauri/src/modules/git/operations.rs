@@ -389,6 +389,13 @@ pub fn stage(
         .map(|path| index_path(&repo_root, path, None))
         .collect::<Result<Vec<_>>>()?;
     let mut replaced = replaced_files(&repo_root, paths, &selected)?;
+    // Keep an explicit directory distinct from a file that became a directory.
+    // Validate the entry itself before adding the trailing slash.
+    for (request, path) in paths.iter().zip(&mut selected) {
+        if request.ends_with('/') {
+            path.push('/');
+        }
+    }
     check_index_selection(&repo_root, &selected, false)?;
     if !replaced.is_empty() {
         let staged = run_git(
@@ -656,6 +663,14 @@ impl<'a> IndexNames<'a> {
         names
     }
 
+    fn contains(&self, name: &[u8]) -> bool {
+        self.paths.contains(name)
+            || name
+                .iter()
+                .enumerate()
+                .any(|(i, &b)| b == b'/' && self.paths.contains(&name[..=i]))
+    }
+
     fn overlaps(&self, name: &[u8]) -> bool {
         std::str::from_utf8(name).is_ok_and(|s| self.parents.contains(s))
             || name
@@ -760,7 +775,7 @@ fn check_index_selection(
             ));
         }
         for name in out.stdout.split(|&b| b == 0) {
-            if name.is_empty() || selected.paths.contains(name) {
+            if name.is_empty() || selected.contains(name) {
                 continue;
             }
             if selected.overlaps(name) {
@@ -773,8 +788,7 @@ fn check_index_selection(
                 normalized.clear();
                 normalized.extend_from_slice(name);
                 normalized.make_ascii_lowercase();
-                case_collision =
-                    keys.paths.contains(normalized.as_slice()) || keys.overlaps(&normalized);
+                case_collision = keys.contains(&normalized) || keys.overlaps(&normalized);
             }
         }
         Ok(())
