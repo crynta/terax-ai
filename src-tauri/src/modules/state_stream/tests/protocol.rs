@@ -20,6 +20,105 @@ impl TopicDemand for Demand {
     fn close_window(&self, _: &str) {}
 }
 
+#[derive(Default)]
+struct ScopedDemand {
+    topics: std::cell::RefCell<BTreeSet<(String, String)>>,
+}
+
+impl TopicDemand for ScopedDemand {
+    fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool {
+        if !allows_topic(label, topic) {
+            return false;
+        }
+        if topic == crate::modules::attention::TOPIC || topic.starts_with("orchestration:") {
+            crate::modules::orchestration::update_demand(
+                &mut self.topics.borrow_mut(),
+                label,
+                topic,
+                subscribed,
+            );
+        }
+        true
+    }
+
+    fn close_window(&self, _: &str) {}
+}
+
+#[test]
+fn settings_subscription_scope_and_close_preserve_main_demand() {
+    let state = StateStream::default();
+    let demand = ScopedDemand::default();
+    state.page_started("main", &demand);
+    let main_token = state.open(state.admit_open("main").unwrap(), &demand).unwrap();
+    state.page_started("settings", &demand);
+    let settings_token = state
+        .open(state.admit_open("settings").unwrap(), &demand)
+        .unwrap();
+
+    // Settings may subscribe only to orchestration:summary.
+    assert!(state
+        .set_subscribed(
+            "settings",
+            "orchestration:summary".into(),
+            &settings_token,
+            true,
+            &demand
+        )
+        .is_ok());
+    for denied in [
+        "orchestration:agents",
+        "orchestration:prompts",
+        crate::modules::attention::TOPIC,
+    ] {
+        assert!(state
+            .set_subscribed("settings", denied.into(), &settings_token, true, &demand)
+            .is_err());
+    }
+
+    // Both windows hold summary; main also holds attention.
+    assert!(state
+        .set_subscribed(
+            "main",
+            "orchestration:summary".into(),
+            &main_token,
+            true,
+            &demand
+        )
+        .is_ok());
+    assert!(state
+        .set_subscribed(
+            "main",
+            crate::modules::attention::TOPIC.into(),
+            &main_token,
+            true,
+            &demand
+        )
+        .is_ok());
+    assert!(crate::modules::orchestration::has_orchestration_demand(
+        &demand.topics.borrow()
+    ));
+
+    // Closing Settings detaches only Settings's subscription; main retains demand.
+    state.close("settings", &demand);
+    assert!(crate::modules::orchestration::has_orchestration_demand(
+        &demand.topics.borrow()
+    ));
+
+    // Unsubscribing main's final non-attention topic drops demand even with attention left.
+    assert!(state
+        .set_subscribed(
+            "main",
+            "orchestration:summary".into(),
+            &main_token,
+            false,
+            &demand
+        )
+        .is_ok());
+    assert!(!crate::modules::orchestration::has_orchestration_demand(
+        &demand.topics.borrow()
+    ));
+}
+
 fn open(state: &StateStream, label: &str, demand: &Demand) -> String {
     state
         .open(state.admit_open(label).unwrap(), demand)
