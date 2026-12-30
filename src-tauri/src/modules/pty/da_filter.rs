@@ -27,6 +27,8 @@ const DECSTR: &[u8] = b"\x1b[!p";
 const SCHEME_REPORTS_MODE: &[u8] = b"2031";
 
 const HOLD_MAX: usize = 256;
+// Ghostty uses a fixed capture for colour arguments (osc.zig, MAX_BUF).
+const OSC_LIMIT: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StringKind {
@@ -78,6 +80,8 @@ pub struct DaFilter {
     saw_output: bool,
     /// The previous thing in the stream was a query answered here.
     sentinel: bool,
+    osc_tail: Option<OscTail>,
+    interrupted_osc: bool,
 }
 
 impl DaFilter {
@@ -95,6 +99,8 @@ impl DaFilter {
             cpr_replied: false,
             saw_output: false,
             sentinel: false,
+            osc_tail: None,
+            interrupted_osc: false,
         }
     }
 
@@ -117,6 +123,7 @@ impl DaFilter {
         while i < input.len() {
             match self.state {
                 State::Idle => {
+                    self.interrupted_osc = false;
                     // Plain text is copied in one run up to the next ESC.
                     let Some(run) = memchr(ESC, &input[i..]) else {
                         out.extend_from_slice(&input[i..]);
@@ -246,6 +253,7 @@ impl DaFilter {
                         _ => {
                             self.hold.push(b);
                             if self.hold.len() >= HOLD_MAX {
+                                self.osc_tail = OscTail::start(&self.hold[2..]);
                                 out.extend_from_slice(&self.hold);
                                 self.hold.clear();
                                 self.sentinel = false;
@@ -277,13 +285,16 @@ impl DaFilter {
                     };
                     match end {
                         None => {
+                            self.feed_osc_tail(rest);
                             out.extend_from_slice(rest);
                             break;
                         }
                         Some(at) => {
+                            self.feed_osc_tail(&rest[..at]);
                             out.extend_from_slice(&rest[..at]);
                             i += at + 1;
                             if rest[at] == BEL {
+                                self.end_osc_tail();
                                 out.push(BEL);
                                 self.state = State::Idle;
                             } else {
@@ -297,12 +308,18 @@ impl DaFilter {
                     if b == b'\\' {
                         i += 1;
                         out.extend_from_slice(&[ESC, b'\\']);
+                        self.end_osc_tail();
                         self.state = State::Idle;
                     } else if b == ESC && kind == StringKind::Dcs {
                         i += 1;
                         out.extend_from_slice(&[ESC, ESC]);
                         self.state = State::InString(kind);
                     } else {
+                        // ESC finishes the OSC in Ghostty. If the next query is
+                        // consumed here, the model still needs that terminator.
+                        self.interrupted_osc =
+                            self.osc_tail.is_some() && matches!(b, b']' | LBRACKET);
+                        self.end_osc_tail();
                         self.hold.clear();
                         self.hold.push(ESC);
                         self.state = State::AfterEsc;
@@ -346,6 +363,9 @@ impl DaFilter {
                     self.cpr_replied = true;
                 } else if self.hold == COLOR_SCHEME_QUERY {
                     if let Some(colors) = self.colors.snapshot() {
+                        if self.interrupted_osc {
+                            out.extend_from_slice(&[ESC, b'\\']);
+                        }
                         respond(colors.scheme().report());
                         self.sentinel = true;
                     } else {
@@ -391,12 +411,127 @@ impl DaFilter {
             terminator,
             respond,
         );
+        if std::mem::take(&mut self.interrupted_osc) && swallowed {
+            out.extend_from_slice(&[ESC, b'\\']);
+        }
         if !swallowed {
             out.extend_from_slice(&self.hold);
         }
         self.hold.clear();
         self.sentinel = swallowed;
         swallowed
+    }
+
+    fn feed_osc_tail(&mut self, bytes: &[u8]) {
+        let Some(tail) = self.osc_tail.as_mut() else {
+            return;
+        };
+        // Ghostty discards the whole request on overflow, including earlier pairs.
+        if bytes.len() > tail.remaining {
+            self.osc_tail = None;
+            return;
+        }
+        tail.remaining -= bytes.len();
+        for &b in bytes {
+            if matches!(b, CAN | SUB) {
+                self.osc_tail = None;
+                return;
+            }
+            tail.feed(b);
+        }
+    }
+
+    fn end_osc_tail(&mut self) {
+        if let Some(tail) = self.osc_tail.as_mut() {
+            tail.finish(&self.colors);
+            self.osc_tail = None;
+        }
+    }
+}
+
+struct OscTail {
+    kind: OscTailKind,
+    field: [u8; OSC_LIMIT],
+    remaining: usize,
+    len: usize,
+    changed: u8,
+}
+
+enum OscTailKind {
+    Dynamic(u8),
+    PaletteIndex,
+    PaletteSpec(Option<u8>),
+    PaletteReset,
+    DynamicReset(u8),
+    Ignored,
+}
+
+impl OscTail {
+    fn start(body: &[u8]) -> Option<Self> {
+        let at = memchr(b';', body)?;
+        let number = &body[..at];
+        let kind = match number {
+            b"10" | b"11" | b"12" => OscTailKind::Dynamic(number[1] - b'0' + 10),
+            b"4" => OscTailKind::PaletteIndex,
+            b"104" => OscTailKind::PaletteReset,
+            b"110" | b"111" | b"112" => OscTailKind::DynamicReset(number[2] - b'0' + 10),
+            _ => return None,
+        };
+        let args = &body[at + 1..];
+        let mut tail = Self {
+            kind,
+            remaining: OSC_LIMIT.checked_sub(args.len())?,
+            field: [0; OSC_LIMIT],
+            len: 0,
+            changed: 0,
+        };
+        for &b in args {
+            tail.feed(b);
+        }
+        Some(tail)
+    }
+
+    fn feed(&mut self, b: u8) {
+        let dynamic = matches!(self.kind, OscTailKind::Dynamic(_));
+        let limit = if dynamic { OSC_LIMIT } else { 4 };
+        if !dynamic && b == b';' {
+            self.end_field();
+        } else if self.len < limit {
+            self.field[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn end_field(&mut self) {
+        let text = &self.field[..self.len];
+        match self.kind {
+            OscTailKind::Dynamic(first) => self.changed = dynamic_changes(first, text),
+            OscTailKind::PaletteIndex => self.kind = OscTailKind::PaletteSpec(parse_index(text)),
+            OscTailKind::PaletteSpec(index) => {
+                if text != b"?" {
+                    self.changed |= index.map_or(0, diverged::palette);
+                }
+                self.kind = OscTailKind::PaletteIndex;
+            }
+            OscTailKind::PaletteReset => {
+                if matches!(parse_index(text), Some(0..=15)) {
+                    self.changed |= diverged::PALETTE_THEMED;
+                }
+            }
+            OscTailKind::DynamicReset(_) if !text.is_empty() => {
+                self.kind = OscTailKind::Ignored;
+            }
+            OscTailKind::DynamicReset(_) | OscTailKind::Ignored => {}
+        }
+        self.len = 0;
+    }
+
+    fn finish(&mut self, colors: &ColorState) {
+        self.end_field();
+        if let OscTailKind::DynamicReset(slot) = self.kind {
+            colors.clear_diverged(diverged::dynamic(slot));
+        }
+        colors.mark_diverged(self.changed);
     }
 }
 
@@ -453,7 +588,10 @@ fn answer_osc<F: FnMut(&[u8])>(
             false
         }
         b"110" | b"111" | b"112" => {
-            colors.clear_diverged(diverged::dynamic(number[2] - b'0' + 10));
+            // Ghostty ignores a dynamic reset with a nonempty parameter.
+            if args.is_none_or(|fields| fields.iter().all(|&b| b == b';')) {
+                colors.clear_diverged(diverged::dynamic(number[2] - b'0' + 10));
+            }
             false
         }
         _ => false,
@@ -463,6 +601,23 @@ fn answer_osc<F: FnMut(&[u8])>(
     }
     reply.clear();
     answered
+}
+
+fn dynamic_changes(first: u8, args: &[u8]) -> u8 {
+    // Ghostty skips empty fields and stops at the first rejected value.
+    let fields = args.split(|&b| b == b';').filter(|field| !field.is_empty());
+    let mut changed = 0;
+    for (slot, field) in (first..=12).zip(fields) {
+        if field == b"?" {
+            continue;
+        }
+        #[cfg(feature = "native-vt")]
+        if terax_vt::rejects_color(field) {
+            break;
+        }
+        changed |= diverged::dynamic(slot);
+    }
+    changed
 }
 
 /// Fills `reply` for `OSC <first> ; ? ; ? ...`; false when any part is a set
@@ -481,9 +636,10 @@ fn answer_dynamic(
     for (offset, item) in args.split(|&b| b == b';').enumerate() {
         let slot = first.saturating_add(u8::try_from(offset).unwrap_or(u8::MAX));
         if item != b"?" {
-            colors.mark_diverged(diverged::dynamic(slot));
-            answerable = false;
-        } else if let Some(rgb) = theme
+            colors.mark_diverged(dynamic_changes(first, args));
+            return false;
+        }
+        if let Some(rgb) = theme
             .and_then(|theme| theme.dynamic(slot))
             .filter(|_| mask & diverged::dynamic(slot) == 0)
         {
