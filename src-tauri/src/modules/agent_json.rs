@@ -661,7 +661,7 @@ pub(super) fn set_member(
         }
         Walk::Missing { .. } => Ok(text.into()),
         Walk::Found(node) if node.value(text) != *value => {
-            Err("A different terax MCP entry already exists. It will not be overwritten.".into())
+            Err("The entry has been changed. It will not be overwritten.".into())
         }
         Walk::Found(_) if !remove => Ok(text.into()),
         Walk::Found(_) => {
@@ -687,6 +687,20 @@ pub(super) fn set_member(
             }
         }
     }
+}
+
+/// Puts `value` in place of the one at `path` and leaves the rest as it is.
+pub(super) fn replace(text: &str, path: &[&str], value: &Value) -> Result<String, String> {
+    let root = parse(text)?;
+    let Walk::Found(node) = walk(&root, path)? else {
+        return Err("The entry is gone.".into());
+    };
+    let edit = Edit {
+        start: node.start,
+        end: node.end,
+        text: value.to_string(),
+    };
+    Ok(apply(text, edit))
 }
 
 /// The array at `path`, when present and an array, as plain values.
@@ -756,7 +770,16 @@ pub(super) fn additions(before: &str, after: &str) -> Result<Vec<String>, String
                 let mut previous = None;
                 for m in right {
                     if let Some(node) = map.get(&m.key) {
-                        collect(node, &m.value, a, b, out);
+                        match (&node.kind, &m.value.kind) {
+                            (Kind::Object(_), Kind::Object(_))
+                            | (Kind::Array(_), Kind::Array(_)) => {
+                                collect(node, &m.value, a, b, out)
+                            }
+                            _ if node.value(a) != m.value.value(b) => {
+                                emit(out, None, m.start, m.value.end)
+                            }
+                            _ => {}
+                        }
                     } else {
                         emit(out, previous, m.start, m.value.end)
                     }
