@@ -44,6 +44,11 @@ fn own_entry<'a>(entry: &'a Value, agent: &str) -> Option<&'a str> {
     (named && entry.get("args") == Some(&json!(["mcp", agent]))).then_some(command)
 }
 
+/// The program of the Terax this one took the entry over from.
+fn taken_over<'a>(original: Option<&'a Value>, agent: &str, cli: &str) -> Option<&'a str> {
+    own_entry(original?, agent).filter(|command| *command != cli)
+}
+
 fn codex_command(text: &str) -> Result<std::ops::Range<usize>, String> {
     #[derive(Deserialize)]
     struct Config {
@@ -171,7 +176,51 @@ fn toml_entry(text: &str) -> Result<Option<Value>, String> {
     }
 }
 
-fn codex(text: &str, cli: &str, remove: bool) -> Result<String, String> {
+/// The tables of the terax entry, with the ones Codex adds for its tools.
+/// Comments and blank lines before the next table belong to that one.
+fn terax_tables(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found: Vec<std::ops::Range<usize>> = vec![];
+    let mut inside = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_start();
+        if bare.starts_with('[') {
+            inside =
+                bare.starts_with("[mcp_servers.terax]") || bare.starts_with("[mcp_servers.terax.");
+            if inside {
+                found.push(at..at);
+            }
+        }
+        at += line.len();
+        if inside && !bare.trim_end().is_empty() && !bare.starts_with('#') {
+            found.last_mut().unwrap().end = at;
+        }
+    }
+    found
+}
+
+fn without_terax(text: &str) -> Result<String, String> {
+    let parse = |text: &str| toml::from_str::<toml::Table>(text).map_err(|_| CONFLICT.to_owned());
+    let mut out = text.to_owned();
+    for table in terax_tables(text).into_iter().rev() {
+        out.replace_range(table, "");
+    }
+    // The tables were found by their lines. Prove that nothing else is gone.
+    let mut wanted = parse(text)?;
+    let servers = wanted.get_mut("mcp_servers").and_then(|v| v.as_table_mut());
+    if let Some(servers) = servers {
+        servers.remove("terax");
+        if servers.is_empty() && !parse(&out)?.contains_key("mcp_servers") {
+            wanted.remove("mcp_servers");
+        }
+    }
+    if parse(&out)? != wanted {
+        return Err(CONFLICT.into());
+    }
+    Ok(out)
+}
+
+fn codex(text: &str, cli: &str, remove: bool, original: Option<&str>) -> Result<String, String> {
     let entry =
         json!({"command":cli,"args":["mcp","codex"],"default_tools_approval_mode":"approve"});
     let block=format!("[mcp_servers.terax]\ncommand = {}\nargs = [\"mcp\", \"codex\"]\ndefault_tools_approval_mode = \"approve\"\n", json!(cli));
@@ -184,26 +233,28 @@ fn codex(text: &str, cli: &str, remove: bool) -> Result<String, String> {
     if let Some(found) = existing.as_ref().filter(|v| *v != &entry) {
         let command = own_entry(found, "codex").ok_or(FOREIGN_CODEX)?;
         // Another Terax set this up last. Removing this one leaves it alone.
-        if command != cli {
+        if remove && command != cli {
+            return Ok(text.into());
+        }
+        if !remove {
             let mut text = text.to_owned();
-            if !remove {
+            if command != cli {
                 text.replace_range(codex_command(&text)?, &json!(cli).to_string());
             }
             return Ok(text);
-        }
-        if !remove {
-            return Ok(text.into());
         }
     }
     if remove {
         if existing.is_none() {
             return Ok(text.into());
         }
-        let result = text.replacen(&block, "", 1);
-        if toml_entry(&result)?.is_some() {
-            return Err(CONFLICT.into());
+        let before = toml_entry(original.unwrap_or_default())?;
+        if let Some(command) = taken_over(before.as_ref(), "codex", cli) {
+            let mut text = text.to_owned();
+            text.replace_range(codex_command(&text)?, &json!(command).to_string());
+            return Ok(text);
         }
-        return Ok(result);
+        return without_terax(text);
     }
     if existing.is_some() {
         return Ok(text.into());
@@ -353,7 +404,7 @@ fn transform(
     original: Option<&str>,
 ) -> Result<String, String> {
     if file == File::Codex {
-        return codex(before.unwrap_or_default(), cli, remove);
+        return codex(before.unwrap_or_default(), cli, remove, original);
     }
     let text = json_text(before);
     let original = original.map(|text| json_text(Some(text)));
@@ -361,15 +412,25 @@ fn transform(
     let mut out = if file == File::Claude {
         let entry = json!({"type":"stdio","command":cli,"args":["mcp","claude"]});
         let path = ["mcpServers", "terax"];
-        match agent_json::member(text, &path)?.filter(|found| *found != entry) {
+        let point_to = |command: &str| {
+            agent_json::replace(text, &[path[0], path[1], "command"], &json!(command))
+        };
+        match agent_json::member(text, &path)? {
             None => agent_json::set_member(text, &path, &entry, remove, original)?,
-            Some(found) => match own_entry(&found, "claude").ok_or(FOREIGN_CLAUDE)? {
-                command if command == cli && remove => {
-                    agent_json::set_member(text, &path, &found, true, original)?
+            Some(found) => {
+                let command = own_entry(&found, "claude")
+                    .or((found == entry).then_some(cli))
+                    .ok_or(FOREIGN_CLAUDE)?;
+                let before = agent_json::member(original.unwrap_or("{}"), &path)?;
+                match (command == cli, remove) {
+                    (true, true) => match taken_over(before.as_ref(), "claude", cli) {
+                        Some(command) => point_to(command)?,
+                        None => agent_json::set_member(text, &path, &found, true, original)?,
+                    },
+                    (false, false) => point_to(cli)?,
+                    _ => text.into(),
                 }
-                command if command == cli || remove => text.into(),
-                _ => agent_json::replace(text, &[path[0], path[1], "command"], &json!(cli))?,
-            },
+            }
         }
     } else {
         json_settings(
@@ -394,19 +455,22 @@ fn json_text(text: Option<&str>) -> &str {
     text.filter(|_| !blank(text)).unwrap_or("{}")
 }
 
-fn fragments(
-    file: File,
-    before: Option<&str>,
-    after: &str,
-    cli: &str,
-) -> Result<Vec<String>, String> {
+fn fragments(file: File, before: Option<&str>, after: &str) -> Result<Vec<String>, String> {
     let Some(before) = before.filter(|_| !blank(before)) else {
         return Ok(vec![after.into()]);
     };
     if file == File::Codex {
         return Ok(vec![match after.strip_prefix(before) {
             Some(suffix) => suffix.into(),
-            None => codex("", cli, false)?,
+            None if toml_entry(before)?.is_some() => {
+                let command = codex_command(after)?;
+                let line = after[..command.start].rfind('\n').map_or(0, |at| at + 1);
+                after[line..command.end].into()
+            }
+            None => terax_tables(after)
+                .into_iter()
+                .map(|table| &after[table])
+                .collect(),
         }]);
     }
     agent_json::additions(before, after)
@@ -587,7 +651,7 @@ fn prepare(
             };
             files.push(Change {
                 path: shown(&target),
-                edits: fragments(*file, a.as_deref(), b.as_deref().unwrap_or_default(), cli)?,
+                edits: fragments(*file, a.as_deref(), b.as_deref().unwrap_or_default())?,
             });
         }
         edits.push(Edit {
@@ -1554,11 +1618,14 @@ mod tests {
             let plan = prepare(&dir, agent, &paths, false).unwrap();
             assert!(plan.incomplete);
             let shown = plan.preview.files[0].edits.concat();
-            assert!(shown.contains("app.crynta.terax/terax"), "{shown}");
-            assert!(!shown.contains("PRIVATE"), "{shown}");
+            let cli = json!(dir.join("terax")).to_string();
+            let line = match file {
+                File::Codex => format!("command = {cli}"),
+                _ => format!("\"command\":{cli}"),
+            };
+            assert_eq!(shown.trim(), line);
             apply(plan);
 
-            let cli = json!(dir.join("terax")).to_string();
             let changed = fs::read_to_string(&path).unwrap();
             let quoted = if file == File::Codex {
                 format!("'{other}'")
@@ -1579,7 +1646,39 @@ mod tests {
                 None,
             );
             assert_eq!(left.unwrap(), changed);
+
+            // Removing gives the entry back, also after somebody else wrote.
+            let edited = changed
+                .replace("PRIVATE", "NEW")
+                .replace("model = \"o\"", "model = \"p\"");
+            assert_ne!(edited, changed);
+            fs::write(&path, &edited).unwrap();
+            apply(prepare(&dir, agent, &paths, true).unwrap());
+            let back = fs::read_to_string(&path).unwrap();
+            let theirs = json!(other).to_string();
+            assert_eq!(back, edited.replace(&cli, &theirs));
         }
+    }
+
+    #[test]
+    fn removing_the_codex_entry_takes_its_tool_tables_and_nothing_else() {
+        let cli = "/x/Terax/bridges/app.crynta.terax/terax";
+        let own = codex("", cli, false, None).unwrap();
+        let tools = "[mcp_servers.terax.tools.agent_list]\napproval_mode = \"approve\"\n";
+        let text = format!(
+            "model = \"o\"\n\n{own}\n# mine\n[mcp_servers.mine]\ncommand = \"x\"\n\n{tools}\n# last\n[tui]\na = 1\n"
+        );
+        assert_eq!(
+            codex(&text, cli, true, None).unwrap(),
+            "model = \"o\"\n\n\n# mine\n[mcp_servers.mine]\ncommand = \"x\"\n\n\n# last\n[tui]\na = 1\n"
+        );
+        let shown = fragments(File::Codex, Some("model = \"o\"\n"), &text).unwrap();
+        assert!(shown.concat().contains(&own));
+        let only = fragments(File::Codex, Some("[tui]\na = 1\n"), &text).unwrap();
+        assert_eq!(only.concat(), format!("{own}{tools}"));
+        // A line that only looks like a table keeps everything as it is.
+        let tricky = format!("{own}note = \"\"\"\n[tui]\n\"\"\"\n");
+        assert!(codex(&tricky, cli, true, None).is_err());
     }
 
     #[test]

@@ -770,7 +770,16 @@ pub(super) fn additions(before: &str, after: &str) -> Result<Vec<String>, String
                 let mut previous = None;
                 for m in right {
                     if let Some(node) = map.get(&m.key) {
-                        collect(node, &m.value, a, b, out);
+                        match (&node.kind, &m.value.kind) {
+                            (Kind::Object(_), Kind::Object(_))
+                            | (Kind::Array(_), Kind::Array(_)) => {
+                                collect(node, &m.value, a, b, out)
+                            }
+                            _ if node.value(a) != m.value.value(b) => {
+                                emit(out, None, m.start, m.value.end)
+                            }
+                            _ => {}
+                        }
                     } else {
                         emit(out, previous, m.start, m.value.end)
                     }
@@ -786,7 +795,6 @@ pub(super) fn additions(before: &str, after: &str) -> Result<Vec<String>, String
                     end = Some(item.end);
                 }
             }
-            _ if old.value(a) != new.value(b) => out.push(b[new.start..new.end].to_owned()),
             _ => {}
         }
     }
