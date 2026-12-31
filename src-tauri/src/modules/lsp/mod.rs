@@ -149,40 +149,76 @@ pub fn lsp_host_pid() -> u32 {
     std::process::id()
 }
 
+/// Listing servers uses the current search path. Only a manual retry may refresh it.
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum LspDetection {
+    Command(String),
+    Recheck { recheck: String },
+}
+
 #[tauri::command]
 #[specta::specta]
-pub async fn lsp_detect(command: String) -> Option<String> {
-    tauri::async_runtime::spawn_blocking(move || resolve_binary_path(&command))
+pub async fn lsp_detect(app: tauri::AppHandle, command: LspDetection) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<LspState>().detect_command(command))
         .await
         .ok()
         .flatten()
 }
 
-fn resolve_binary_path(command: &str) -> Option<String> {
-    env::resolve_binary(command).map(|path| path.to_string_lossy().into_owned())
+fn resolve_server_path(command: &str, recheck: bool) -> Option<String> {
+    env::resolve_server(command, recheck).map(|(path, _)| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) -> Option<String> {
-    let probe = app
-        .state::<LspState>()
-        .binary_probes
-        .lock()
-        .unwrap()
-        .entry(command.clone())
-        .or_default()
-        .clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut value = probe.lock().unwrap();
-        if refresh || value.is_none() {
-            *value = Some(resolve_binary_path(&command));
-        }
-        value.clone().flatten()
+        app.state::<LspState>()
+            .probe(&command, refresh, || resolve_server_path(&command, false))
     })
     .await
     .ok()
     .flatten()
+}
+
+impl LspState {
+    fn detect_command(&self, command: LspDetection) -> Option<String> {
+        match command {
+            LspDetection::Command(name) => self.detect(&name, || {
+                env::resolve_binary(&name).map(|path| path.to_string_lossy().into_owned())
+            }),
+            LspDetection::Recheck { recheck: name } => {
+                self.detect(&name, || resolve_server_path(&name, true))
+            }
+        }
+    }
+
+    fn detect(&self, command: &str, resolve: impl FnOnce() -> Option<String>) -> Option<String> {
+        let path = resolve();
+        self.binary_probes.lock().unwrap().remove(command);
+        path
+    }
+
+    fn probe(
+        &self,
+        command: &str,
+        refresh: bool,
+        resolve: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let probe = self
+            .binary_probes
+            .lock()
+            .unwrap()
+            .entry(command.to_owned())
+            .or_default()
+            .clone();
+        let mut value = probe.lock().unwrap();
+        if refresh || value.is_none() {
+            *value = Some(resolve());
+        }
+        value.clone().flatten()
+    }
 }
 
 #[tauri::command]
@@ -219,9 +255,10 @@ pub async fn lsp_spawn(
     state.reserve(id, window.label().to_owned(), identity)?;
     let spawn_log = format!("cmd={command} root={}", root.display());
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let binary = env::resolve_binary(&command)
+        let (binary, path) = env::resolve_server(&command, false)
             .ok_or_else(|| format!("lsp: binary not found: {command}"))?;
-        let extra_env = env.unwrap_or_default();
+        let mut extra_env = env.unwrap_or_default();
+        env::apply_server_path(&mut extra_env, path);
         let session = session::spawn(
             id,
             app.clone(),
@@ -316,6 +353,10 @@ pub async fn lsp_kill(
 #[cfg(test)]
 #[path = "tests/ownership.rs"]
 mod ownership_tests;
+
+#[cfg(all(test, windows))]
+#[path = "tests/windows_probe.rs"]
+mod windows_probe;
 
 #[cfg(all(test, unix))]
 mod tests {

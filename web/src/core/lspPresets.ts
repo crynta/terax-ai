@@ -1,3 +1,5 @@
+export const LSP_SERVER_FOUND = "terax://lsp-server-found";
+
 export type LspPreset = {
   id: string;
   name: string;

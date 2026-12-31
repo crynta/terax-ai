@@ -96,6 +96,42 @@ pub fn resolve_binary(command: &str) -> Option<PathBuf> {
     resolve(command, Duration::MAX)
 }
 
+/// A launcher already on PATH can still need a newly installed interpreter.
+/// The refreshed PATH belongs to language servers and their children.
+pub(super) fn resolve_server(command: &str, recheck: bool) -> Option<(PathBuf, Option<String>)> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    if let Some(path) = server_path(recheck) {
+        let binary = find_in(command, Some(&path))?;
+        return Some((binary, Some(path)));
+    }
+    resolve_binary(command).map(|binary| (binary, None))
+}
+
+fn server_path(recheck: bool) -> Option<String> {
+    // Share manual checks even when the first one follows an automatic miss.
+    static LAST: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if recheck && last.as_ref().is_none_or(|(at, _)| at.elapsed() >= AGAIN) {
+        let path = wider_path()
+            .map(|path| join(&path, &search_path().unwrap_or_default()))
+            .or_else(|| last.take()?.1);
+        *last = Some((Instant::now(), path));
+    }
+    last.as_ref()?.1.clone()
+}
+
+pub(super) fn apply_server_path(env: &mut HashMap<String, String>, path: Option<String>) {
+    if let Some(path) = path {
+        if cfg!(windows) && env.keys().any(|key| key.eq_ignore_ascii_case("PATH")) {
+            return;
+        }
+        env.entry("PATH".into()).or_insert(path);
+    }
+}
+
 /// Also finds what was installed since Terax opened.
 pub fn resolve_new_binary(command: &str) -> Option<PathBuf> {
     resolve(command, AGAIN)
@@ -113,11 +149,18 @@ fn resolve(command: &str, fresh: Duration) -> Option<PathBuf> {
 }
 
 fn find(command: &str) -> Option<PathBuf> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let path = server_env_overlay()
+    find_in(command, search_path().as_deref())
+}
+
+fn search_path() -> Option<String> {
+    server_env_overlay()
         .get("PATH")
         .cloned()
-        .or_else(|| std::env::var("PATH").ok());
+        .or_else(|| std::env::var("PATH").ok())
+}
+
+fn find_in(command: &str, path: Option<&str>) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     which::which_in(command, path, cwd).ok()
 }
 
@@ -181,21 +224,20 @@ fn wider_path() -> Option<String> {
 #[cfg(windows)]
 fn wider_path() -> Option<String> {
     use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ,
-        RRF_RT_REG_SZ,
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
     };
     fn read(root: HKEY, key: &str) -> Option<String> {
         let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let (key, name) = (wide(key), wide("Path"));
         let mut buffer = vec![0u16; 32 * 1024];
         let mut bytes = (buffer.len() * 2) as u32;
-        // Expands variables such as %USERPROFILE%.
+        // REG_SZ also accepts expanded values. Asking for REG_EXPAND_SZ requires RRF_NOEXPAND.
         let status = unsafe {
             RegGetValueW(
                 root,
                 key.as_ptr(),
                 name.as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                RRF_RT_REG_SZ,
                 std::ptr::null_mut(),
                 buffer.as_mut_ptr().cast(),
                 &mut bytes,
@@ -332,11 +374,26 @@ mod tests {
         assert_eq!(join("", &path(&["/a"])), path(&["/a"]));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_windows_path_outside_the_process_environment() {
+        assert!(wider_path().is_some());
+    }
+
     #[cfg(unix)]
     #[test]
     fn resolve_binary_finds_sh() {
         let p = resolve_binary("sh").expect("sh must resolve");
         assert!(p.is_absolute());
+    }
+
+    #[test]
+    fn a_server_can_override_its_search_path() {
+        let key = if cfg!(windows) { "Path" } else { "PATH" };
+        let mut env = HashMap::from([(key.to_owned(), "custom".to_owned())]);
+        apply_server_path(&mut env, Some("detected".into()));
+        assert_eq!(env[key], "custom");
+        assert_eq!(env.len(), 1);
     }
 
     #[test]
@@ -402,5 +459,86 @@ mod tests {
         let missing = Path::new("/nowhere/shell");
         assert!(capture(missing, &["-l", "-c"], |_| {}).is_none());
         assert!(capture(Path::new("/usr/bin/true"), &["-l", "-c"], |_| {}).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recheck_picks_up_an_installed_directory_without_refreshing_every_row() {
+        use super::super::{resolve_server_path, LspState};
+        use serde_json::json;
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        // Use a child so neither PATH nor process-wide caches touch other tests.
+        const CHILD: &str = "TERAX_TEST_LSP_RECHECK";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let shell = home.path().join("shell");
+            fs::write(
+                &shell,
+                r#"#!/bin/sh
+if [ "$2" = "-i" ]; then
+    printf x >> "$HOME/lookups"
+    if [ -d "$HOME/new tools" ]; then PATH="$HOME/new tools:$PATH"; fi
+fi
+printf '__TERAX_ENV__PATH=%s\0__TERAX_ENV__' "$PATH"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("recheck_picks_up_an_installed_directory_without_refreshing_every_row")
+                .env_clear()
+                .envs(std::env::vars_os().filter(|(k, _)| k == "LD_LIBRARY_PATH"))
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .env("SHELL", shell)
+                .env("PATH", home.path())
+                .current_dir(home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read(home.path().join("lookups")).unwrap(), b"xx");
+            return;
+        }
+
+        let state = LspState::default();
+        let detect = |request| state.detect_command(serde_json::from_value(request).unwrap());
+        let name = "fixture-language-server";
+        let probe = |command: &str, refresh| {
+            state.probe(command, refresh, || resolve_server_path(command, false))
+        };
+        assert!(probe(name, false).is_none());
+        assert!(probe("launcher", false).is_none());
+        let bin = PathBuf::from(std::env::var_os("HOME").unwrap()).join("new tools");
+        fs::create_dir(&bin).unwrap();
+        let server = bin.join(name);
+        fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(bin.join("fixture-note"), "plain text").unwrap();
+        // The launcher is on the old PATH, but its interpreter was just installed.
+        fs::write("launcher", "#!/usr/bin/env fixture-language-server\n").unwrap();
+        fs::set_permissions("launcher", fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(probe("another-missing-server", true).is_none());
+        assert!(probe("launcher", false).is_none());
+        assert!(probe("launcher", true).is_some());
+        assert!(probe(name, false).is_none());
+        assert_eq!(fs::read("lookups").unwrap(), b"x");
+        assert!(detect(json!({"recheck": "launcher"})).is_some());
+        let (launcher, path) = resolve_server("launcher", false).unwrap();
+        let mut extra = HashMap::new();
+        apply_server_path(&mut extra, path);
+        assert!(Command::new(launcher)
+            .envs(server_env_overlay().iter())
+            .envs(&extra)
+            .status()
+            .unwrap()
+            .success());
+        let found = detect(json!({"recheck": name}));
+        assert!(found.is_some(), "recheck missed the new directory");
+        assert_eq!(resolve_server(name, false).unwrap().0, server);
+        assert_eq!(probe(name, false), found);
+        assert!(resolve_binary(name).is_none());
+        assert!(detect(json!(name)).is_none());
+        assert!(detect(json!({"recheck": "fixture-note"})).is_none());
     }
 }

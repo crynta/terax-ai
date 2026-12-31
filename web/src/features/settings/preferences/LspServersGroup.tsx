@@ -3,7 +3,12 @@ import {
   type LspActivation,
   type LspCustomServer,
 } from "@/core/commands";
-import { allServers, type LspPreset } from "@/core/lspPresets";
+import { commands as editorCommands } from "@/core/editorBindings";
+import {
+  allServers,
+  LSP_SERVER_FOUND,
+  type LspPreset,
+} from "@/core/lspPresets";
 import { resolveLspSwitchState } from "@/features/settings/components/lspSwitchState";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -16,6 +21,7 @@ import {
   Refresh01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
+import { emit } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -25,6 +31,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import { describeError, SettingGroup, SettingRow, useSettings } from "../form";
 
@@ -37,7 +44,7 @@ function detect(command: string, again = false): Promise<string | null> {
   if (!again) {
     const request = pending.get(command);
     if (request) return request;
-    const current = detected().get(command);
+    const current = untrack(detected).get(command);
     if (current !== undefined) return Promise.resolve(current);
   } else {
     setDetected((previous) => {
@@ -46,14 +53,16 @@ function detect(command: string, again = false): Promise<string | null> {
       return values;
     });
   }
-  const next = commands
-    .lspDetect(command)
+  const next = (
+    again
+      ? commands.lspDetect({ recheck: command })
+      : editorCommands.lspProbe(command, true)
+  )
     .catch(() => null)
     .then((path) => {
-      if (pending.get(command) === next) {
-        pending.delete(command);
-        setDetected((previous) => new Map(previous).set(command, path));
-      }
+      if (pending.get(command) !== next) return null;
+      pending.delete(command);
+      setDetected((previous) => new Map(previous).set(command, path));
       return path;
     });
   pending.set(command, next);
@@ -73,6 +82,12 @@ export function LspServersGroup() {
     for (const server of list) void detect(server.command);
   });
 
+  const recheck = async (server: LspPreset) => {
+    const path = await detect(server.command, true);
+    if (path && settings.prefs.lspActivation[server.id] === "enabled")
+      await emit(LSP_SERVER_FOUND, server.id);
+    return path;
+  };
   const activate = (id: string, value: LspActivation) =>
     commands.settingsSetLspActivation(id, value);
   const remove = async (id: string) => {
@@ -130,7 +145,7 @@ export function LspServersGroup() {
                     class={ACTION_CLASS}
                     aria-label={`Detect ${server.name} again`}
                     title="Detect again"
-                    onClick={() => void detect(server.command, true)}
+                    onClick={() => settings.submit(() => recheck(server))}
                   >
                     <Icon icon={Refresh01Icon} size={12} strokeWidth={1.75} />
                   </button>
@@ -171,7 +186,7 @@ export function LspServersGroup() {
           <InstallDialog
             server={server}
             onClose={() => setInstallTarget(undefined)}
-            detect={() => detect(server.command, true)}
+            detect={() => recheck(server)}
             enable={() => activate(server.id, "enabled")}
           />
         )}

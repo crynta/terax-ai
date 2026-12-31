@@ -2,7 +2,7 @@ import { commands as editorCommands } from "@/core/editorBindings";
 import { commands } from "@/core/commands";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { toast } from "@/ui/toast";
 import { LspProvider } from "../editorLsp";
 import { LspStatusPill } from "../LspStatusPill";
@@ -10,9 +10,12 @@ import { LspStatusPill } from "../LspStatusPill";
 vi.mock("@/core/editorBindings", () => ({ commands: { lspProbe: vi.fn() } }));
 vi.mock("@/core/commands", () => ({
   commands: {
+    lspDetect: vi.fn(),
     settingsSetLspActivation: vi.fn().mockResolvedValue(null),
   },
 }));
+
+beforeAll(() => import("@/ui/AnchoredPopover"));
 
 afterEach(() => {
   cleanup();
@@ -41,10 +44,11 @@ it("offers to enable a detected server through typed settings IPC", async () => 
   );
 });
 
-it("rechecks a missing server from the install menu", async () => {
-  vi.mocked(editorCommands.lspProbe)
-    .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce("/bin/typescript-language-server");
+it("refreshes the search path from the install menu", async () => {
+  vi.mocked(editorCommands.lspProbe).mockResolvedValue(null);
+  vi.mocked(commands.lspDetect).mockResolvedValueOnce(
+    "/new/bin/typescript-language-server",
+  );
   const ui = render(() => (
     <LspProvider native environment={{ kind: "local" }}>
       <LspStatusPill filePath="/project/main.ts" />
@@ -55,10 +59,15 @@ it("rechecks a missing server from the install menu", async () => {
   );
   flush();
   fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+  await vi.waitFor(() =>
+    expect(commands.lspDetect).toHaveBeenCalledExactlyOnceWith({
+      recheck: "typescript-language-server",
+    }),
+  );
   expect(
     await ui.findByRole("button", { name: "Enable TypeScript LSP" }),
   ).toBeDefined();
-  expect(editorCommands.lspProbe).toHaveBeenCalledTimes(2);
+  expect(editorCommands.lspProbe).toHaveBeenCalledOnce();
 });
 
 it("keeps the local language server controls out of WSL workspaces", () => {
@@ -73,9 +82,9 @@ it("keeps the local language server controls out of WSL workspaces", () => {
 });
 
 it("reports a rejected recheck and lets the user retry", async () => {
-  const probe = vi
-    .mocked(editorCommands.lspProbe)
-    .mockResolvedValueOnce(null)
+  vi.mocked(editorCommands.lspProbe).mockResolvedValueOnce(null);
+  const recheck = vi
+    .mocked(commands.lspDetect)
     .mockRejectedValueOnce(new Error("Server check failed"))
     .mockResolvedValueOnce("/bin/typescript-language-server");
   const report = vi.spyOn(toast, "error").mockImplementation(() => "");
@@ -104,8 +113,10 @@ it("reports a rejected recheck and lets the user retry", async () => {
     expect(
       await ui.findByRole("button", { name: "Enable TypeScript LSP" }),
     ).toBeTruthy();
-    expect(probe).toHaveBeenCalledTimes(3);
-    expect(probe).toHaveBeenLastCalledWith("typescript-language-server", true);
+    expect(recheck).toHaveBeenCalledTimes(2);
+    expect(recheck).toHaveBeenLastCalledWith({
+      recheck: "typescript-language-server",
+    });
   } finally {
     report.mockRestore();
   }
