@@ -349,4 +349,20 @@ describe("shader uniform layout", () => {
     expect(GLYPH_SHADER).not.toMatch(/textureSample\(/);
     expect(GLYPH_SHADER).toMatch(/textureLoad\(coverage_texture/);
   });
+
+  it("carries the glass opacity in the theme background's alpha, 1 by default", () => {
+    const uniform = new ScreenUniform();
+    const at = SCREEN_OFFSET.themeBackground / 4 + 3;
+    uniform.pack(STATE);
+    expect(view(uniform).f[at]).toBe(1);
+    uniform.pack({ ...STATE, backgroundAlpha: 0.35 });
+    expect(view(uniform).f[at]).toBeCloseTo(0.35, 6);
+  });
+
+  it("keeps coloured cells opaque and writes default ones premultiplied", () => {
+    expect(BACKGROUND_SHADER).toContain(
+      "if (is_theme_background) { return vec4f(color * theme_alpha, theme_alpha); }",
+    );
+    expect(BACKGROUND_SHADER).toContain("return vec4f(color, 1.0);");
+  });
 });

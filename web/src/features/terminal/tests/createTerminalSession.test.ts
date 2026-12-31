@@ -34,12 +34,14 @@ const defaults = {
 const [getFont, setFont] = createSignal(font);
 const [getSettings, setSettings] = createSignal(defaults);
 const [themeRevision, setThemeRevision] = createSignal(0);
+const [backgroundAlpha] = createSignal(1);
 vi.mock("../sessionServices", () => ({
   useTerminalSessionServices: () => ({
     services,
     settings: getSettings,
     font: getFont,
     themeRevision,
+    backgroundAlpha,
   }),
 }));
 

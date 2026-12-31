@@ -24,6 +24,7 @@ import {
 import { snapOffsetCss } from "./TerminalFit";
 import { devicePixelScale } from "./terminalVisuals";
 import type { WebGpuSharedResources } from "./WebGpuSharedResources";
+import { canvasAlphaMode, terminalBackgroundAlpha } from "./backgroundAlpha";
 
 /**
  * One WebGPU canvas for a whole window's terminal area, shared by every visible pane.
@@ -186,6 +187,9 @@ export class WebGpuWindowCanvas {
   #geometryCorrections = 0;
   #reconfigurations = 0;
   #disposed = false;
+  #device: GPUDevice;
+  #format: GPUTextureFormat;
+  #alphaMode: GPUCanvasAlphaMode = "opaque";
 
   constructor(
     configuration: WindowCanvasConfiguration,
@@ -213,6 +217,8 @@ export class WebGpuWindowCanvas {
     }
     this.#hooks = hooks;
     this.canvas = canvas;
+    this.#device = configuration.device;
+    this.#format = configuration.format;
     this.#context = context;
     this.#generation = configuration.generation;
     this.#textureLimit = textureLimit(configuration.device);
@@ -319,6 +325,27 @@ export class WebGpuWindowCanvas {
     return this.#dirty;
   }
 
+  /**
+   * Switches the canvas between `opaque` and `premultiplied` when a glass theme turns on or
+   * off. Reconfiguring keeps the element and its size (never unconfigured or shrunk, see
+   * TERAX.md); the swapchain it retires lingers until JavaScriptCore collects it, so this
+   * runs only on a real change, before the frame acquires its texture.
+   */
+  #syncAlphaMode(): void {
+    const mode = canvasAlphaMode(terminalBackgroundAlpha());
+    if (mode === this.#alphaMode) return;
+    this.#alphaMode = mode;
+    this.#context.configure({
+      device: this.#device,
+      format: this.#format,
+      alphaMode: mode,
+    });
+    this.#reconfigurations += 1;
+    // Reconfiguring cleared the canvas: a pane this frame does not draw shows its own
+    // background again until it is drawn (as after `reconfigure`).
+    for (const state of this.#panes.values()) state.drawn = false;
+  }
+
   /** The window must draw again (resumed from a pause, a device change). */
   markDirty(): void {
     this.#dirty = true;
@@ -329,10 +356,12 @@ export class WebGpuWindowCanvas {
     if (this.#disposed || configuration.generation === this.#generation) return;
     const limit = textureLimit(configuration.device);
     this.#backing.prepareForDevice(limit, this.#scale);
+    this.#device = configuration.device;
+    this.#format = configuration.format;
     this.#context.configure({
       device: configuration.device,
       format: configuration.format,
-      alphaMode: "opaque",
+      alphaMode: this.#alphaMode,
     });
     this.#generation = configuration.generation;
     this.#textureLimit = limit;
@@ -428,9 +457,10 @@ export class WebGpuWindowCanvas {
     for (const entry of this.#panes) {
       if (!entry[1].rect || !entry[0].drawable()) continue;
       drawable.push(entry);
-      clear ??= rgbClear(entry[0].background());
+      clear ??= rgbClear(entry[0].background(), terminalBackgroundAlpha());
     }
     if (!clear) return { drawn: 0, revealed: [] };
+    this.#syncAlphaMode();
     const pass = encoder.beginRenderPass({
       label: "Terax terminal window pass",
       colorAttachments: [
@@ -649,11 +679,12 @@ export class WebGpuWindowCanvas {
   }
 }
 
-function rgbClear(color: Rgb): GPUColor {
+/** The clear colour, premultiplied: a `premultiplied` canvas expects rgb already scaled. */
+export function rgbClear(color: Rgb, alpha = 1): GPUColor {
   return {
-    r: color[0] / 255,
-    g: color[1] / 255,
-    b: color[2] / 255,
-    a: 1,
+    r: (color[0] / 255) * alpha,
+    g: (color[1] / 255) * alpha,
+    b: (color[2] / 255) * alpha,
+    a: alpha,
   };
 }

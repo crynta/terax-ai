@@ -357,7 +357,7 @@ export const commands = {
 	 *  `dark` only matters for Mica, which tints its own backdrop and cannot read
 	 *  the webview's theme.
 	 */
-	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background }, options),
+	windowSetBackdrop: (enabled: boolean, dark: boolean, background: string | null, material: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("window_set_backdrop", { enabled, dark, background, material }, options),
 	windowPresentationState: (options?: InvokeOptions) => __TAURI_INVOKE<PresentationSnapshot>("window_presentation_state", undefined, options),
 	stateStreamOpen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("state_stream_open", undefined, options),
 	aiStartTurn: (request: StartTurn_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Outcome>("ai_start_turn", { request }, options),

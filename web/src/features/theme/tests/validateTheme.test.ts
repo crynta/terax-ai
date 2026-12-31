@@ -148,4 +148,30 @@ describe("validateTheme", () => {
       expect(result.theme.editorTheme).toEqual({ dark: "tokyo" });
     }
   });
+
+  it("accepts a boolean vibrancy.sidebar and drops a false one", () => {
+    const on = validateTheme(baseTheme({ vibrancy: { sidebar: true } }));
+    expect(on.ok && on.theme.vibrancy).toEqual({ sidebar: true });
+    const off = validateTheme(baseTheme({ vibrancy: { sidebar: false } }));
+    expect(off.ok && off.theme.vibrancy).toBeUndefined();
+  });
+
+  it("rejects a malformed vibrancy block", () => {
+    expect(validateTheme(baseTheme({ vibrancy: true })).ok).toBe(false);
+    expect(validateTheme(baseTheme({ vibrancy: { sidebar: "yes" } })).ok).toBe(
+      false,
+    );
+  });
+
+  it("accepts a vibrancy.terminal opacity within range and drops a full one", () => {
+    const glass = validateTheme(baseTheme({ vibrancy: { terminal: 0.35 } }));
+    expect(glass.ok && glass.theme.vibrancy).toEqual({ terminal: 0.35 });
+    const full = validateTheme(baseTheme({ vibrancy: { terminal: 1 } }));
+    expect(full.ok && full.theme.vibrancy).toBeUndefined();
+    for (const bad of [0.1, 1.5, "0.5", Number.NaN]) {
+      expect(validateTheme(baseTheme({ vibrancy: { terminal: bad } })).ok).toBe(
+        false,
+      );
+    }
+  });
 });

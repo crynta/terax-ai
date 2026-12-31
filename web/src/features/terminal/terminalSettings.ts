@@ -14,6 +14,8 @@ import { DEFAULT_MAC_OPTION_AS_ALT } from "@/features/terminal/ghostty/input/mac
 import { DEFAULT_SCROLL_SPEED } from "@/features/terminal/ghostty/input/terminalWheel";
 import { resolveTerminalFont } from "@/features/theme";
 import { getDefaultTheme } from "@/features/theme/themes";
+import { terminalGlassAlpha } from "@/features/theme/terminalGlass";
+import { IS_MAC } from "@/core/platform";
 import type { Theme, ThemeMode } from "@/features/theme";
 import { isTauri } from "@tauri-apps/api/core";
 import { createMemo, createSignal, onSettled } from "solid-js";
@@ -100,5 +102,12 @@ export function createTerminalVisualSettings(scaleWithZoom = true) {
     },
     { equals: (previous, next) => fontSpecKey(previous) === fontSpecKey(next) },
   );
-  return { font, themeRevision };
+  const backgroundAlpha = createMemo(() =>
+    terminalGlassAlpha(
+      theme?.activeTheme,
+      topic?.value?.windowVibrancy === true,
+      IS_MAC,
+    ),
+  );
+  return { font, themeRevision, backgroundAlpha };
 }

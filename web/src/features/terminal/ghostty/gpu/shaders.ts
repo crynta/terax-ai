@@ -54,6 +54,9 @@ export const SCREEN_FLAG_CURSOR_BLOCK = 16;
  * - A glyph that overhangs to the left is clipped where the neighbour's background differs,
  *   so it cannot paint over a selection or a coloured cell.
  * - Cell-exact shapes (box drawing, shades) keep their coverage as drawn, without contrast.
+ * - `theme_background.a` is the glass opacity (1 unless a glass theme is on). Cells showing the
+ *   theme background write it premultiplied into a `premultiplied` canvas; coloured cells,
+ *   selection and the cursor stay opaque. At 1 the output is the opaque colour as before.
  */
 const COMMON = /* wgsl */ `
 struct Screen {
@@ -217,8 +220,9 @@ fn fragment_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let local_position = position.xy - vec2f(screen.origin) + vec2f(0.0, f32(screen.shift_y));
   let pixel = vec2u(local_position);
   let cell = pixel / screen.cell_size;
+  let theme_alpha = screen.theme_background.a;
   if (cell.x >= screen.dims.x || cell.y >= screen.dims.y) {
-    return vec4f(screen.theme_background.rgb, 1.0);
+    return vec4f(screen.theme_background.rgb * theme_alpha, theme_alpha);
   }
   let index = cell.y * screen.dims.x + cell.x;
   let record = cells[index];
@@ -248,7 +252,9 @@ fn fragment_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     span_width = 2u * screen.cell_size.x;
   }
   let color = decoration_color(record, background, local, span_width);
-  if ((screen.flags & 32u) != 0u && all(abs(color - screen.theme_background.rgb) < vec3f(0.001))) { discard; }
+  let is_theme_background = all(abs(color - screen.theme_background.rgb) < vec3f(0.001));
+  if ((screen.flags & 32u) != 0u && is_theme_background) { discard; }
+  if (is_theme_background) { return vec4f(color * theme_alpha, theme_alpha); }
   return vec4f(color, 1.0);
 }
 `;

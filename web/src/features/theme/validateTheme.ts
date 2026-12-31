@@ -1,3 +1,4 @@
+import { MIN_TERMINAL_GLASS } from "./terminalGlass";
 import type {
   Theme,
   ThemeColors,
@@ -195,6 +196,30 @@ export function validateTheme(raw: unknown): ValidationResult {
     if (isStr(raw.editorTheme.light)) et.light = raw.editorTheme.light;
     if (isStr(raw.editorTheme.dark)) et.dark = raw.editorTheme.dark;
     if (et.light || et.dark) theme.editorTheme = et;
+  }
+  if (raw.vibrancy !== undefined) {
+    if (!isObj(raw.vibrancy))
+      return { ok: false, error: "vibrancy must be an object" };
+    const sidebar = raw.vibrancy.sidebar;
+    if (sidebar !== undefined && typeof sidebar !== "boolean")
+      return { ok: false, error: "vibrancy.sidebar must be a boolean" };
+    const terminal = raw.vibrancy.terminal;
+    if (
+      terminal !== undefined &&
+      (typeof terminal !== "number" ||
+        !Number.isFinite(terminal) ||
+        terminal < MIN_TERMINAL_GLASS ||
+        terminal > 1)
+    )
+      return {
+        ok: false,
+        error: `vibrancy.terminal must be a number from ${MIN_TERMINAL_GLASS} to 1`,
+      };
+    const vibrancy: NonNullable<Theme["vibrancy"]> = {};
+    if (sidebar) vibrancy.sidebar = sidebar;
+    if (terminal !== undefined && terminal < 1) vibrancy.terminal = terminal;
+    if (vibrancy.sidebar || vibrancy.terminal !== undefined)
+      theme.vibrancy = vibrancy;
   }
   return { ok: true, theme };
 }

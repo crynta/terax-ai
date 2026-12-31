@@ -31,6 +31,24 @@ pub fn window_backdrop_kind() -> Backdrop {
     backdrop_for(std::env::consts::OS, os_build())
 }
 
+/// The macOS material behind the window. `Window` is the whole-window
+/// backdrop; `Sidebar` is the lighter Finder-sidebar glass that lets the
+/// desktop colours through, asked for by glass themes. Ignored elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Material {
+    Window,
+    Sidebar,
+}
+
+/// The material named by the frontend. Anything unknown falls back to the
+/// whole-window backdrop rather than being trusted.
+pub fn parse_material(value: Option<&str>) -> Material {
+    match value {
+        Some("sidebar") => Material::Sidebar,
+        _ => Material::Window,
+    }
+}
+
 /// Window background used when the frontend cannot report the theme colour.
 fn fallback_background(dark: bool) -> [u8; 3] {
     if dark {
@@ -69,12 +87,14 @@ pub fn window_set_backdrop(
     enabled: bool,
     dark: bool,
     background: Option<String>,
+    material: Option<String>,
 ) -> Result<(), String> {
     let rgb = background
         .as_deref()
         .and_then(parse_hex_rgb)
         .unwrap_or_else(|| fallback_background(dark));
-    set_backdrop(&window, enabled, dark, rgb)
+    let material = parse_material(material.as_deref());
+    set_backdrop(&window, enabled, dark, rgb, material)
 }
 
 #[cfg(target_os = "windows")]
@@ -103,19 +123,20 @@ fn set_backdrop(
     enabled: bool,
     _dark: bool,
     rgb: [u8; 3],
+    material: Material,
 ) -> Result<(), String> {
     use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial};
 
     if enabled {
         set_window_see_through(window, true, rgb)?;
         // UnderWindowBackground is the material meant for a whole-window
-        // backdrop; Sidebar/HudWindow are for panels drawn on top of content.
-        apply_vibrancy(
-            window,
-            NSVisualEffectMaterial::UnderWindowBackground,
-            None,
-            None,
-        )
+        // backdrop. Glass themes ask for Sidebar, the lighter Finder material:
+        // the panes drawn over it stay opaque, so only frame and sidebar show it.
+        let material = match material {
+            Material::Window => NSVisualEffectMaterial::UnderWindowBackground,
+            Material::Sidebar => NSVisualEffectMaterial::Sidebar,
+        };
+        apply_vibrancy(window, material, None, None)
         .map_err(|e| e.to_string())
     } else {
         clear_vibrancy(window).map_err(|e| e.to_string())?;
@@ -200,6 +221,7 @@ fn set_backdrop(
     enabled: bool,
     dark: bool,
     _rgb: [u8; 3],
+    _material: Material,
 ) -> Result<(), String> {
     use window_vibrancy::{apply_mica, clear_mica};
 
@@ -216,13 +238,25 @@ fn set_backdrop(
     _enabled: bool,
     _dark: bool,
     _rgb: [u8; 3],
+    _material: Material,
 ) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{backdrop_for, fallback_background, parse_hex_rgb, Backdrop, WIN11_BUILD};
+    use super::{
+        backdrop_for, fallback_background, parse_hex_rgb, parse_material, Backdrop, Material,
+        WIN11_BUILD,
+    };
+
+    #[test]
+    fn only_a_known_material_name_selects_the_sidebar_glass() {
+        assert_eq!(parse_material(Some("sidebar")), Material::Sidebar);
+        for other in [None, Some(""), Some("Sidebar"), Some("hud"), Some("window")] {
+            assert_eq!(parse_material(other), Material::Window, "{other:?}");
+        }
+    }
 
     #[test]
     fn frontend_colours_parse_strictly() {

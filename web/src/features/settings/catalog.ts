@@ -333,7 +333,7 @@ export const SETTINGS = {
   windowVibrancy: {
     page: "appearance",
     label: "See-through window frame",
-    text: "Panes stay solid.",
+    text: "Terminal and editor stay solid.",
     words: "vibrancy mica transparent blur glass translucent",
   },
   background: {

@@ -188,6 +188,7 @@ export function Sidebar(props: {
           {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape leaves whatever is inside. */}
           <div
             ref={sidebar.content}
+            data-sidebar-pane=""
             class="terax-pane flex h-full min-h-0 flex-col"
             onKeyDown={(event) => {
               // What floats over the page sends its keys here as well.
