@@ -6,7 +6,12 @@ import {
   type ScmTopics,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
+import {
+  notifyRepositoryChanged,
+  type RepositoryChangeReason,
+  requestFileRefresh,
+} from "@/core/gitChanges";
+import { observeRepositoryHead } from "@/core/gitWatch";
 import { IS_MAC } from "@/core/platform";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { PullSection } from "@/features/github/PullSection";
@@ -309,13 +314,17 @@ function RepositoryPanel(props: {
       root: string,
       env: WorkspaceEnv | null,
     ) => Promise<string> | Promise<void>,
+    reason: RepositoryChangeReason = "mutation",
   ) {
     const root = repo();
     const env = workspace();
+    const observed =
+      reason === "head" ? observeRepositoryHead(root, env) : undefined;
     return props.run(
       label,
       () => perform(root, env),
-      () => notifyRepositoryChanged(root, env),
+      () =>
+        notifyRepositoryChanged(root, env, observed?.() ? "mutation" : reason),
     );
   }
 
@@ -424,6 +433,7 @@ function RepositoryPanel(props: {
         );
         return `${isAmend ? "Amended" : "Committed"} ${result.commitSha.slice(0, 7)} ${result.summary}`;
       },
+      "head",
     );
   }
 
@@ -464,10 +474,14 @@ function RepositoryPanel(props: {
     });
   }
   function pull() {
-    void runMutation("Pulling…", async (root, env) => {
-      await commands.gitPullFfOnly(root, env);
-      return "Pull completed";
-    });
+    void runMutation(
+      "Pulling…",
+      async (root, env) => {
+        await commands.gitPullFfOnly(root, env);
+        return "Pull completed";
+      },
+      "head",
+    );
   }
   function push() {
     const upstream = summary()?.upstream;
@@ -484,9 +498,13 @@ function RepositoryPanel(props: {
   function refresh() {
     const session = token();
     if (!session) return;
-    void props.run("Refreshing…", async () => {
-      await commands.scmRefresh(topics.repoId, "auto", session);
-    });
+    void runMutation(
+      "Refreshing…",
+      async () => {
+        await commands.scmRefresh(topics.repoId, "auto", session);
+      },
+      "refresh",
+    );
   }
 
   function reportOpenError(error: unknown) {

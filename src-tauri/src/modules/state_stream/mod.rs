@@ -17,6 +17,7 @@ const KEEPALIVE: Duration = Duration::from_secs(25);
 pub(crate) trait TopicDemand {
     fn set_demand(&self, label: &str, topic: &str, subscribed: bool) -> bool;
     fn close_window(&self, label: &str);
+    fn release_git_watch(&self, _repo: &str) {}
     fn close_ai(&self, _label: &str) {}
 }
 
@@ -49,6 +50,11 @@ impl TopicDemand for tauri::AppHandle {
         scm::close_window(self, label);
     }
 
+    fn release_git_watch(&self, repo: &str) {
+        self.state::<super::git::watch::GitWatchState>()
+            .unsubscribe(repo);
+    }
+
     fn close_ai(&self, label: &str) {
         if let Some(runtime) = self.try_state::<super::ai::RuntimeState>() {
             runtime.close_window(label);
@@ -75,6 +81,7 @@ struct Documents {
 
 struct DocumentState {
     generation: u64,
+    git_watches: Vec<String>,
     active_ai_topics: BTreeSet<String>,
     completed_ai_topic: Option<String>,
 }
@@ -207,6 +214,27 @@ impl StateStream {
         self.with_document_state(document, |_| work())
     }
 
+    pub(crate) fn track_git_watch(
+        &self,
+        document: &Document,
+        repo: &str,
+        demand: &impl TopicDemand,
+    ) -> Result<(), &'static str> {
+        self.with_document_state(document, |state| state.git_watches.push(repo.to_owned()))
+            .inspect_err(|_| demand.release_git_watch(repo))
+    }
+
+    pub(crate) fn untrack_git_watch(&self, label: &str, repo: &str, demand: &impl TopicDemand) {
+        let mut lifecycle = self.lifecycle();
+        let Some(state) = lifecycle.by_label.get_mut(label) else {
+            return;
+        };
+        if let Some(index) = state.git_watches.iter().position(|key| key == repo) {
+            state.git_watches.swap_remove(index);
+            demand.release_git_watch(repo);
+        }
+    }
+
     pub(crate) fn begin_ai_turn(
         &self,
         document: &Document,
@@ -258,6 +286,7 @@ impl StateStream {
             label.to_owned(),
             DocumentState {
                 generation,
+                git_watches: Vec::new(),
                 active_ai_topics: BTreeSet::new(),
                 completed_ai_topic: None,
             },
@@ -281,6 +310,9 @@ impl StateStream {
         Self::detach_demand(label, self.hub.close_window(label), demand);
         demand.close_ai(label);
         if let Some(state) = state {
+            for repo in state.git_watches {
+                demand.release_git_watch(&repo);
+            }
             for topic in state
                 .active_ai_topics
                 .into_iter()

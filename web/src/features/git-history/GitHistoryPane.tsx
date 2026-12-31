@@ -1,12 +1,14 @@
 import {
   commands,
   type GitHistoryCursor,
+  type GitHistoryPage_Serialize,
   type GitLogEntry,
   type GraphRow,
   type OpenTab_Deserialize,
   type RemoteWebInfo,
   type WorkspaceEnv,
 } from "@/core/commands";
+import { watchRepository } from "@/core/gitWatch";
 import { cn } from "@/core/utils";
 import type { PaneCapabilities } from "@/features/panes";
 import { Button } from "@/ui/button";
@@ -17,7 +19,6 @@ import {
   VirtualList,
   type VirtualListHandle,
 } from "@/ui/virtual-list/VirtualList";
-import { listen } from "@tauri-apps/api/event";
 import {
   createEffect,
   createMemo,
@@ -50,10 +51,6 @@ type Selection = {
 };
 type PageStatus = "initial" | "more" | "idle";
 type PageError = { message: string; more: boolean };
-type GitChange = {
-  repo: string;
-  kinds: ("head" | "refs" | "index" | "worktree")[];
-};
 
 export function GitHistoryPane(props: {
   repoRoot: string;
@@ -100,22 +97,22 @@ export function GitHistoryPane(props: {
       : commits;
   });
   let viewport: HTMLDivElement | undefined;
+  let firstPage: GitHistoryPage_Serialize | undefined;
   let cursor: GitHistoryCursor | null = null;
-  let generation = 0;
-  let requestPending = false;
+  let pageRead: { dirty: boolean } | undefined;
+  let remoteRead: { dirty: boolean } | undefined;
   let filesGeneration = 0;
-  let remoteGeneration = 0;
   const requestedFiles = new Map<string, CommitFilesState>();
 
-  async function loadPage(
-    more: boolean,
-    keepMatchingHead = false,
-    [repo, workspace] = scope(),
-  ) {
+  async function loadPage(more: boolean, [repo, workspace] = scope()) {
+    if (pageRead) {
+      if (!more) pageRead.dirty = true;
+      return;
+    }
     const next = more ? cursor : null;
-    if (more && (requestPending || !next)) return;
-    const request = ++generation;
-    requestPending = true;
+    if (more && !next) return;
+    const request = { dirty: false };
+    pageRead = request;
     setStatus(more ? "more" : "initial");
     setError(undefined);
     try {
@@ -125,13 +122,20 @@ export function GitHistoryPane(props: {
         next,
         workspace,
       );
-      if (request !== generation) return;
-      if (
-        keepMatchingHead &&
-        rows()[0]?.commit.sha === page.commits[0]?.sha &&
-        rows().length > 0
-      )
-        return;
+      if (request !== pageRead || request.dirty) return;
+      if (!more) {
+        // A fetch can deepen history without moving HEAD.
+        if (firstPage && JSON.stringify(firstPage) === JSON.stringify(page))
+          return;
+        firstPage = page;
+        const selected = selection();
+        if (selected) {
+          const commit = page.commits.find(
+            (c) => c.sha === selected.commit.sha,
+          );
+          setSelection(commit && { ...selected, commit });
+        }
+      }
       const graph = new Map(page.rows.map((row) => [row.sha, row]));
       const incoming = page.commits.map((commit) => ({
         commit,
@@ -141,14 +145,14 @@ export function GitHistoryPane(props: {
       setHasMore(cursor !== null);
       setRailWidth(page.railWidth);
       setRows((previous) => (more ? [...previous, ...incoming] : incoming));
-      if (!more) setSelection(undefined);
     } catch (failure) {
-      if (request === generation)
+      if (request === pageRead && !request.dirty)
         setError({ message: normalizeError(failure), more });
     } finally {
-      if (request === generation) {
-        requestPending = false;
-        setStatus("idle");
+      if (request === pageRead) {
+        pageRead = undefined;
+        if (request.dirty) void loadPage(false, [repo, workspace]);
+        else setStatus("idle");
       }
     }
   }
@@ -161,16 +165,20 @@ export function GitHistoryPane(props: {
       void loadPage(true);
   }
 
-  function refreshRemote([repo, workspace]: ReturnType<typeof scope>) {
-    const request = ++remoteGeneration;
-    void commands.gitHistoryRemoteWeb(repo, workspace).then(
-      (info) => {
-        if (request === remoteGeneration) setRemote(info);
-      },
-      () => {
-        if (request === remoteGeneration) setRemote(null);
-      },
-    );
+  async function refreshRemote(repository: ReturnType<typeof scope>) {
+    if (remoteRead) {
+      remoteRead.dirty = true;
+      return;
+    }
+    const request = { dirty: false };
+    remoteRead = request;
+    const info = await commands
+      .gitHistoryRemoteWeb(...repository)
+      .catch(() => null);
+    if (request !== remoteRead) return;
+    remoteRead = undefined;
+    if (request.dirty) void refreshRemote(repository);
+    else setRemote(info);
   }
 
   createEffect(scope, () => {
@@ -178,15 +186,13 @@ export function GitHistoryPane(props: {
     setHasMore(false);
     setRemote(null);
     setSelection(undefined);
+    firstPage = undefined;
     cursor = null;
     requestedFiles.clear();
     setFileStates(new Map());
     filesGeneration++;
     return () => {
-      generation++;
       filesGeneration++;
-      remoteGeneration++;
-      requestPending = false;
     };
   });
 
@@ -198,54 +204,19 @@ export function GitHistoryPane(props: {
         setSelection(undefined);
         return;
       }
-      void loadPage(false, true, repository);
-      refreshRemote(repository);
-      let disposed = false;
-      let unlisten: (() => void) | undefined;
-      let watchKey: string | undefined;
-      let watchFallback = true;
-      const refresh = (keepMatchingHead = false) => {
-        if (disposed) return;
-        void loadPage(false, keepMatchingHead, repository);
-        refreshRemote(repository);
-      };
-      const onFocus = () => {
-        if (watchFallback) refresh(true);
-      };
-      window.addEventListener("focus", onFocus);
+      void refreshRemote(repository);
+      const release = watchRepository(repo, workspace, (kinds) => {
+        if (kinds && !kinds.some((kind) => kind === "head" || kind === "refs"))
+          return;
+        void loadPage(false, repository);
+        if (kinds) void refreshRemote(repository);
+      });
       window.addEventListener("resize", loadNearBottom);
-      void listen<GitChange>("terax:git-changed", ({ payload }) => {
-        if (
-          payload.repo === watchKey &&
-          payload.kinds.some((kind) => kind === "head" || kind === "refs")
-        )
-          refresh();
-      })
-        .then(async (stop) => {
-          if (disposed) {
-            stop();
-            return;
-          }
-          unlisten = stop;
-          const watch = await commands.gitWatch(repo, workspace);
-          watchFallback = !watch.watching || watch.truncated;
-          if (!watch.watching) return;
-          if (disposed) {
-            await commands.gitUnwatch(watch.repo);
-            return;
-          }
-          watchKey = watch.repo;
-        })
-        .catch(() => {});
       return () => {
-        disposed = true;
-        generation++;
-        remoteGeneration++;
-        requestPending = false;
-        window.removeEventListener("focus", onFocus);
+        pageRead = undefined;
+        remoteRead = undefined;
         window.removeEventListener("resize", loadNearBottom);
-        unlisten?.();
-        if (watchKey) void commands.gitUnwatch(watchKey).catch(() => {});
+        release();
       };
     },
   );

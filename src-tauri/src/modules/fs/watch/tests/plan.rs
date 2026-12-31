@@ -186,6 +186,29 @@ fn entries_map_to_their_watched_directory() {
 }
 
 #[test]
+fn setup_rechecks_never_mask_a_backend_change() {
+    let batch = |recheck| Batch {
+        dirs: vec!["/w/tree".into()],
+        recheck,
+        ..Batch::default()
+    };
+    for first in [true, false] {
+        let mut pending = Pending::default();
+        pending.merge(batch(first));
+        assert_eq!(pending.recheck_only("/w/tree"), first);
+        pending.merge(batch(!first));
+        assert!(!pending.recheck_only("/w/tree"));
+    }
+    let mut pending = Pending::default();
+    pending.merge(batch(true));
+    pending.merge(Batch {
+        subtrees: vec!["/w".into()],
+        ..Batch::default()
+    });
+    assert!(!pending.recheck_only("/w/tree"));
+}
+
+#[test]
 fn mixed_batches_never_hide_a_possible_listing_change() {
     let content = || Batch {
         dirs: vec!["/root".into()],

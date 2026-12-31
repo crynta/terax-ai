@@ -552,6 +552,7 @@ pub struct ListingChange {
 /// directories.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Batch {
+    pub recheck: bool,
     /// Watched directories where something changed.
     pub dirs: Vec<String>,
     pub listing: ListingChange,
@@ -659,41 +660,92 @@ pub fn owning_dir(entry: &str, dirs: &DirSet) -> Option<String> {
 /// A burst, merged until the debounce window closes.
 #[derive(Default)]
 pub struct Pending {
-    dirs: HashMap<String, ListingChange>,
-    subtrees: Vec<String>,
+    dirs: HashMap<String, (ListingChange, bool)>,
+    pub(super) subtrees: HashSet<String>,
+    pub(super) replacements: HashMap<String, super::Replacement>,
+    listing_only: HashSet<String>,
 }
 
 impl Pending {
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn take_replacements(&mut self, set: &WatchSet) -> Vec<(String, PathBuf)> {
+        let roots = std::mem::take(&mut self.subtrees);
+        let replaced = |key: &str| {
+            Path::new(key)
+                .ancestors()
+                .filter_map(Path::to_str)
+                .any(|p| roots.contains(p))
+        };
+        self.dirs.retain(|key, _| !replaced(key));
+        for root in &roots {
+            let Some(parent) = Path::new(root).parent().and_then(Path::to_str) else {
+                continue;
+            };
+            if !set.dirs.contains_key(parent) || replaced(parent) {
+                continue;
+            }
+            if !set.dirs.contains_key(root) {
+                self.replacements
+                    .insert(root.clone(), super::Replacement::Recheck);
+            }
+            if let Some((listing, _)) = self.dirs.get_mut(parent) {
+                listing.forced = true;
+                listing.content_only = false;
+            } else {
+                self.listing_only.insert(parent.to_owned());
+            }
+        }
+        set.dirs
+            .iter()
+            .filter(|(key, _)| replaced(key))
+            .map(|(key, watch)| (key.clone(), watch.path.clone()))
+            .collect()
+    }
+
+    pub(super) fn listing_only(&self, dir: &str) -> bool {
+        self.listing_only.contains(dir)
+    }
+
     pub fn merge(&mut self, batch: Batch) {
         for dir in batch.dirs {
             self.dirs
                 .entry(dir)
-                .and_modify(|change| {
+                .and_modify(|(change, recheck)| {
                     change.content_only &= batch.listing.content_only;
                     change.forced |= batch.listing.forced;
+                    *recheck &= batch.recheck;
                 })
-                .or_insert(batch.listing);
+                .or_insert((batch.listing, batch.recheck));
         }
-        for subtree in batch.subtrees {
-            if !self.subtrees.contains(&subtree) {
-                self.subtrees.push(subtree);
-            }
-        }
+        self.subtrees.extend(batch.subtrees);
     }
 
     pub fn listing_change(&self, dir: &str) -> ListingChange {
-        if self.subtrees.iter().any(|root| is_within(dir, root)) {
+        if self.replacements.contains_key(dir)
+            || self.listing_only(dir)
+            || self.subtrees.iter().any(|root| is_within(dir, root))
+        {
             return ListingChange {
                 forced: true,
                 content_only: false,
             };
         }
-        self.dirs.get(dir).copied().unwrap_or_default()
+        self.dirs
+            .get(dir)
+            .map(|(change, _)| *change)
+            .unwrap_or_default()
+    }
+
+    pub fn recheck_only(&self, dir: &str) -> bool {
+        self.dirs.get(dir).is_some_and(|(_, recheck)| *recheck)
+            && !self.subtrees.iter().any(|root| is_within(dir, root))
     }
 
     /// The watched directories to report, sorted for stable payloads.
     pub fn resolve<'a>(&self, watched: impl Iterator<Item = &'a str>) -> Vec<String> {
         let mut out: HashSet<String> = self.dirs.keys().cloned().collect();
+        out.extend(self.replacements.keys().cloned());
+        out.extend(self.listing_only.iter().cloned());
         if !self.subtrees.is_empty() {
             for dir in watched {
                 if self.subtrees.iter().any(|root| is_within(dir, root)) {

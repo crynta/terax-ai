@@ -6,6 +6,10 @@ use crate::modules::state_stream::StateStream;
 use terax_state::scm::{RefreshMode, RefreshQueue, ScmModel};
 use terax_state::{Change, Response};
 
+#[cfg(windows)]
+#[path = "live_watch.rs"]
+mod live;
+
 const TOPIC: &str = "git:r1:files";
 
 fn poll(stream: &StateStream, since: u64) -> Response {
