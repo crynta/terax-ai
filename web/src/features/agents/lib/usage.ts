@@ -98,6 +98,17 @@ export function resetText(at: number, now: number, locale?: string) {
     : format({ day: "numeric", month: "short" });
 }
 
+/** How long until a window starts again, in the largest whole unit: "in 3 hours". */
+export function resetIn(at: number, now: number) {
+  const left = Math.max(0, at - now);
+  const unit = (n: number, name: string) =>
+    `in ${n} ${name}${n === 1 ? "" : "s"}`;
+  if (left < 60 * 60e3)
+    return unit(Math.max(1, Math.round(left / 60e3)), "minute");
+  if (left < 48 * 36e5) return unit(Math.round(left / 36e5), "hour");
+  return unit(Math.round(left / 864e5), "day");
+}
+
 /** Nobody has said yet how much is used of a window that started again. */
 export const startedAgain = ({ resetsAt }: Window, now: number) =>
   resetsAt != null && resetsAt <= now;

@@ -6,8 +6,8 @@ import {
 import { commands as setup } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
 import {
-  activePane,
   type Agents,
+  activePane,
   elapsed,
   type Terminals,
 } from "@/features/agents/lib/agentList";
@@ -19,17 +19,17 @@ import {
   contextDetail,
   contextText,
   effortName,
-  limitsOf,
-  limitTitle,
   type Limits,
   LOW,
+  limitsOf,
+  limitTitle,
   modelName,
   percent,
+  resetIn,
   resetText,
   startedAgain,
   TIGHT,
   tightest,
-  windowMark,
   windowName,
 } from "@/features/agents/lib/usage";
 import { AgentMark } from "@/features/header/AgentMark";
@@ -37,6 +37,7 @@ import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Popover } from "@/ui/Popover";
 import { Refresh01Icon } from "@hugeicons/core-free-icons";
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -80,12 +81,60 @@ function Ring(props: { value: number }) {
   );
 }
 
+/**
+ * One ring per limit window, the shortest outside: the account at a glance, as the
+ * popover's bars say it in figures. A window that started again shows empty.
+ */
+function Rings(props: {
+  agent: string;
+  values: readonly number[];
+  size: "s" | "l";
+}) {
+  const geometry = () =>
+    props.size === "l"
+      ? { box: 64, outer: 27, step: 10, width: 6 }
+      : { box: 18, outer: 7.5, step: 4, width: 2 };
+  return (
+    <svg
+      viewBox={`0 0 ${geometry().box} ${geometry().box}`}
+      class="usage-rings"
+      data-size={props.size}
+      data-agent={props.agent}
+      aria-hidden="true"
+    >
+      <For each={props.values.slice(0, 2)}>
+        {(value, index) => {
+          const r = () => geometry().outer - index() * geometry().step;
+          const c = () => geometry().box / 2;
+          return (
+            <g
+              data-inner={index() > 0 ? "" : undefined}
+              stroke-width={geometry().width}
+            >
+              <circle cx={c()} cy={c()} r={r()} />
+              <Show when={value > 0}>
+                <circle
+                  cx={c()}
+                  cy={c()}
+                  r={r()}
+                  pathLength="100"
+                  stroke-dasharray={`${Math.min(100, value)} 100`}
+                />
+              </Show>
+            </g>
+          );
+        }}
+      </For>
+    </svg>
+  );
+}
+
+/** A line filled as far as the share used. */
 function Bar(props: { label: string; value?: number; note: string }) {
   const value = () => props.value ?? 0;
   return (
     <div class="usage-bar" data-tight={value() >= LOW ? "" : undefined}>
       <span>{props.label}</span>
-      <small>{props.note}</small>
       <b>{props.value === undefined ? "–" : `${Math.round(value())}%`}</b>
       <div
         role="progressbar"
@@ -98,6 +147,9 @@ function Bar(props: { label: string; value?: number; note: string }) {
       >
         <i style={{ width: `${Math.min(100, value())}%` }} />
       </div>
+      <Show when={props.note}>
+        <small>{props.note}</small>
+      </Show>
     </div>
   );
 }
@@ -203,6 +255,18 @@ function Meter(props: {
     ]
       .filter(Boolean)
       .join(", ");
+  const shares = (limits?: Limits) =>
+    (limits?.windows ?? []).map((window) =>
+      again(window) ? 0 : window.usedPercent,
+    );
+  const tight = () => {
+    const window = first();
+    return !!window && !again(window) && window.usedPercent >= LOW;
+  };
+  const refresh = () => {
+    if (wanted(props.agent)) void askUsage(props.agent);
+    for (const agent of others()) if (of(agent).length) void askUsage(agent);
+  };
   return (
     <Popover
       label="Usage"
@@ -221,9 +285,6 @@ function Meter(props: {
           aria-controls={trigger.id}
           onClick={trigger.toggle}
         >
-          <span class="usage-part">
-            <Mark agent={props.agent} />
-          </span>
           <Show when={context()}>
             {(context) => (
               <span
@@ -237,38 +298,89 @@ function Meter(props: {
               </span>
             )}
           </Show>
-          <For each={mine()[0]?.windows ?? []} keyed={(w) => w.minutes}>
-            {(limit) => (
-              <span
-                class="usage-part"
-                data-tight={
-                  !again(limit()) && limit().usedPercent >= LOW ? "" : undefined
-                }
-                data-more={
-                  limit().minutes === first()?.minutes ? undefined : ""
-                }
-              >
-                {windowMark(limit().minutes)}
-                <b>
-                  {again(limit()) ? "–" : `${Math.round(limit().usedPercent)}%`}
-                </b>
+          <Show when={mine()[0]}>
+            {(limits) => (
+              <span class="usage-part" data-tight={tight() ? "" : undefined}>
+                <Rings agent={props.agent} values={shares(limits())} size="s" />
+              </span>
+            )}
+          </Show>
+          <For each={others().filter((agent) => of(agent).length)}>
+            {(agent) => (
+              <span class="usage-part" data-more="">
+                <Rings agent={agent} values={shares(of(agent)[0])} size="s" />
               </span>
             )}
           </For>
+          <Show when={!context() && !mine()[0]}>
+            <span class="usage-part">
+              <Mark agent={props.agent} />
+            </span>
+          </Show>
         </button>
       )}
     >
       {(close) => (
         <>
-          <Show when={model() || context()}>
-            <section>
-              <h3>
+          <header class="usage-head">
+            <h2>Agent usage</h2>
+            <Show when={wanted(props.agent)}>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`Refresh ${shortAgent(props.agent)} limits`}
+                title="Refresh"
+                aria-disabled={
+                  askedUsage(props.agent).asking ? "true" : undefined
+                }
+                onClick={refresh}
+              >
+                <Icon
+                  icon={Refresh01Icon}
+                  strokeWidth={1.75}
+                  class={
+                    askedUsage(props.agent).asking ? "animate-spin" : undefined
+                  }
+                />
+              </Button>
+            </Show>
+          </header>
+          <Show when={wanted(props.agent)}>
+            <LimitsOf
+              agent={props.agent}
+              limits={mine()}
+              now={now()}
+              close={close}
+              detail={[model(), effort()].filter(Boolean).join(" ")}
+            >
+              <Show when={context()}>
+                {(context) => (
+                  <Show
+                    when={full() !== undefined}
+                    fallback={<p>Context: {contextDetail(context())}</p>}
+                  >
+                    <Bar
+                      label="Context"
+                      value={full() ?? 0}
+                      note={contextDetail(context()).replace(" tokens", "")}
+                    />
+                  </Show>
+                )}
+              </Show>
+            </LimitsOf>
+          </Show>
+          <Show when={!wanted(props.agent) && (model() || context())}>
+            <section class="usage-account">
+              <div class="usage-who">
                 <Mark agent={props.agent} />
-                {model() || shortAgent(props.agent)}
-                <Show when={effort()}>
-                  <span>{effort()}</span>
-                </Show>
-              </h3>
+                <div>
+                  <h3>{shortAgent(props.agent)}</h3>
+                  <Show when={model()}>
+                    <span>{[model(), effort()].filter(Boolean).join(" ")}</span>
+                  </Show>
+                </div>
+              </div>
               <Show when={context()}>
                 {(context) => (
                   <Show
@@ -285,44 +397,67 @@ function Meter(props: {
               </Show>
             </section>
           </Show>
-          <Show when={wanted(props.agent)}>
-            <LimitsOf
-              agent={props.agent}
-              limits={mine()}
-              now={now()}
-              close={close}
-            />
-          </Show>
           <For each={others().filter((agent) => of(agent).length)}>
             {(agent) => (
               <LimitsOf agent={agent} limits={of(agent)} now={now()} />
             )}
           </For>
+          <footer class="usage-foot">
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                void commands
+                  .openSettingsWindow("agents/limits")
+                  .catch(() => {});
+              }}
+            >
+              Settings…
+            </button>
+          </footer>
         </>
       )}
     </Popover>
   );
 }
 
-/** The limits of one account. The first of them carries the button. */
+/** The limits of one account: a ring for the glance, a bar per window for the figures. */
 function LimitsOf(props: {
   agent: string;
   limits: readonly Limits[];
   now: number;
   close?(): void;
+  detail?: string;
+  children?: JSX.Element;
 }) {
   const asked = () => askedUsage(props.agent);
   const said = (limits?: Limits) => {
     if (asked().failed) return "Not refreshed";
     if (!limits) return "";
     const age = elapsed(limits.at, props.now);
-    return age ? `${age} ago` : "just now";
+    return age ? `Updated ${age} ago` : "Updated just now";
   };
-  const Head = (head: { title: string; limits?: Limits; main: boolean }) => (
-    <h3>
-      <Mark agent={props.agent} />
-      {head.title}
-      <span class="usage-asked">
+  const Who = (head: { title: string; limits?: Limits }) => (
+    <div class="usage-who">
+      <Show
+        when={head.limits}
+        fallback={<Rings agent={props.agent} values={[0, 0]} size="l" />}
+      >
+        {(limits) => (
+          <Rings
+            agent={props.agent}
+            values={limits().windows.map((window) =>
+              startedAgain(window, props.now) ? 0 : window.usedPercent,
+            )}
+            size="l"
+          />
+        )}
+      </Show>
+      <div>
+        <h3>{head.title}</h3>
+        <Show when={props.detail}>
+          <span>{props.detail}</span>
+        </Show>
         <Show
           when={
             !head.limits &&
@@ -330,57 +465,43 @@ function LimitsOf(props: {
             props.agent === "claude" &&
             props.close
           }
-          fallback={<span role="status">{said(head.limits)}</span>}
+          fallback={
+            <Show when={said(head.limits)}>
+              <span role="status">{said(head.limits)}</span>
+            </Show>
+          }
         >
           {(close) => <LimitsOffer close={close()} />}
         </Show>
-        <Show when={head.main}>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={`Refresh ${shortAgent(props.agent)} limits`}
-            title="Refresh"
-            aria-disabled={asked().asking ? "true" : undefined}
-            onClick={() => void askUsage(props.agent)}
-          >
-            <Icon
-              icon={Refresh01Icon}
-              strokeWidth={1.75}
-              class={asked().asking ? "animate-spin" : undefined}
-            />
-          </Button>
-        </Show>
-      </span>
-    </h3>
+      </div>
+    </div>
   );
   return (
     <For
       each={props.limits}
       keyed={(limits) => limits.id}
       fallback={
-        <Show when={asked().at}>
-          <section>
-            <Head title={`${shortAgent(props.agent)} limits`} main />
+        <Show when={asked().at || props.children}>
+          <section class="usage-account">
+            <Who title={shortAgent(props.agent)} />
+            {props.children}
           </section>
         </Show>
       }
     >
       {(limits, index) => (
-        <section>
-          <Head
-            title={`${limitTitle(limits())} limits`}
-            limits={limits()}
-            main={index() === 0}
-          />
+        <section class="usage-account">
+          <Who title={limitTitle(limits())} limits={limits()} />
+          <Show when={index() === 0}>{props.children}</Show>
           <For each={limits().windows} keyed={(limit) => limit.minutes}>
             {(limit) => {
               const again = () => startedAgain(limit(), props.now);
               const resets = () => {
                 const at = limit().resetsAt;
-                return at == null
-                  ? ""
-                  : `${again() ? "Reset" : "Resets"} ${resetText(at, props.now)}`;
+                if (at == null) return "";
+                return again()
+                  ? `Reset ${resetText(at, props.now)}`
+                  : `Resets ${resetIn(at, props.now)}`;
               };
               return (
                 <Bar
