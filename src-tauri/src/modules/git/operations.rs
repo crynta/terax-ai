@@ -347,16 +347,20 @@ fn staged_source(repo: &ResolvedGitDirectory, to: &str) -> Option<StagedRename> 
     if output.truncated || output.timed_out || output.exit_code != Some(0) {
         return None;
     }
-    staged_rename(std::str::from_utf8(&output.stdout).ok()?, to)
+    staged_rename(&output.stdout, to)
 }
 
-fn staged_rename(status: &str, to: &str) -> Option<StagedRename> {
-    let mut records = status.split_terminator('\0');
+fn staged_rename(status: &[u8], to: &str) -> Option<StagedRename> {
+    let mut records = status.strip_suffix(b"\0")?.split(|b| *b == 0);
     while let Some(record) = records.next() {
-        let Some(entry) = record.strip_prefix("2 ") else {
+        let Some(entry) = record.strip_prefix(b"2 ") else {
             continue;
         };
+        // Consume both names before decoding so an unreadable rename can't shift the next record.
         let from = records.next()?;
+        let (Ok(entry), Ok(from)) = (std::str::from_utf8(entry), std::str::from_utf8(from)) else {
+            continue;
+        };
         // Porcelain v2 gives us both blobs in the same rename or copy record.
         let fields: Vec<_> = entry.splitn(9, ' ').collect();
         let [xy, "N...", _, _, _, head, index, _, path] = fields[..] else {
@@ -1497,7 +1501,7 @@ mod tests {
 
         repo.write("new name", "replacement\n");
         repo.git(&["add", "new name"]);
-        let rename = staged_rename(&status, "new name").unwrap();
+        let rename = staged_rename(status.as_bytes(), "new name").unwrap();
         assert_eq!(rename.from, "old name");
         assert_eq!(rename.head, before.trim());
         assert_eq!(rename.index, after.trim());

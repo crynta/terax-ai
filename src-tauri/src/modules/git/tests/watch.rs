@@ -437,12 +437,15 @@ fn watch_setup_refreshes_a_staged_rename_after_commit_and_after_undo() {
 }
 
 #[test]
-fn an_unreadable_status_entry_does_not_hide_a_staged_addition() {
+fn an_unreadable_status_entry_does_not_hide_a_staged_addition_or_rename() {
     use crate::modules::git::testutil::git_command;
     use std::io::Write;
     use std::process::Stdio;
 
     let repo = TestRepo::new();
+    repo.write("before", "original\n");
+    repo.commit_all("before rename");
+    repo.git(&["mv", "before", "renamed"]);
     repo.write("added", "new file\n");
     repo.git(&["add", "added"]);
 
@@ -463,18 +466,26 @@ fn an_unreadable_status_entry_does_not_hide_a_staged_addition() {
     assert!(status.status.success());
     assert!(status.stdout.contains(&0xff));
 
-    let added = crate::modules::git::operations::diff_content(
-        &repo.registry,
-        &repo.path(),
-        "added",
-        true,
-        None,
-        &repo.ws,
-    )
-    .unwrap();
+    let preview = |name, hint| {
+        crate::modules::git::operations::diff_content(
+            &repo.registry,
+            &repo.path(),
+            name,
+            true,
+            hint,
+            &repo.ws,
+        )
+        .unwrap()
+    };
+    let added = preview("added", None);
     assert!(added.original_content.is_empty());
     assert_eq!(added.modified_content, "new file\n");
     assert!(added.fallback_patch.contains("new file mode"));
+
+    let renamed = preview("renamed", Some("README.md"));
+    assert_eq!(renamed.original_content, "original\n");
+    assert_eq!(renamed.modified_content, renamed.original_content);
+    assert!(renamed.fallback_patch.contains("rename from before"));
 }
 
 #[test]
