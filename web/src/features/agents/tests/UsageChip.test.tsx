@@ -90,7 +90,9 @@ it("follows the session in front and reads files only while there is one", async
   const [active, setActive] = createSignal(3);
   render(() => <UsageChip tabs={tabs} activeTabId={active()} />);
   const chip = () => screen.queryByRole("button", { name: /usage/ });
-  expect(chip()?.textContent).toBe("85%Week98%");
+  // The limits are rings beside the context figure; the label says them.
+  expect(chip()?.textContent).toBe("85%");
+  expect(chip()?.querySelectorAll(".usage-rings")).toHaveLength(1);
   expect(chip()?.getAttribute("aria-label")).toBe(
     "Codex usage, GPT-6.3 Astra High, context 85%, Week limit 98% used",
   );
@@ -146,7 +148,8 @@ it("keeps the place of a window that started again without a figure", async () =
   })) as never);
   render(() => <UsageChip tabs={tabs} activeTabId={4} />);
   const chip = screen.getByRole("button");
-  expect(chip.textContent).toBe("5h–Week40%");
+  expect(chip.textContent).toBe("");
+  expect(chip.querySelectorAll(".usage-rings circle")).toHaveLength(3);
   expect(chip.getAttribute("aria-label")).toBe(
     "Claude usage, 5 hours limit started again, Week limit 40% used",
   );
@@ -206,11 +209,12 @@ it("is there before the first message and asks for limits nobody has said", asyn
   const [active, setActive] = createSignal(4);
   render(() => <UsageChip tabs={tabs} activeTabId={active()} />);
   const chip = () => screen.getByRole("button");
-  expect(chip().textContent).toBe("");
+  expect(chip().querySelector(".usage-rings")).toBeNull();
   await vi.advanceTimersByTimeAsync(1000);
   flush();
   expect(ask).toHaveBeenCalledExactlyOnceWith("claude");
-  expect(chip().textContent).toBe("5h12%");
+  expect(chip().querySelector(".usage-rings")).not.toBeNull();
+  expect(chip().getAttribute("aria-label")).toContain("5 hours limit 12% used");
 
   // Passing through a tab asks nobody, and neither do fresh numbers.
   setActive(3);
@@ -303,11 +307,11 @@ it("keeps the button after an empty answer, and shows no limits once they are of
   // The five hours are over, although nobody said when they would be.
   await vi.waitFor(() => {
     flush();
-    expect(chip.textContent).toBe("5h–Week21%");
+    expect(chip.getAttribute("aria-label")).toContain("Week limit 21% used");
   });
   setWanted(false);
   flush();
-  expect(chip.textContent).toBe("");
+  expect(chip.querySelector(".usage-rings")).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Refresh Claude limits" }),
   ).toBeNull();
