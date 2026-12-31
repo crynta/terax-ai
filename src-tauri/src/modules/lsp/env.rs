@@ -20,7 +20,6 @@ const TERMINAL_AGE: Duration = Duration::from_secs(30);
 
 type Env = Arc<HashMap<String, String>>;
 static ENV: Mutex<Option<Env>> = Mutex::new(None);
-static LAST_PATH_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Empty on Windows (full user env is inherited there) or if capture failed.
 pub fn server_env_overlay() -> Env {
@@ -97,6 +96,42 @@ pub fn resolve_binary(command: &str) -> Option<PathBuf> {
     resolve(command, Duration::MAX)
 }
 
+/// A launcher already on PATH can still need a newly installed interpreter.
+/// The refreshed PATH belongs to language servers and their children.
+pub(super) fn resolve_server(command: &str, recheck: bool) -> Option<(PathBuf, Option<String>)> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    if let Some(path) = server_path(recheck) {
+        let binary = find_in(command, Some(&path))?;
+        return Some((binary, Some(path)));
+    }
+    resolve_binary(command).map(|binary| (binary, None))
+}
+
+fn server_path(recheck: bool) -> Option<String> {
+    // Share manual checks even when the first one follows an automatic miss.
+    static LAST: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if recheck && last.as_ref().is_none_or(|(at, _)| at.elapsed() >= AGAIN) {
+        let path = wider_path()
+            .map(|path| join(&path, &search_path().unwrap_or_default()))
+            .or_else(|| last.take()?.1);
+        *last = Some((Instant::now(), path));
+    }
+    last.as_ref()?.1.clone()
+}
+
+pub(super) fn apply_server_path(env: &mut HashMap<String, String>, path: Option<String>) {
+    if let Some(path) = path {
+        if cfg!(windows) && env.keys().any(|key| key.eq_ignore_ascii_case("PATH")) {
+            return;
+        }
+        env.entry("PATH".into()).or_insert(path);
+    }
+}
+
 /// Also finds what was installed since Terax opened.
 pub fn resolve_new_binary(command: &str) -> Option<PathBuf> {
     resolve(command, AGAIN)
@@ -114,11 +149,18 @@ fn resolve(command: &str, fresh: Duration) -> Option<PathBuf> {
 }
 
 fn find(command: &str) -> Option<PathBuf> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let path = server_env_overlay()
+    find_in(command, search_path().as_deref())
+}
+
+fn search_path() -> Option<String> {
+    server_env_overlay()
         .get("PATH")
         .cloned()
-        .or_else(|| std::env::var("PATH").ok());
+        .or_else(|| std::env::var("PATH").ok())
+}
+
+fn find_in(command: &str, path: Option<&str>) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     which::which_in(command, path, cwd).ok()
 }
 
@@ -126,9 +168,8 @@ fn find(command: &str) -> Option<PathBuf> {
 /// than `fresh` ago. Only its PATH is taken: other variables of an interactive
 /// shell, such as keys, are not for programs that Terax starts.
 fn look_further(fresh: Duration) {
-    let mut last = LAST_PATH_CHECK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if last.is_some_and(|at| at.elapsed() < fresh) {
         return;
     }
@@ -347,6 +388,15 @@ mod tests {
     }
 
     #[test]
+    fn a_server_can_override_its_search_path() {
+        let key = if cfg!(windows) { "Path" } else { "PATH" };
+        let mut env = HashMap::from([(key.to_owned(), "custom".to_owned())]);
+        apply_server_path(&mut env, Some("detected".into()));
+        assert_eq!(env[key], "custom");
+        assert_eq!(env.len(), 1);
+    }
+
+    #[test]
     fn resolve_binary_rejects_empty_and_missing() {
         assert!(resolve_binary("").is_none());
         assert!(resolve_binary("   ").is_none());
@@ -414,7 +464,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn recheck_picks_up_an_installed_directory_without_refreshing_every_row() {
-        use super::super::{resolve_binary_path, LspState};
+        use super::super::{resolve_server_path, LspState};
         use serde_json::json;
         use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
@@ -454,24 +504,41 @@ printf '__TERAX_ENV__PATH=%s\0__TERAX_ENV__' "$PATH"
         let state = LspState::default();
         let detect = |request| state.detect_command(serde_json::from_value(request).unwrap());
         let name = "fixture-language-server";
-        let probe = || state.probe(name, false, || resolve_binary_path(name));
-        assert!(detect(json!(name)).is_none());
+        let probe = |command: &str, refresh| {
+            state.probe(command, refresh, || resolve_server_path(command, false))
+        };
+        assert!(probe(name, false).is_none());
+        assert!(probe("launcher", false).is_none());
         let bin = PathBuf::from(std::env::var_os("HOME").unwrap()).join("new tools");
         fs::create_dir(&bin).unwrap();
         let server = bin.join(name);
         fs::write(&server, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(bin.join("fixture-note"), "plain text").unwrap();
-        // Move only this child process past the shared lookup window.
-        *LAST_PATH_CHECK.lock().unwrap() = Some(Instant::now() - AGAIN);
-        assert!(detect(json!("another-missing-server")).is_none());
-        assert!(detect(json!({"recheck": "shell"})).is_some());
-        assert!(probe().is_none());
+        // The launcher is on the old PATH, but its interpreter was just installed.
+        fs::write("launcher", "#!/usr/bin/env fixture-language-server\n").unwrap();
+        fs::set_permissions("launcher", fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(probe("another-missing-server", true).is_none());
+        assert!(probe("launcher", false).is_none());
+        assert!(probe("launcher", true).is_some());
+        assert!(probe(name, false).is_none());
         assert_eq!(fs::read("lookups").unwrap(), b"x");
+        assert!(detect(json!({"recheck": "launcher"})).is_some());
+        let (launcher, path) = resolve_server("launcher", false).unwrap();
+        let mut extra = HashMap::new();
+        apply_server_path(&mut extra, path);
+        assert!(Command::new(launcher)
+            .envs(server_env_overlay().iter())
+            .envs(&extra)
+            .status()
+            .unwrap()
+            .success());
         let found = detect(json!({"recheck": name}));
         assert!(found.is_some(), "recheck missed the new directory");
-        assert_eq!(resolve_binary(name).as_ref(), Some(&server));
-        assert_eq!(probe(), found);
+        assert_eq!(resolve_server(name, false).unwrap().0, server);
+        assert_eq!(probe(name, false), found);
+        assert!(resolve_binary(name).is_none());
+        assert!(detect(json!(name)).is_none());
         assert!(detect(json!({"recheck": "fixture-note"})).is_none());
     }
 }

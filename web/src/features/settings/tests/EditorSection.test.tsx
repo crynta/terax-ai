@@ -1,4 +1,5 @@
 import { commands, type Settings_Serialize } from "@/core/commands";
+import { commands as editorCommands } from "@/core/editorBindings";
 import {
   cleanup,
   fireEvent,
@@ -37,6 +38,13 @@ vi.mock("@/core/commands", () => ({
         const command = typeof target === "string" ? target : target.recheck;
         return command === "rust-analyzer" ? "/opt/bin/rust-analyzer" : null;
       },
+    ),
+  },
+}));
+vi.mock("@/core/editorBindings", () => ({
+  commands: {
+    lspProbe: vi.fn(async (command: string) =>
+      command === "rust-analyzer" ? "/opt/bin/rust-analyzer" : null,
     ),
   },
 }));
@@ -197,11 +205,11 @@ it("reuses detection across visits and ignores an older detection after a fresh 
   const { view } = mount();
   await view.findByText("rust-analyzer, installed");
   view.unmount();
-  vi.mocked(commands.lspDetect).mockClear();
+  vi.mocked(editorCommands.lspProbe).mockClear();
 
   const next = mount({ lspActivation: { "rust-analyzer": "enabled" } }).view;
   expect(next.getByText("rust-analyzer, installed")).toBeTruthy();
-  expect(commands.lspDetect).not.toHaveBeenCalledWith("rust-analyzer");
+  expect(editorCommands.lspProbe).not.toHaveBeenCalled();
   let finishOld!: (result: string) => void;
   vi.mocked(commands.lspDetect)
     .mockImplementationOnce(

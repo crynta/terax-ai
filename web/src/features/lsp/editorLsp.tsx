@@ -1,5 +1,9 @@
 import { commands as editorCommands } from "@/core/editorBindings";
-import type { Settings_Serialize, WorkspaceEnv } from "@/core/commands";
+import {
+  commands,
+  type Settings_Serialize,
+  type WorkspaceEnv,
+} from "@/core/commands";
 import { toast } from "@/ui/toast";
 import type { EditorView } from "@codemirror/view";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -40,7 +44,7 @@ function createLspRuntime(
   const pending = new Map<
     string,
     {
-      refresh: boolean;
+      refresh: false | "probe" | "path";
       notified?: Set<string>;
       promise: Promise<string | null>;
     }
@@ -58,8 +62,12 @@ function createLspRuntime(
 
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
-    const refresh = refreshOnUse.delete(command) || force;
-    if (current && (!refresh || current.refresh))
+    const refreshProbe = refreshOnUse.delete(command);
+    const refresh = force ? "path" : refreshProbe && "probe";
+    if (
+      current &&
+      (!refresh || current.refresh === refresh || current.refresh === "path")
+    )
       return force ? current.promise : current.promise.catch(() => null);
     if (!refresh) {
       const cached = untrack(() =>
@@ -69,8 +77,10 @@ function createLspRuntime(
       );
       if (cached !== undefined) return Promise.resolve(cached);
     }
-    const handle = editorCommands
-      .lspProbe(command, refresh)
+    const lookup = force
+      ? commands.lspDetect({ recheck: command })
+      : editorCommands.lspProbe(command, refreshProbe);
+    const handle = lookup
       .catch((error: unknown) => {
         if (force) throw error;
         return null;

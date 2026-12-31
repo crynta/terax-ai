@@ -21,6 +21,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/core/editorBindings", () => ({ commands: { lspProbe: vi.fn() } }));
 vi.mock("@/core/commands", () => ({
   commands: {
+    lspDetect: vi.fn(),
     lspResolveRoot: vi.fn(),
   },
 }));
@@ -30,6 +31,7 @@ beforeAll(() => import("@/ui/AnchoredPopover"));
 afterEach(() => {
   cleanup();
   vi.mocked(editorCommands.lspProbe).mockReset();
+  vi.mocked(commands.lspDetect).mockReset();
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
@@ -178,8 +180,8 @@ it.each(["found", "missing", "disabled", "switch away"] as const)(
     const probe = vi
       .mocked(editorCommands.lspProbe)
       .mockResolvedValueOnce(null)
-      .mockReturnValueOnce(pending)
       .mockResolvedValue(path);
+    const recheck = vi.mocked(commands.lspDetect).mockReturnValueOnce(pending);
     const resolveRoot = vi
       .mocked(commands.lspResolveRoot)
       .mockResolvedValue(null);
@@ -188,7 +190,9 @@ it.each(["found", "missing", "disabled", "switch away"] as const)(
       await ui.findByRole("button", { name: "Install TypeScript LSP" }),
     );
     fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
-    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(recheck).toHaveBeenCalledExactlyOnceWith({ recheck: command }),
+    );
     setSettings((s) => ({ ...s, lspActivation: { typescript: "enabled" } }));
     flush();
     await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(1));
@@ -207,18 +211,18 @@ it.each(["found", "missing", "disabled", "switch away"] as const)(
     finish(result === "found" ? path : null);
     if (result === "switch away" || result === "disabled") {
       await vi.waitFor(() =>
-        expect(probe.mock.settledResults[1].type).toBe("fulfilled"),
+        expect(recheck.mock.settledResults[0].type).toBe("fulfilled"),
       );
       flush();
-      expect(probe).toHaveBeenCalledTimes(2);
+      expect(probe).toHaveBeenCalledOnce();
       expect(resolveRoot).not.toHaveBeenCalled();
       if (result === "disabled") return;
       setEnvironment({ kind: "local" });
       flush();
     }
     await vi.waitFor(() => expect(resolveRoot).toHaveBeenCalledTimes(2));
-    expect(probe).toHaveBeenCalledTimes(result === "found" ? 2 : 3);
-    expect(probe).toHaveBeenLastCalledWith(command, true);
+    expect(probe).toHaveBeenCalledTimes(result === "found" ? 1 : 2);
+    expect(probe).toHaveBeenLastCalledWith(command, result !== "found");
   },
 );
 
@@ -298,12 +302,12 @@ it.each(["found", "missing", "closed"])(
     let finish!: (value: string | null) => void;
     const probe = vi
       .mocked(editorCommands.lspProbe)
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-      )
       .mockResolvedValueOnce(path);
+    const recheck = vi.mocked(commands.lspDetect).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
     const refresh = detect(command, true);
     const notify = vi.mocked(listen).mock.calls[0][1];
     for (const id of [1, 2])
@@ -315,7 +319,8 @@ it.each(["found", "missing", "closed"])(
     await refresh;
     await Promise.resolve();
     flush();
-    expect(probe).toHaveBeenCalledOnce();
+    expect(recheck).toHaveBeenCalledExactlyOnceWith({ recheck: command });
+    expect(probe).not.toHaveBeenCalled();
     expect(status.generations.typescript).toBe(
       result === "missing" ? 1 : undefined,
     );
@@ -323,10 +328,35 @@ it.each(["found", "missing", "closed"])(
     await expect(
       Promise.all([detect(command), detect(command)]),
     ).resolves.toEqual([path, path]);
-    expect(probe).toHaveBeenCalledTimes(result === "missing" ? 2 : 1);
-    expect(probe).toHaveBeenLastCalledWith(command, true);
+    if (result === "missing")
+      expect(probe).toHaveBeenCalledExactlyOnceWith(command, true);
+    else expect(probe).not.toHaveBeenCalled();
   },
 );
+
+it("keeps a manual PATH check ahead of an older activation probe", async () => {
+  const command = "typescript-language-server";
+  const path = "/new/bin/typescript-language-server";
+  const { detect, load } = mountRuntime();
+  await load();
+  let finish!: (value: null) => void;
+  const probe = vi.mocked(editorCommands.lspProbe).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const recheck = vi.mocked(commands.lspDetect).mockResolvedValueOnce(path);
+  const notify = vi.mocked(listen).mock.calls[0][1];
+  notify({ event: LSP_SERVER_FOUND, id: 1, payload: "typescript" });
+  const previous = detect(command);
+  const manual = detect(command, true);
+  expect(probe).toHaveBeenCalledExactlyOnceWith(command, true);
+  finish(null);
+  await previous;
+  await expect(manual).resolves.toBe(path);
+  expect(recheck).toHaveBeenCalledExactlyOnceWith({ recheck: command });
+  await expect(detect(command)).resolves.toBe(path);
+});
 
 it("unsubscribes if a listener finishes registering after the editor closes", async () => {
   let register!: (stop: () => void) => void;
@@ -347,9 +377,9 @@ it("unsubscribes if a listener finishes registering after the editor closes", as
 it("shares ongoing probes and caches both missing and detected servers until a recheck", async () => {
   const warn = vi.spyOn(console, "warn");
   const { detect } = mountRuntime();
-  const probe = vi
-    .mocked(editorCommands.lspProbe)
-    .mockResolvedValueOnce(null)
+  const probe = vi.mocked(editorCommands.lspProbe).mockResolvedValueOnce(null);
+  const recheck = vi
+    .mocked(commands.lspDetect)
     .mockResolvedValueOnce("/bin/gopls");
   expect(await Promise.all([detect("gopls"), detect("gopls")])).toEqual([
     null,
@@ -358,13 +388,13 @@ it("shares ongoing probes and caches both missing and detected servers until a r
   flush();
   await expect(detect("gopls")).resolves.toBeNull();
   expect(probe).toHaveBeenCalledOnce();
-  await expect(detect("gopls", true)).resolves.toBe("/bin/gopls");
+  await expect(
+    Promise.all([detect("gopls", true), detect("gopls", true)]),
+  ).resolves.toEqual(["/bin/gopls", "/bin/gopls"]);
   flush();
   await expect(detect("gopls")).resolves.toBe("/bin/gopls");
-  expect(probe.mock.calls).toEqual([
-    ["gopls", false],
-    ["gopls", true],
-  ]);
+  expect(probe).toHaveBeenCalledExactlyOnceWith("gopls", false);
+  expect(recheck).toHaveBeenCalledExactlyOnceWith({ recheck: "gopls" });
   expect(warn.mock.calls.flat().map(String).join(" ")).not.toMatch(
     /STRICT_READ_UNTRACKED|untracked reactive read/i,
   );

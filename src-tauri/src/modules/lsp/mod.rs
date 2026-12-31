@@ -166,8 +166,8 @@ pub async fn lsp_detect(app: tauri::AppHandle, command: LspDetection) -> Option<
         .flatten()
 }
 
-fn resolve_binary_path(command: &str) -> Option<String> {
-    env::resolve_binary(command).map(|path| path.to_string_lossy().into_owned())
+fn resolve_server_path(command: &str, recheck: bool) -> Option<String> {
+    env::resolve_server(command, recheck).map(|(path, _)| path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -175,7 +175,7 @@ fn resolve_binary_path(command: &str) -> Option<String> {
 pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<LspState>()
-            .probe(&command, refresh, || resolve_binary_path(&command))
+            .probe(&command, refresh, || resolve_server_path(&command, false))
     })
     .await
     .ok()
@@ -185,10 +185,12 @@ pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) ->
 impl LspState {
     fn detect_command(&self, command: LspDetection) -> Option<String> {
         match command {
-            LspDetection::Command(name) => self.detect(&name, || resolve_binary_path(&name)),
-            LspDetection::Recheck { recheck: name } => self.detect(&name, || {
-                env::resolve_new_binary(&name).map(|path| path.to_string_lossy().into_owned())
+            LspDetection::Command(name) => self.detect(&name, || {
+                env::resolve_binary(&name).map(|path| path.to_string_lossy().into_owned())
             }),
+            LspDetection::Recheck { recheck: name } => {
+                self.detect(&name, || resolve_server_path(&name, true))
+            }
         }
     }
 
@@ -253,9 +255,10 @@ pub async fn lsp_spawn(
     state.reserve(id, window.label().to_owned(), identity)?;
     let spawn_log = format!("cmd={command} root={}", root.display());
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let binary = env::resolve_binary(&command)
+        let (binary, path) = env::resolve_server(&command, false)
             .ok_or_else(|| format!("lsp: binary not found: {command}"))?;
-        let extra_env = env.unwrap_or_default();
+        let mut extra_env = env.unwrap_or_default();
+        env::apply_server_path(&mut extra_env, path);
         let session = session::spawn(
             id,
             app.clone(),

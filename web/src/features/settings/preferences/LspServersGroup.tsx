@@ -3,6 +3,7 @@ import {
   type LspActivation,
   type LspCustomServer,
 } from "@/core/commands";
+import { commands as editorCommands } from "@/core/editorBindings";
 import {
   allServers,
   LSP_SERVER_FOUND,
@@ -52,8 +53,11 @@ function detect(command: string, again = false): Promise<string | null> {
       return values;
     });
   }
-  const next = commands
-    .lspDetect(again ? { recheck: command } : command)
+  const next = (
+    again
+      ? commands.lspDetect({ recheck: command })
+      : editorCommands.lspProbe(command, true)
+  )
     .catch(() => null)
     .then((path) => {
       if (pending.get(command) !== next) return null;
