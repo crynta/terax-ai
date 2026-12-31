@@ -54,7 +54,8 @@ export function useTerminalSessionServices(
   beginEditorNavigation?: BeginEditorNavigation,
 ) {
   const settings = createTerminalSettings();
-  const { font, themeRevision } = createTerminalVisualSettings();
+  const { font, themeRevision, backgroundAlpha } =
+    createTerminalVisualSettings();
   const agents = useTerminalAgents();
   const workspace = isTauri()
     ? (useTopic("workspace") as { value?: WorkspaceView_Serialize })
@@ -107,6 +108,7 @@ export function useTerminalSessionServices(
     font,
     settings,
     themeRevision,
+    backgroundAlpha,
     services: {
       getPreferences: () => untrack(settings),
       showCopyFailure: () =>

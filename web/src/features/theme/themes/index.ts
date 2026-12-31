@@ -4,6 +4,7 @@ import { catppuccin } from "./catppuccin";
 import { claude } from "./claude";
 import { dracula } from "./dracula";
 import { everforest } from "./everforest";
+import { graffiteGlass } from "./graffiteGlass";
 import { gruvbox } from "./gruvbox";
 import { kanagawa } from "./kanagawa";
 import { kanagawaDragon } from "./kanagawa-dragon";
@@ -19,6 +20,7 @@ import { xcode } from "./xcode";
 const BUILTIN: Theme[] = [
   teraxDefault,
   xcode,
+  graffiteGlass,
   claude,
   kanagawa,
   kanagawaDragon,

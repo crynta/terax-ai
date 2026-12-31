@@ -11,6 +11,7 @@ import {
   type Theme,
   type ThemeMode,
 } from "@/features/theme/types";
+import { themeSelectionPatch } from "@/features/theme/themeSelection";
 import { validateTheme } from "@/features/theme/validateTheme";
 import { applyVibrancy } from "@/features/theme/vibrancy";
 import {
@@ -168,10 +169,16 @@ export function ThemeProvider(props: {
   );
 
   createEffect(
-    () => [preferences()?.windowVibrancy, resolved(), active().id] as const,
-    ([enabled, appearance, id]) => {
+    () =>
+      [
+        preferences()?.windowVibrancy,
+        resolved(),
+        active().id,
+        active().vibrancy?.sidebar === true,
+      ] as const,
+    ([enabled, appearance, id, glass]) => {
       if (props.mainWindow && typeof enabled === "boolean")
-        void applyVibrancy(enabled, appearance === "dark", id);
+        void applyVibrancy(enabled, appearance === "dark", id, glass);
     },
   );
   onSettled(() => {
@@ -249,7 +256,15 @@ export function ThemeProvider(props: {
       const write = ++themeWrite;
       setPendingId({ id, saved: false });
       try {
-        await commands.settingsUpdate({ themeId: id }, null);
+        const picked = custom().find((t) => t.id === id) ?? getBuiltinTheme(id);
+        await commands.settingsUpdate(
+          themeSelectionPatch(
+            id,
+            picked,
+            preferences()?.windowVibrancy === true,
+          ),
+          null,
+        );
         if (write === themeWrite) setPendingId({ id, saved: true });
       } catch (error) {
         if (write === themeWrite) setPendingId(undefined);

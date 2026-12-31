@@ -152,10 +152,24 @@ it("updates the native main-window backdrop after hydration and on preview", () 
     true,
     true,
     "terax-default",
+    false,
   );
   theme.previewThemeId("kanagawa");
   flush();
-  expect(ipc.applyVibrancy).toHaveBeenLastCalledWith(true, true, "kanagawa");
+  expect(ipc.applyVibrancy).toHaveBeenLastCalledWith(
+    true,
+    true,
+    "kanagawa",
+    false,
+  );
+  theme.previewThemeId("graffite-glass");
+  flush();
+  expect(ipc.applyVibrancy).toHaveBeenLastCalledWith(
+    true,
+    true,
+    "graffite-glass",
+    true,
+  );
 });
 
 it("releases background URLs and discards stale IndexedDB reads when the image changes", async () => {

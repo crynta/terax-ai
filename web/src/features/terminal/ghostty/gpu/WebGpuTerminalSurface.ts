@@ -71,6 +71,7 @@ import {
   type WebGpuTerminalRuntime,
 } from "./WebGpuTerminalRuntime";
 import type { PaneBinding } from "./WebGpuWindowCanvas";
+import { terminalBackgroundAlpha } from "./backgroundAlpha";
 
 const GLYPH_HOLD_MS = 50;
 const CURSOR_BLINK_MS = 600;
@@ -1411,6 +1412,7 @@ export class WebGpuTerminalSurface
       cursorBlock: cursor.style === "block",
       cursorText: theme.cursorText,
       background: theme.background,
+      backgroundAlpha: terminalBackgroundAlpha(),
       selection: bounds
         ? selectionUniform(bounds, viewportOriginLine, frame.rows)
         : NO_SELECTION,

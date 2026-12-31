@@ -36,6 +36,8 @@ export type ScreenUniformState = {
   readonly shiftY: number;
   readonly textBlinkVisible: boolean;
   readonly belowBackground?: boolean;
+  /** Opacity of default-background cells (glass themes); 1 when omitted. */
+  readonly backgroundAlpha?: number;
   readonly searchActive: boolean;
   readonly cursor: CursorRect | null;
   readonly cursorColor: readonly [number, number, number];
@@ -97,7 +99,12 @@ export class ScreenUniform {
     }
     writeColor(floats, SCREEN_OFFSET.cursorColor / 4, state.cursorColor, 1);
     writeColor(floats, SCREEN_OFFSET.cursorText / 4, state.cursorText, 1);
-    writeColor(floats, SCREEN_OFFSET.themeBackground / 4, state.background, 1);
+    writeColor(
+      floats,
+      SCREEN_OFFSET.themeBackground / 4,
+      state.background,
+      state.backgroundAlpha ?? 1,
+    );
     writeColor(
       floats,
       SCREEN_OFFSET.selectionColor / 4,

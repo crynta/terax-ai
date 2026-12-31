@@ -49,6 +49,10 @@ const ANSI_VARS: readonly string[] = [
   "--terminal-ansi-bright-white",
 ];
 
+const SIDEBAR_GLASS_ATTR = "data-sidebar-glass";
+const TERMINAL_GLASS_ATTR = "data-terminal-glass";
+const TERMINAL_GLASS_VAR = "--terminal-glass";
+
 const ALL_VARS: readonly string[] = [
   ...Object.values(COLOR_VAR),
   "--terminal-background",
@@ -56,6 +60,7 @@ const ALL_VARS: readonly string[] = [
   "--terminal-cursor",
   "--terminal-cursor-accent",
   "--terminal-selection",
+  TERMINAL_GLASS_VAR,
   ...ANSI_VARS,
 ];
 
@@ -74,6 +79,11 @@ export function applyTheme(theme: Theme, mode: ThemeMode): void {
   for (const v of ALL_VARS) root.style.removeProperty(v);
   if (colors) writeColors(root, colors);
   if (terminal) writeTerminal(root, terminal);
+  root.toggleAttribute(SIDEBAR_GLASS_ATTR, theme.vibrancy?.sidebar === true);
+  const terminalGlass = theme.vibrancy?.terminal;
+  root.toggleAttribute(TERMINAL_GLASS_ATTR, terminalGlass !== undefined);
+  if (terminalGlass !== undefined)
+    root.style.setProperty(TERMINAL_GLASS_VAR, String(terminalGlass));
   lastApplied = theme.id;
 }
 
@@ -81,6 +91,8 @@ export function clearTheme(): void {
   if (lastApplied === null) return;
   const root = document.documentElement;
   for (const v of ALL_VARS) root.style.removeProperty(v);
+  root.removeAttribute(SIDEBAR_GLASS_ATTR);
+  root.removeAttribute(TERMINAL_GLASS_ATTR);
   lastApplied = null;
 }
 

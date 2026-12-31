@@ -76,6 +76,12 @@ export type Theme = {
     light?: string;
     dark?: string;
   };
+  /** What frosts along with the window frame while window vibrancy is on. */
+  vibrancy?: {
+    sidebar?: boolean;
+    /** Opacity of the terminal background over the glass (0.2 to 1, macOS only). */
+    terminal?: number;
+  };
 };
 
 export const DEFAULT_THEME_ID = "terax-default";

@@ -7,6 +7,7 @@ import {
   ghosttySessionActions,
   mountGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
+import { setTerminalBackgroundAlpha } from "@/features/terminal/ghostty/gpu/backgroundAlpha";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import { type Accessor, createEffect, createSignal, untrack } from "solid-js";
 import { useTerminalSessionServices } from "./sessionServices";
@@ -29,7 +30,7 @@ type Options = {
 export function createTerminalSession(options: Options) {
   const [model, setModel] = createSignal<GhosttyTerminalModelApi | null>(null);
   const [error, setError] = createSignal<GhosttySessionFailure | null>(null);
-  const { font, settings, services, themeRevision } =
+  const { font, settings, services, themeRevision, backgroundAlpha } =
     useTerminalSessionServices(options.beginEditorNavigation);
 
   // Choose the renderer once for the life of this leaf.
@@ -80,10 +81,15 @@ export function createTerminalSession(options: Options) {
       [settings().terminalCursorBlink, settings().terminalCursorStyle] as const,
     ([blink, style]) => mounted?.setCursorOptions(blink, style),
   );
-  createEffect(themeRevision, () => {
-    const frame = requestAnimationFrame(actions.applyTheme);
-    return () => cancelAnimationFrame(frame);
-  });
+  createEffect(
+    () => [themeRevision(), backgroundAlpha()] as const,
+    ([, alpha]) => {
+      // Shared by every pane; each session repaints itself with it.
+      setTerminalBackgroundAlpha(alpha);
+      const frame = requestAnimationFrame(actions.applyTheme);
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   return {
     ...actions,
     atEnd: () => model()?.scrollPosition().offset === 0,

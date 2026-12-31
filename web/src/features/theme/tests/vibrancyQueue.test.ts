@@ -86,6 +86,41 @@ describe("vibrancy application", () => {
     });
   });
 
+  it("asks macOS for the sidebar glass for a glass theme and rebuilds on a switch", async () => {
+    fakeDocument();
+    core.invoke.mockResolvedValue("vibrancy");
+    const vibrancy = await loadModule();
+
+    await vibrancy.applyVibrancy(true, true, "graffite-glass", true);
+    await vibrancy.applyVibrancy(true, true, "graffite-glass", true);
+    await vibrancy.applyVibrancy(true, true, "nord", false);
+
+    const backdrop = core.invoke.mock.calls.filter(
+      (c) => c[0] === "window_set_backdrop",
+    );
+    expect(backdrop.map((c) => c[1])).toEqual([
+      { enabled: true, dark: true, background: undefined, material: "sidebar" },
+      { enabled: true, dark: true, background: undefined },
+    ]);
+  });
+
+  it("ignores the glass request where the backdrop is mica", async () => {
+    fakeDocument();
+    core.invoke.mockResolvedValue("mica");
+    const vibrancy = await loadModule();
+
+    await vibrancy.applyVibrancy(true, true, "graffite-glass", true);
+
+    const backdrop = core.invoke.mock.calls.filter(
+      (c) => c[0] === "window_set_backdrop",
+    );
+    expect(backdrop[0][1]).toEqual({
+      enabled: true,
+      dark: true,
+      background: undefined,
+    });
+  });
+
   it("skips the native call when the state was already applied", async () => {
     fakeDocument();
     core.invoke.mockResolvedValue("vibrancy");

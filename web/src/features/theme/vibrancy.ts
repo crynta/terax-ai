@@ -130,8 +130,9 @@ export function applyVibrancy(
   enabled: boolean,
   dark: boolean,
   themeId = "",
+  glass = false,
 ): Promise<void> {
-  queue = queue.then(() => run(enabled, dark, themeId));
+  queue = queue.then(() => run(enabled, dark, themeId, glass));
   return queue;
 }
 
@@ -139,6 +140,7 @@ async function run(
   enabled: boolean,
   dark: boolean,
   themeId: string,
+  glass: boolean,
 ): Promise<void> {
   const kind = await getBackdropKind();
   const on = enabled && kind !== "none";
@@ -146,11 +148,13 @@ async function run(
 
   const paintOpaque = () => {
     root.removeAttribute("data-vibrancy");
+    root.removeAttribute("data-vibrancy-kind");
     root.style.backgroundColor = dark ? PREPAINT_BG.dark : PREPAINT_BG.light;
   };
 
   if (on) {
     root.setAttribute("data-vibrancy", "on");
+    root.setAttribute("data-vibrancy-kind", kind);
     // The pre-paint colour parked on <html> sits in front of the backdrop.
     root.style.backgroundColor = "";
   } else {
@@ -167,15 +171,25 @@ async function run(
 
   // Mica tints its own backdrop and cannot read the webview theme, so it has
   // to be rebuilt on a mode flip; NSVisualEffectView adapts on its own.
+  // A glass theme asks macOS for the lighter sidebar material, so switching
+  // between a glass and a plain theme rebuilds the effect view.
+  const sidebarGlass = on && glass && kind === "vibrancy";
   const key = on
     ? kind === "mica"
       ? `on:${dark}`
-      : "on"
+      : sidebarGlass
+        ? "on:sidebar"
+        : "on"
     : `off:${themeId}:${background ?? dark}`;
   if (key === applied) return;
 
   try {
-    await invoke("window_set_backdrop", { enabled: on, dark, background });
+    await invoke(
+      "window_set_backdrop",
+      sidebarGlass
+        ? { enabled: on, dark, background, material: "sidebar" }
+        : { enabled: on, dark, background },
+    );
     applied = key;
   } catch {
     // Never leave the webview transparent over nothing.

@@ -3,9 +3,17 @@ import type { Theme, ThemeVariant } from "../types";
 
 const removed: string[] = [];
 const written = new Map<string, string>();
+const attributes = new Set<string>();
 
 function stubDocument() {
   const root = {
+    toggleAttribute: vi.fn((name: string, force: boolean) => {
+      if (force) attributes.add(name);
+      else attributes.delete(name);
+    }),
+    removeAttribute: vi.fn((name: string) => {
+      attributes.delete(name);
+    }),
     style: {
       removeProperty: vi.fn((v: string) => {
         removed.push(v);
@@ -37,6 +45,7 @@ describe("theme application", () => {
     vi.unstubAllGlobals();
     removed.length = 0;
     written.clear();
+    attributes.clear();
     stubDocument();
   });
 
@@ -154,5 +163,43 @@ describe("theme application", () => {
 
     expect(written.has("--background")).toBe(false);
     expect(written.get("--foreground")).toBe("#ffffff");
+  });
+
+  it("marks the sidebar as glass only for themes that ask for it", async () => {
+    const { applyTheme, clearTheme } = await loadModule();
+    const glass: Theme = {
+      ...theme({ dark: variant({}) }, "glass"),
+      vibrancy: { sidebar: true },
+    };
+
+    applyTheme(glass, "dark");
+    expect(attributes.has("data-sidebar-glass")).toBe(true);
+
+    applyTheme(theme({ dark: variant({}) }, "solid"), "dark");
+    expect(attributes.has("data-sidebar-glass")).toBe(false);
+
+    applyTheme(glass, "dark");
+    clearTheme();
+    expect(attributes.has("data-sidebar-glass")).toBe(false);
+  });
+
+  it("marks a terminal glass theme and writes its opacity", async () => {
+    const { applyTheme, clearTheme } = await loadModule();
+    const glass: Theme = {
+      ...theme({ dark: variant({}) }, "glass"),
+      vibrancy: { terminal: 0.35 },
+    };
+
+    applyTheme(glass, "dark");
+    expect(attributes.has("data-terminal-glass")).toBe(true);
+    expect(written.get("--terminal-glass")).toBe("0.35");
+
+    applyTheme(theme({ dark: variant({}) }, "solid"), "dark");
+    expect(attributes.has("data-terminal-glass")).toBe(false);
+    expect(written.has("--terminal-glass")).toBe(false);
+
+    applyTheme(glass, "dark");
+    clearTheme();
+    expect(attributes.has("data-terminal-glass")).toBe(false);
   });
 });

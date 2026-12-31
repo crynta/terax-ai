@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetTerminalResizeGestureForTest } from "@/core/terminalResizeGesture";
 import type { CssRect } from "../../../ghostty/gpu/PaneRects";
+import { setTerminalBackgroundAlpha } from "../../../ghostty/gpu/backgroundAlpha";
 import {
   findTerminalArea,
   GEOMETRY_CHECK_INTERVAL_MS,
@@ -721,5 +722,45 @@ describe("WebGpuWindowCanvas", () => {
     t.requestFrame.mockClear();
     t.resizeArea(900, 600);
     expect(t.requestFrame).toHaveBeenCalled();
+  });
+
+  it("goes premultiplied with a premultiplied clear only while the terminal is glass", () => {
+    const t = setup();
+    const pane = t.pane([200, 100, 50]);
+    t.canvas
+      .addPane(
+        pane,
+        t.host({ left: 0, top: 0, width: 400, height: 600 }) as never,
+      )
+      .setBounds({ left: 0, top: 0, width: 400, height: 600 });
+    const configures = () =>
+      t.context.configure.mock.calls.map((c) => c[0].alphaMode);
+    const lastClear = () =>
+      (t.encoder.beginRenderPass as ReturnType<typeof vi.fn>).mock.calls.at(
+        -1,
+      )?.[0].colorAttachments[0].clearValue;
+    try {
+      setTerminalBackgroundAlpha(0.5);
+      t.canvas.beginFrame();
+      t.canvas.encode(t.encoder, t.resources);
+      expect(configures().at(-1)).toBe("premultiplied");
+      expect(lastClear()).toEqual({
+        r: (200 / 255) * 0.5,
+        g: (100 / 255) * 0.5,
+        b: (50 / 255) * 0.5,
+        a: 0.5,
+      });
+      const count = configures().length;
+      t.canvas.markDirty();
+      t.canvas.encode(t.encoder, t.resources);
+      expect(configures()).toHaveLength(count);
+    } finally {
+      setTerminalBackgroundAlpha(1);
+    }
+    t.canvas.markDirty();
+    t.canvas.encode(t.encoder, t.resources);
+    expect(configures().at(-1)).toBe("opaque");
+    expect(lastClear()).toMatchObject({ a: 1 });
+    expect(t.context.unconfigure).not.toHaveBeenCalled();
   });
 });
