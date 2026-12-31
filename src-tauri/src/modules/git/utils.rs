@@ -124,6 +124,26 @@ pub fn resolve_within_repo(repo_root: &Path, rel: &str) -> Result<PathBuf> {
     }
 }
 
+// A regular file can occupy a moved directory's old path. Only use this for
+// a rename source that Git confirms. A symlink must never stand in for it.
+pub(super) fn replaced_rename_parent(root: &Path, from: &str, error: &GitError) -> bool {
+    if !matches!(error, GitError::Io(e) if e.kind() == std::io::ErrorKind::NotADirectory) {
+        return false;
+    }
+    for (end, _) in from.match_indices('/') {
+        let parent = &from[..end];
+        let path = root.join(parent);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if meta.is_file() => {
+                return resolve_within_repo(root, parent).is_ok_and(|p| p == path);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub fn is_safe_pathspec(rel: &str) -> bool {
     if rel.is_empty() || rel.contains(':') || rel.contains('\0') {
         return false;

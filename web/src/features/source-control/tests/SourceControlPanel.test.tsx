@@ -199,9 +199,45 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
     expect.objectContaining({ mode: "+", path: file.path }),
   );
   fireEvent.click(ui.getByRole("checkbox", { name: "Unstage src/file.ts" }));
-  expect(unstage).toHaveBeenCalledWith("/repo", [file.path], null);
+  expect(unstage).toHaveBeenCalledWith(
+    "/repo",
+    [{ path: file.path, renamedFrom: null }],
+    null,
+  );
   await settle();
   expect(ui.getByRole("alert").textContent).toBe("index locked");
+});
+
+it.each([
+  ["R", "Unstage src/file.ts"],
+  ["R", "Stage all changes"],
+  ["C", "Stage all changes"],
+])("unstages the right paths for %s via %s", async (indexStatus, label) => {
+  const unstage = vi.spyOn(commands, "gitUnstage").mockResolvedValue(null);
+  const originalPath = "src/old.ts";
+  const ui = panel(
+    { stagedCount: 1, unstagedCount: 0 },
+    {
+      ...file,
+      indexStatus,
+      originalPath,
+      worktreeStatus: " ",
+      staged: true,
+      unstaged: false,
+    },
+  );
+  fireEvent.click(ui.getByRole("checkbox", { name: label }));
+  expect(unstage).toHaveBeenCalledExactlyOnceWith(
+    "/repo",
+    [
+      {
+        path: file.path,
+        renamedFrom: indexStatus === "R" ? originalPath : null,
+      },
+    ],
+    null,
+  );
+  await settle();
 });
 
 it("generates a staged commit message in the repository workspace", async () => {

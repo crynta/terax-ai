@@ -39,6 +39,14 @@ pub struct GitPanelSnapshot {
 
 #[derive(serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct UnstageEntry {
+    pub path: String,
+    /// Present only for a staged rename, never for a copy or two independent rows.
+    pub renamed_from: Option<String>,
+}
+
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct DiscardEntry {
     pub path: String,
     pub untracked: bool,

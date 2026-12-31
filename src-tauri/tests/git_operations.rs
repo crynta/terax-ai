@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use terax_lib::modules::fs::to_canon;
 use terax_lib::modules::git::errors::GitError;
 use terax_lib::modules::git::operations;
-use terax_lib::modules::git::types::DiscardEntry;
+use terax_lib::modules::git::types::{DiscardEntry, UnstageEntry};
 use terax_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 fn skip_if_no_git() -> bool {
@@ -240,7 +240,10 @@ fn unstage_clears_index_entry() {
     operations::unstage(
         &fx.registry,
         &fx.repo_str(),
-        &["a.txt".into()],
+        &[UnstageEntry {
+            path: "a.txt".into(),
+            renamed_from: None,
+        }],
         &fx.workspace,
     )
     .expect("unstage");

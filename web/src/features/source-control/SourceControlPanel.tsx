@@ -319,12 +319,22 @@ function RepositoryPanel(props: {
     );
   }
 
-  function stage(paths: string[], unstage: boolean) {
-    if (!paths.length) return;
-    void runMutation(unstage ? "Unstaging…" : "Staging…", async (root, env) => {
-      const operation = unstage ? commands.gitUnstage : commands.gitStage;
-      await operation(root, paths, env);
-    });
+  function stage(files: readonly GitChangedFile_Serialize[], unstage: boolean) {
+    if (!files.length) return;
+    if (unstage) {
+      const entries = files.map(({ path, indexStatus, originalPath }) => ({
+        path,
+        renamedFrom: indexStatus === "R" ? originalPath : null,
+      }));
+      void runMutation("Unstaging…", async (root, env) => {
+        await commands.gitUnstage(root, entries, env);
+      });
+    } else {
+      const paths = files.map((file) => file.path);
+      void runMutation("Staging…", async (root, env) => {
+        await commands.gitStage(root, paths, env);
+      });
+    }
   }
 
   function confirmDiscard(files: readonly GitChangedFile_Serialize[]) {

@@ -35,6 +35,39 @@ fn inspection_disables_fsmonitor_as_an_empty_hook_path_for_git_2_23() {
 }
 
 #[test]
+fn literal_index_commands_isolate_inherited_pathspec_modes_in_the_child() {
+    use crate::modules::workspace::WorkspaceEnv;
+    for workspace in [
+        WorkspaceEnv::Local,
+        WorkspaceEnv::Wsl {
+            distro: "Ubuntu".into(),
+        },
+    ] {
+        for command in ["add", "reset", "rm", "diff", "status"] {
+            let mut args = vec![OsString::from(command)];
+            if command == "diff" {
+                args.insert(0, "--no-literal-pathspecs".into());
+            } else if command != "status" {
+                args.insert(0, "--literal-pathspecs".into());
+            }
+            harden_inspection(&mut args);
+            let mut child = super::build_git_command(&workspace, None, &args, None).unwrap();
+            super::strip_inherited_git_env(&mut child, &args);
+            for mode in [
+                "GIT_ICASE_PATHSPECS",
+                "GIT_GLOB_PATHSPECS",
+                "GIT_NOGLOB_PATHSPECS",
+            ] {
+                let removed = child
+                    .get_envs()
+                    .any(|(name, value)| name == mode && value.is_none());
+                assert_eq!(removed, command != "status", "{command} {mode}");
+            }
+        }
+    }
+}
+
+#[test]
 fn inherited_redirects_are_all_stripped_but_unrelated_config_is_kept() {
     let inherited = [
         "PATH",
@@ -154,6 +187,7 @@ fn builds_wsl_git_command_with_cd_and_exec() {
         },
         Some("/home/vinicios/Nova pasta/repo"),
         &[OsString::from("status"), OsString::from("--short")],
+        None,
     )
     .expect("valid WSL distro");
     let program = cmd.get_program().to_string_lossy().into_owned();
@@ -186,6 +220,7 @@ fn rejects_unsafe_wsl_distro_name_for_git_command() {
         },
         None,
         &[],
+        None,
     )
     .unwrap_err();
     assert!(err.to_string().contains("unsafe WSL distro name"));
@@ -291,4 +326,26 @@ fn decode_text_null_at_sniff_boundary() {
     let mut within = vec![b'a'; 8191];
     within.push(0);
     assert!(matches!(decode_text(within), TextSource::Binary));
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_reset_uses_the_locked_guest_index_as_one_argument() {
+    let cmd = build_git_command(
+        &WorkspaceEnv::Wsl {
+            distro: "Debian".into(),
+        },
+        Some("/work/project"),
+        &[OsString::from("reset")],
+        Some(std::ffi::OsStr::new("/work/a project/.git/index.lock")),
+    )
+    .unwrap();
+    let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+    assert!(args.ends_with(&[
+        "--exec",
+        "/usr/bin/env",
+        "GIT_INDEX_FILE=/work/a project/.git/index.lock",
+        "git",
+        "reset"
+    ]));
 }

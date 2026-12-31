@@ -265,6 +265,7 @@ where
 /// `GIT_INDEX_FILE`) or bytes on stdin (a patch, a path list).
 #[derive(Default)]
 pub struct RunOptions {
+    pub locked_index: Option<OsString>,
     pub env: Vec<(OsString, OsString)>,
     pub stdin: Option<Vec<u8>>,
     /// Defaults to `MAX_OUTPUT_BYTES` when zero.
@@ -339,7 +340,7 @@ where
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
     harden_inspection(&mut args);
-    let mut cmd = build_git_command(workspace, cwd, &args)?;
+    let mut cmd = build_git_command(workspace, cwd, &args, options.locked_index.as_deref())?;
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")
@@ -349,11 +350,11 @@ where
         .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A repository or configuration redirect inherited from the launching shell
-    // must never steer an invocation; callers that want one pass it in
-    // `options.env`.
-    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
-        cmd.env_remove(name);
+    strip_inherited_git_env(&mut cmd, &args);
+    if !workspace.is_wsl() {
+        if let Some(index) = &options.locked_index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
     }
     for (key, value) in &options.env {
         cmd.env(key, value);
@@ -389,6 +390,20 @@ where
         timed_out: captured.timed_out,
         truncated: captured.stdout_truncated,
     })
+}
+
+fn strip_inherited_git_env(cmd: &mut Command, args: &[OsString]) {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--literal-pathspecs" || arg == "--no-literal-pathspecs")
+    {
+        cmd.env_remove("GIT_ICASE_PATHSPECS")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS");
+    }
+    for name in inherited_git_env_to_strip(std::env::vars_os().map(|(key, _)| key)) {
+        cmd.env_remove(name);
+    }
 }
 
 // Fsmonitor is an executable repository setting, even for status. User-requested
@@ -458,6 +473,7 @@ fn build_git_command(
     _workspace: &WorkspaceEnv,
     cwd: Option<&str>,
     args: &[OsString],
+    _locked_index: Option<&OsStr>,
 ) -> Result<Command> {
     #[cfg(windows)]
     if let WorkspaceEnv::Wsl { distro } = _workspace {
@@ -468,7 +484,13 @@ fn build_git_command(
         if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
             cmd.arg("--cd").arg(cwd);
         }
-        cmd.arg("--exec").arg("git");
+        cmd.arg("--exec");
+        if let Some(index) = _locked_index {
+            let mut variable = OsString::from("GIT_INDEX_FILE=");
+            variable.push(index);
+            cmd.arg("/usr/bin/env").arg(variable);
+        }
+        cmd.arg("git");
         cmd.args(args);
         return Ok(cmd);
     }
