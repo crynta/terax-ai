@@ -170,13 +170,21 @@ export function useEndpointTest() {
   const [status, setStatus] = createSignal<"idle" | "testing" | "ok" | "fail">(
     "idle",
   );
+  const [code, setCode] = createSignal<number | null>(null);
   return {
     status,
-    async run(value: string) {
+    code,
+    async run(value: string, apiKeyAccount?: string | null) {
       if (status() === "testing") return;
       setStatus("testing");
+      setCode(null);
       try {
-        setStatus((await commands.lmPing(value.trim())) > 0 ? "ok" : "fail");
+        const httpStatus = await commands.lmPing(
+          value.trim(),
+          apiKeyAccount ?? null,
+        );
+        setCode(httpStatus);
+        setStatus(httpStatus >= 200 && httpStatus < 300 ? "ok" : "fail");
       } catch {
         setStatus("fail");
       }
@@ -187,6 +195,19 @@ export function useEndpointTest() {
 export function EndpointTestStatus(props: {
   test: ReturnType<typeof useEndpointTest>;
 }) {
+  const message = () => {
+    const state = props.test.status();
+    if (state === "testing") return "Testing";
+    if (state === "ok") return "The server answered.";
+    const httpStatus = props.test.code();
+    if (httpStatus === 401 || httpStatus === 403) {
+      return `Authentication failed (HTTP ${httpStatus}) — check the API key.`;
+    }
+    if (httpStatus !== null && httpStatus > 0) {
+      return `Server answered HTTP ${httpStatus} — check the base URL path (usually ends in /v1).`;
+    }
+    return "Could not reach the server.";
+  };
   return (
     <Show when={props.test.status() !== "idle"}>
       <span
@@ -196,11 +217,7 @@ export function EndpointTestStatus(props: {
         <Show when={props.test.status() === "ok"}>
           <Icon icon={CheckmarkCircle02Icon} size={11} strokeWidth={2} />
         </Show>
-        {props.test.status() === "testing"
-          ? "Testing"
-          : props.test.status() === "ok"
-            ? "The server answered."
-            : "Could not reach the server."}
+        {message()}
       </span>
     </Show>
   );
@@ -209,6 +226,7 @@ export function EndpointTestStatus(props: {
 export function EndpointUrl(props: {
   value: string;
   placeholder: string;
+  apiKeyAccount?: string;
   save: (value: string) => Promise<void>;
   test: ReturnType<typeof useEndpointTest>;
 }) {
@@ -228,7 +246,7 @@ export function EndpointUrl(props: {
           size="sm"
           variant="outline"
           disabled={!draft().trim() || props.test.status() === "testing"}
-          onClick={() => void props.test.run(draft())}
+          onClick={() => void props.test.run(draft(), props.apiKeyAccount)}
           class="h-8 px-3 text-[11px]"
         >
           Test

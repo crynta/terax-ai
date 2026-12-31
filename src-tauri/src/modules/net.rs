@@ -9,7 +9,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, JavaScriptChannelId, Request, Response};
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, State, WebviewWindow};
 use terax_ai::runtime::RequestError;
 
 mod clients;
@@ -166,9 +166,7 @@ fn sanitize_headers(headers: Option<HashMap<String, String>>) -> Result<HeaderMa
     Ok(map)
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn lm_ping(base_url: String) -> Result<u16, String> {
+async fn ping_models(base_url: &str, api_key: Option<&str>) -> Result<u16, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("empty base url".into());
@@ -184,12 +182,38 @@ pub async fn lm_ping(base_url: String) -> Result<u16, String> {
         .map_err(|e| e.message)?;
 
     let client = client_for(Profile::Ping, &host, &safe_ips, true)?;
-    client
-        .get(parsed)
+    let mut request = client.get(parsed);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    request
         .send()
         .await
         .map(|r| r.status().as_u16())
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn lm_ping(
+    app: AppHandle,
+    base_url: String,
+    api_key_account: Option<String>,
+) -> Result<u16, String> {
+    let api_key = match api_key_account
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(account) => crate::modules::secrets::secrets_get(
+            app,
+            terax_ai::wire::KEYRING_SERVICE.into(),
+            account.into(),
+        )
+        .await?,
+        None => None,
+    };
+    ping_models(&base_url, api_key.as_deref()).await
 }
 
 // AI HTTP proxy — bypasses webview CORS / Mixed-Content / PNA so local-network
