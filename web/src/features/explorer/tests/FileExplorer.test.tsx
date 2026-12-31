@@ -929,3 +929,210 @@ it("requires a fresh Space press to confirm trash", async () => {
   fireEvent.keyDown(confirm, { key: " ", code: "Space" });
   expect(ipc.explorerDelete).toHaveBeenCalledWith("root-id", [file]);
 });
+
+it("renames files and folders from the context menu with the F2 shortcut", async () => {
+  const dottedDir = `${root}/app.v1`;
+  const renamedDir = `${root}/app.v2`;
+  ipc.explorerRename.mockResolvedValue(renamedDir);
+  setNodes({
+    [root]: { ...empty, children: [dottedDir, file] },
+    [dottedDir]: node("app.v1", "dir"),
+    [file]: node("index.ts", "file"),
+  });
+  const onPathRenamed = vi.fn();
+  const view = mount({ onPathRenamed });
+  const fileRow = await view.findByRole("treeitem", { name: "index.ts" });
+  const dirRow = view.getByRole("treeitem", { name: "app.v1" });
+  const tree = view.getByRole("tree");
+
+  fireEvent.contextMenu(fileRow);
+  flush();
+  const fileRename = await screen.findByRole("menuitem", { name: "Rename" });
+  expect(fileRename.textContent).toContain("F2");
+  fireEvent.click(fileRename);
+  flush();
+  const fileInput = view.getByRole("textbox", {
+    name: "Rename",
+  }) as HTMLInputElement;
+  expect(fileInput.value).toBe("index.ts");
+  expect(fileInput.selectionStart).toBe(0);
+  expect(fileInput.selectionEnd).toBe("index".length);
+  expect(document.activeElement).toBe(fileInput);
+  fireEvent.keyDown(fileInput, { key: "Escape" });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+  expect(ipc.explorerRename).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(tree);
+
+  fireEvent.contextMenu(dirRow);
+  flush();
+  const dirRename = await screen.findByRole("menuitem", { name: "Rename" });
+  expect(dirRename.textContent).toContain("F2");
+  fireEvent.click(dirRename);
+  flush();
+  const dirInput = view.getByRole("textbox", {
+    name: "Rename",
+  }) as HTMLInputElement;
+  expect(dirInput.value).toBe("app.v1");
+  expect(dirInput.selectionStart).toBe(0);
+  expect(dirInput.selectionEnd).toBe("app.v1".length);
+  fireEvent.input(dirInput, { target: { value: "app.v2" } });
+  fireEvent.keyDown(dirInput, { key: "Enter" });
+  flush();
+  await waitFor(() =>
+    expect(onPathRenamed).toHaveBeenCalledWith(dottedDir, renamedDir, null),
+  );
+  expect(ipc.explorerRename).toHaveBeenCalledExactlyOnceWith(
+    "root-id",
+    dottedDir,
+    "app.v2",
+  );
+  expect(document.activeElement).toBe(tree);
+
+  fireEvent.contextMenu(tree);
+  flush();
+  await screen.findByRole("menuitem", { name: "Refresh" });
+  expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  flush();
+
+  const currentDirRow = view.getByRole("treeitem", { name: "app.v1" });
+  const currentFileRow = view.getByRole("treeitem", { name: "index.ts" });
+  fireEvent.click(currentDirRow);
+  fireEvent.click(currentFileRow, { shiftKey: true });
+  flush();
+  fireEvent.contextMenu(currentFileRow);
+  flush();
+  await screen.findByRole("menuitem", { name: "Copy Files" });
+  expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  flush();
+
+  fireEvent.click(currentDirRow);
+  fireEvent.dblClick(currentDirRow);
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+
+  fireEvent.click(currentFileRow);
+  fireEvent.dblClick(currentFileRow);
+  flush();
+  expect(view.getByRole("textbox", { name: "Rename" })).toBeTruthy();
+});
+
+it("triggers F2 rename only for a single selected item without modifiers", async () => {
+  const view = mount();
+  const dirRow = await view.findByRole("treeitem", { name: "src" });
+  const fileRow = view.getByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+
+  fireEvent.click(dirRow);
+  flush();
+  for (const init of [
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { repeat: true },
+  ]) {
+    expect(fireEvent.keyDown(tree, { key: "F2", ...init })).toBe(true);
+    flush();
+    expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+  }
+
+  expect(fireEvent.keyDown(tree, { key: "F2" })).toBe(false);
+  flush();
+  const dirInput = view.getByRole("textbox", {
+    name: "Rename",
+  }) as HTMLInputElement;
+  expect(dirInput.value).toBe("src");
+  fireEvent.keyDown(dirInput, { key: "Escape" });
+  flush();
+
+  fireEvent.click(fileRow, { shiftKey: true });
+  flush();
+  expect(fireEvent.keyDown(tree, { key: "F2" })).toBe(true);
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+
+  // Removing the anchored item shrinks multi-selection back to one item.
+  setNodes({
+    [root]: { ...empty, children: [folder] },
+    [folder]: node("src", "dir"),
+  });
+  flush();
+  expect(fireEvent.keyDown(tree, { key: "F2" })).toBe(false);
+  flush();
+  const remainingInput = view.getByRole("textbox", {
+    name: "Rename",
+  }) as HTMLInputElement;
+  expect(remainingInput.value).toBe("src");
+  fireEvent.keyDown(remainingInput, { key: "Escape" });
+  flush();
+
+  const outside = document.createElement("input");
+  document.body.append(outside);
+  outside.focus();
+  expect(fireEvent.keyDown(outside, { key: "F2" })).toBe(true);
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+  outside.remove();
+});
+
+it("keeps external focus on blur and recovers when a rename target disappears", async () => {
+  const renamed = `${root}/main.ts`;
+  ipc.explorerRename.mockResolvedValue(renamed);
+  const view = mount();
+  const fileRow = await view.findByRole("treeitem", { name: "index.ts" });
+  const tree = view.getByRole("tree");
+
+  const outside = document.createElement("button");
+  outside.type = "button";
+  document.body.append(outside);
+
+  fireEvent.click(fileRow);
+  flush();
+  fireEvent.keyDown(tree, { key: "F2" });
+  flush();
+  const input = view.getByRole("textbox", { name: "Rename" });
+  fireEvent.input(input, { target: { value: "main.ts" } });
+  outside.focus();
+  fireEvent.blur(input, { relatedTarget: outside });
+  flush();
+  await waitFor(() =>
+    expect(ipc.explorerRename).toHaveBeenCalledWith("root-id", file, "main.ts"),
+  );
+  expect(document.activeElement).toBe(outside);
+  outside.remove();
+
+  // Target removed while the context menu is open.
+  const currentFileRow = view.getByRole("treeitem", { name: "index.ts" });
+  fireEvent.contextMenu(currentFileRow);
+  flush();
+  const renameMenu = await screen.findByRole("menuitem", { name: "Rename" });
+  setNodes({
+    [root]: { ...empty, children: [folder] },
+    [folder]: node("src", "dir"),
+  });
+  flush();
+  fireEvent.click(renameMenu);
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+
+  // Tree remains interactive and clears edit if a rename target vanishes mid-edit.
+  const dirRow = view.getByRole("treeitem", { name: "src" });
+  fireEvent.click(dirRow);
+  flush();
+  fireEvent.keyDown(tree, { key: "F2" });
+  flush();
+  expect(view.getByRole("textbox", { name: "Rename" })).toBeTruthy();
+  setNodes({
+    [root]: { ...empty, children: [file] },
+    [file]: node("index.ts", "file"),
+  });
+  flush();
+  expect(view.queryByRole("textbox", { name: "Rename" })).toBeNull();
+  const restoredFile = view.getByRole("treeitem", { name: "index.ts" });
+  fireEvent.click(restoredFile);
+  flush();
+  expect(restoredFile.getAttribute("aria-selected")).toBe("true");
+});

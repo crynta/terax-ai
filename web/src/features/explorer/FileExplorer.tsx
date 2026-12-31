@@ -313,10 +313,16 @@ function Explorer(props: Props & { scope: Scope }) {
     scrollTo(path, true);
   }
 
-  function finishEdit(name?: string) {
+  function beginRename(path: string) {
+    if (!enabled() || !tree().entryIndices.has(path)) return;
+    setEdit({ path, kind: "rename" });
+    scrollTo(path);
+  }
+
+  function finishEdit(name?: string, restoreFocus = false) {
     const editing = edit();
     setEdit(null);
-    focusTree();
+    if (restoreFocus) focusTree();
     if (!editing || !name) return;
     if (editing.kind === "rename") {
       perform(async (id) => {
@@ -565,7 +571,17 @@ function Explorer(props: Props & { scope: Scope }) {
       );
       if (remaining.size !== currentSelection.size) setSelected(remaining);
       const selectedPath = untrack(anchor);
-      if (selectedPath && !remaining.has(selectedPath)) setAnchor(null);
+      if (selectedPath && !remaining.has(selectedPath))
+        setAnchor(remaining.size ? ([...remaining].at(-1) ?? null) : null);
+      const currentEdit = untrack(edit);
+      if (
+        currentEdit &&
+        (currentEdit.kind === "rename"
+          ? !indices.has(currentEdit.path)
+          : currentEdit.path !== untrack(root) &&
+            !indices.has(currentEdit.path))
+      )
+        setEdit(null);
       const activePath = active ? keyPath(active) : null;
       if (
         activePath !== lastActivePath &&
@@ -750,8 +766,7 @@ function Explorer(props: Props & { scope: Scope }) {
         const destination = directory ? path : parentDir(path, windows, root());
         item("New File", () => beginCreate(destination, false));
         item("New Folder", () => beginCreate(destination, true));
-        if (menu.target)
-          item("Rename", () => setEdit({ path, kind: "rename" }));
+        if (menu.target) item("Rename", () => beginRename(path), "F2");
         item(
           "Paste",
           () => paste(menu.target ? destination : null),
@@ -893,11 +908,21 @@ function Explorer(props: Props & { scope: Scope }) {
         if (isDirectory(row.path)) expand(row.path, !expanded().has(row.path));
         else props.onOpenFile(row.path);
         break;
-      case "F2":
-        if (!row || selected().size > 1) return;
-        setEdit({ path: row.path, kind: "rename" });
-        scrollTo(row.path);
+      case "F2": {
+        if (
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey ||
+          event.metaKey ||
+          event.repeat ||
+          selected().size !== 1
+        )
+          return;
+        const target = selected().values().next().value;
+        if (!target || !model.entryIndices.has(target)) return;
+        beginRename(target);
         break;
+      }
       case "Escape":
         if (!row || selected().size < 2) return;
         select(row.path);
@@ -994,8 +1019,7 @@ function Explorer(props: Props & { scope: Scope }) {
               else props.onOpenFile(row.path);
             }}
             onDblClick={() => {
-              if (!directory() && selected().size === 1)
-                setEdit({ path: row.path, kind: "rename" });
+              if (!directory() && selected().size === 1) beginRename(row.path);
             }}
             class={[
               "group flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-1.5 text-left text-[13px] transition-colors hover:bg-accent/70",
@@ -1038,6 +1062,7 @@ function Explorer(props: Props & { scope: Scope }) {
           {icon()}
           <InlineName
             initial={row.kind === "entry" ? name() : ""}
+            directory={directory()}
             placeholder={
               row.kind === "create"
                 ? row.directory
@@ -1045,8 +1070,8 @@ function Explorer(props: Props & { scope: Scope }) {
                   : "New file"
                 : undefined
             }
-            onCommit={finishEdit}
-            onCancel={() => finishEdit()}
+            onCommit={(next, restoreFocus) => finishEdit(next, restoreFocus)}
+            onCancel={(restoreFocus) => finishEdit(undefined, restoreFocus)}
           />
         </div>
       </Show>
