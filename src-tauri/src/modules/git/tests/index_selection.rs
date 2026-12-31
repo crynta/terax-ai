@@ -433,6 +433,29 @@ fn unstage_of_a_deleted_child_cannot_remove_a_staged_parent() {
 }
 
 #[test]
+fn unstage_moved_directory_when_a_file_reuses_its_name() {
+    let repo = crate::modules::git::testutil::TestRepo::new();
+    let from = "old/nested/file";
+    let to = "new/nested/file";
+    repo.write(from, "payload\n");
+    repo.commit_all("nested file");
+    repo.git(&["mv", "old", "new"]);
+    repo.write("old", "replacement\n");
+    repo.git(&["add", "--", "old"]);
+
+    let reset = |entries: &[UnstageEntry]| unstage(&repo.registry, &repo.path(), entries, &repo.ws);
+    let before = repo.git(&["ls-files", "-s", "-z"]);
+    assert!(reset(&[renamed(from, to)]).is_err());
+    assert_eq!(repo.git(&["ls-files", "-s", "-z"]), before);
+
+    reset(&[renamed(from, to), plain("old")]).unwrap();
+    assert!(repo.git(&["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(repo.staged(from), "payload\n");
+    assert_eq!(repo.read(to), "payload\n");
+    assert_eq!(repo.read("old"), "replacement\n");
+}
+
+#[test]
 fn unstage_rename_replacing_an_ancestor_preserves_other_staged_edits() {
     let repo = crate::modules::git::testutil::TestRepo::new();
     let from = "bundle/nested/file";
