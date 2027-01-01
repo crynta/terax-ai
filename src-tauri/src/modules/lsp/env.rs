@@ -41,9 +41,10 @@ pub fn set_configured_shell(shell: &str) -> bool {
         }
         *configured = path;
     }
+    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
     *ENV.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *TERMINAL.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    *WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *last = None;
     true
 }
 
