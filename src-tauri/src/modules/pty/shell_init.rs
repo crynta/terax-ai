@@ -159,16 +159,39 @@ mod launched_shell_tests {
     }
 }
 
+#[cfg(test)]
+static TEST_EXTRA_SHELLS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn allow_test_shell(path: &Path) {
+    TEST_EXTRA_SHELLS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(path.to_path_buf());
+}
+
 // Honor the override only if it matches an enumerated shell, so a tampered
 // setting can't spawn an arbitrary binary across the IPC boundary.
-fn sanitize_shell_override(shell: Option<String>) -> Option<String> {
+pub(crate) fn sanitize_shell_override(shell: Option<String>) -> Option<String> {
     let candidate = shell
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())?;
     let target = std::fs::canonicalize(&candidate).ok();
-    let allowed = list_shells().into_iter().any(|s| {
+    let mut allowed = list_shells().into_iter().any(|s| {
         s.path == candidate || (target.is_some() && std::fs::canonicalize(&s.path).ok() == target)
     });
+    #[cfg(test)]
+    {
+        allowed = allowed
+            || TEST_EXTRA_SHELLS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|path| {
+                    path.to_string_lossy() == candidate
+                        || (target.is_some() && std::fs::canonicalize(path).ok() == target)
+                });
+    }
     if allowed {
         Some(candidate)
     } else {

@@ -21,11 +21,12 @@ import type { LspDocHandle, LspRuntimeSession } from "./sessionController";
 
 type Preferences = Pick<
   Settings_Serialize,
-  "lspActivation" | "lspCustomServers"
+  "lspActivation" | "lspCustomServers" | "terminalShell"
 >;
 const emptyPreferences: Preferences = {
   lspActivation: {},
   lspCustomServers: [],
+  terminalShell: "",
 };
 
 function createLspRuntime(
@@ -40,6 +41,9 @@ function createLspRuntime(
     detected: {} as Record<string, string | null>,
   });
   const pending = new Map<string, Promise<string | null>>();
+  const detectedEpoch = new Map<string, number>();
+  const probed = new Set<string>();
+  let probeEpoch = 0;
   let controller:
     | Promise<
         ReturnType<
@@ -52,21 +56,31 @@ function createLspRuntime(
   const detect = (command: string, force = false) => {
     const current = pending.get(command);
     if (current) return force ? current : current.catch(() => null);
-    if (!force && Object.hasOwn(status.detected, command))
+    if (
+      !force &&
+      Object.hasOwn(status.detected, command) &&
+      detectedEpoch.get(command) === probeEpoch
+    )
       return Promise.resolve(status.detected[command]);
+    const epoch = probeEpoch;
+    probed.add(command);
     const handle = editorCommands
       .lspProbe(command, force)
       .catch((error: unknown) => {
-        if (force) throw error;
+        if (force && epoch === probeEpoch) throw error;
         return null;
       })
       .then((path) => {
+        if (epoch !== probeEpoch) return null;
+        detectedEpoch.set(command, epoch);
         setStatus((draft) => {
           draft.detected[command] = path;
         });
         return path;
       })
-      .finally(() => pending.delete(command));
+      .finally(() => {
+        if (pending.get(command) === handle) pending.delete(command);
+      });
     pending.set(command, handle);
     return handle;
   };
@@ -158,6 +172,26 @@ function createLspRuntime(
               .catch(service.reportStopFailure),
           );
       }
+    },
+  );
+
+  createEffect(
+    () => preferences().terminalShell,
+    (shell, previous) => {
+      if (previous === undefined || shell === previous) return;
+      // Rust probes follow the configured shell; cached and in-flight results
+      // belong to the old shell and must not stick after it changes.
+      probeEpoch += 1;
+      pending.clear();
+      setStatus((draft) => {
+        draft.detected = {};
+      });
+      const commands = [...probed];
+      const activation = preferences().lspActivation;
+      for (const id of Object.keys(activation)) {
+        if (activation[id] === "enabled") bumpGeneration(id);
+      }
+      for (const command of commands) void detect(command);
     },
   );
 

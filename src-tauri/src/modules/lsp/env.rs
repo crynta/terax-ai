@@ -65,14 +65,14 @@ pub fn set_configured_shell(shell: &str) -> bool {
 
 /// Only shells whose arguments match the capture below (`-l -i -c`) are used;
 /// other configured programs keep the login shell rather than failing it.
+/// The path must also pass the enumerated-shell allow-list used by terminal
+/// spawning, so an environment probe cannot execute an arbitrary binary.
 fn configured_shell(shell: &str) -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        let shell = shell.trim();
-        if shell.is_empty() {
-            return None;
-        }
-        let path = which::which(shell).ok()?;
+        let validated =
+            crate::modules::pty::shell_init::sanitize_shell_override(Some(shell.to_string()))?;
+        let path = PathBuf::from(validated);
         let name = path.file_name()?.to_str()?;
         matches!(
             name,
@@ -524,15 +524,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn configured_shell_accepts_known_shells_and_ignores_other_programs() {
+    fn configured_shell_accepts_enumerated_shells_and_ignores_other_programs() {
         let dir = tempfile::tempdir().unwrap();
         let fish = executable(dir.path(), "fish", "#!/bin/sh\n");
-        assert_eq!(configured_shell(fish.to_str().unwrap()), Some(fish));
+        assert_eq!(configured_shell(fish.to_str().unwrap()), None);
         let nu = executable(dir.path(), "nu", "#!/bin/sh\n");
         assert_eq!(configured_shell(nu.to_str().unwrap()), None);
         assert_eq!(configured_shell(""), None);
         assert_eq!(configured_shell("   "), None);
         assert_eq!(configured_shell("/nowhere/terax-no-such-shell"), None);
+        if let Some(shell) = crate::modules::pty::shell_init::list_shells()
+            .into_iter()
+            .find(|s| {
+                matches!(
+                    s.name.as_str(),
+                    "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "mksh"
+                )
+            })
+        {
+            assert_eq!(
+                configured_shell(&shell.path),
+                Some(PathBuf::from(&shell.path))
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -569,6 +583,7 @@ mod tests {
             "fish",
             "#!/bin/sh\nexport TERAX_TEST_SHELL=configured\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
         );
+        crate::modules::pty::shell_init::allow_test_shell(&fish);
 
         assert!(set_configured_shell(fish.to_str().unwrap()));
         assert_eq!(shell(), fish);
@@ -603,6 +618,8 @@ mod tests {
             "fish",
             "#!/bin/sh\nexport TERAX_TEST_SHELL=second\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
         );
+        crate::modules::pty::shell_init::allow_test_shell(&first);
+        crate::modules::pty::shell_init::allow_test_shell(&second);
 
         assert!(set_configured_shell(first.to_str().unwrap()));
         assert_eq!(
@@ -640,6 +657,8 @@ mod tests {
         let second_dir = dir.path().join("second");
         std::fs::create_dir_all(&second_dir).unwrap();
         let second = executable(&second_dir, "bash", "#!/bin/sh\n");
+        crate::modules::pty::shell_init::allow_test_shell(&first);
+        crate::modules::pty::shell_init::allow_test_shell(&second);
 
         assert!(set_configured_shell(first.to_str().unwrap()));
         let held = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -668,6 +687,7 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let first = executable(dir.path(), "bash", "#!/bin/sh\n");
+        crate::modules::pty::shell_init::allow_test_shell(&first);
 
         assert!(set_configured_shell(first.to_str().unwrap()));
         let held = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
