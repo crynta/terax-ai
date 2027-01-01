@@ -118,7 +118,8 @@ it("discards probe results from the previous shell", async () => {
   ).toBeDefined();
   expect(editorCommands.lspProbe).toHaveBeenCalledTimes(2);
   resolveOld(null);
-  await Promise.resolve();
+  // Let the stale probe's .catch().then() continuations finish before checking.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   flush();
   expect(
     await ui.findByRole("button", { name: "Enable TypeScript LSP" }),
