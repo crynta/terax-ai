@@ -1,14 +1,15 @@
-import { IS_MAC } from "@/core/platform";
-import { toast } from "@/ui/toast";
 import { App } from "@/app/App";
 import {
   type ClosePlan,
   commands,
-  type Welcome,
   type UpdaterStatus_Serialize,
+  type Welcome,
 } from "@/core/commands";
+import { IS_MAC } from "@/core/platform";
 import { commands as keys } from "@/core/settingsBindings";
 import { useTopic } from "@/core/state";
+import type { StateValue } from "@/core/stream";
+import { toast } from "@/ui/toast";
 import {
   cleanup,
   fireEvent,
@@ -788,6 +789,93 @@ it("masks the shared terminal canvas in the same update that reveals the editor"
     );
     expect(canvas.style.visibility).toBe("visible");
   }
+});
+
+it("keeps an inactive editor pane mounted so embedded previews keep state", () => {
+  const [selected, select] = createSignal(3);
+  const tabs: readonly StateValue[] = [
+    {
+      id: 1,
+      kind: "terminal",
+      title: "Shell",
+      activeLeafId: 1,
+      tree: { kind: "leaf", id: 1, cwd: "/work", slotId: null },
+      cold: false,
+    },
+    {
+      kind: "editor",
+      id: 3,
+      title: "doc.pdf",
+      path: "/work/doc.pdf",
+      cold: false,
+    },
+  ];
+  vi.mocked(useTopic).mockImplementation((name) => {
+    if (name === "workspace")
+      return {
+        value: {
+          activeId: "a",
+          spaces: [
+            { id: "a", name: "Project", root: "/work", env: { kind: "local" } },
+          ],
+        },
+      };
+    if (name === "space:a")
+      return {
+        get value() {
+          return { tabs, activeTabId: selected(), tabMru: [3, 1] };
+        },
+      };
+    return {};
+  });
+  const ui = render(() => (
+    <App
+      registry={{
+        terminal: () => null,
+        editor: () => (
+          <iframe title="doc.pdf" src="asset://localhost/work/doc.pdf" />
+        ),
+      }}
+    />
+  ));
+
+  const frame = () => {
+    const iframe = ui.container.querySelector<HTMLIFrameElement>(
+      'iframe[title="doc.pdf"]',
+    );
+    if (!iframe) throw new Error("Missing PDF preview iframe");
+    return iframe;
+  };
+  const initialFrame = frame();
+  expect(initialFrame.getAttribute("src")).toBe(
+    "asset://localhost/work/doc.pdf",
+  );
+  const panel = () =>
+    frame().closest("[data-active-panel]") as HTMLElement | null;
+
+  select(1);
+  flush();
+  expect(frame()).toBe(initialFrame);
+  expect(initialFrame.isConnected).toBe(true);
+  expect(initialFrame.getAttribute("src")).toBe(
+    "asset://localhost/work/doc.pdf",
+  );
+  expect(panel()?.getAttribute("data-active-panel")).toBe("false");
+  expect(panel()?.getAttribute("aria-hidden")).toBe("true");
+  expect(panel()?.hasAttribute("inert")).toBe(true);
+  expect(panel()?.hidden).toBe(false);
+  expect(panel()?.style.visibility).toBe("hidden");
+
+  select(3);
+  flush();
+  expect(frame()).toBe(initialFrame);
+  expect(initialFrame.isConnected).toBe(true);
+  expect(initialFrame.getAttribute("src")).toBe(
+    "asset://localhost/work/doc.pdf",
+  );
+  expect(panel()?.getAttribute("data-active-panel")).toBe("true");
+  expect(panel()?.hasAttribute("inert")).toBe(false);
+  expect(panel()?.style.visibility).toBe("");
 });
 
 it("routes real palette selections to the focused terminal and registered explorer", async () => {

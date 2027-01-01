@@ -1,7 +1,7 @@
 import { reportError } from "@/app/close";
+import { folderChanges } from "@/app/folderChanges";
 import { NewFileDialog } from "@/app/NewFileDialog";
 import { providerAvailability } from "@/app/providerAvailability";
-import { folderChanges } from "@/app/folderChanges";
 import { repositorySummary } from "@/app/repositorySummary";
 import {
   AfterFirstShow,
@@ -14,25 +14,24 @@ import {
 import { createTabSwitcher, TabSwitcherHud } from "@/app/TabSwitcher";
 import { installThemeEditing } from "@/app/theme-editing/themeEditBridge";
 import { createWindowLifecycle } from "@/app/windowLifecycle";
+import { markTabs } from "@/core/attention";
 import {
   type AgentEntity_Serialize,
-  type Card,
   type Attachment,
   type Attention_Serialize,
+  type Card,
   commands,
   type Notice_Serialize,
   type OpenTab_Deserialize,
   type PaneAction_Deserialize,
   type Settings_Serialize,
-  type Tab_Serialize,
   type Tab,
+  type Tab_Serialize,
   type UpdaterSnapshot_Serialize,
   type WorkspaceCommand_Deserialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { markTabs } from "@/core/attention";
 import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
-import { toast } from "@/ui/toast";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { workspaceTopics } from "@/core/workspace";
 import { createAgentDecisionReadiness, loadUsageChip } from "@/features/agents";
@@ -48,13 +47,13 @@ import { LspProvider, loadLspStatusPill } from "@/features/lsp";
 import { loadWorkspacePalette } from "@/features/palette";
 import {
   capturePaneBounds,
-  paneLeafIds,
   createEditorOpener,
   createPaneRuntime,
   PaneContent,
   type PaneContentData,
   type PaneContentRegistry,
   PaneTree,
+  paneLeafIds,
 } from "@/features/panes";
 import {
   CardHeaders,
@@ -63,26 +62,26 @@ import {
 } from "@/features/panes/WorkspaceCards";
 import { previewRegistry } from "@/features/preview";
 import {
+  closeReview,
+  loadReviewCard,
+  reviewDoor,
+  reviewTarget,
+} from "@/features/review";
+import {
   installShortcuts,
   type ShortcutHandlers,
   shellShortcutDisabled,
   shortcutLabel,
   tabDigit,
 } from "@/features/shortcuts";
-import {
-  closeReview,
-  loadReviewCard,
-  reviewDoor,
-  reviewTarget,
-} from "@/features/review";
 import { createSidebar, Sidebar } from "@/features/sidebar";
 import { SpaceSwitcher } from "@/features/spaces";
 import { StatusBar } from "@/features/statusbar";
 import {
   loadAgentLauncher,
   TabBar,
-  workspaceTabs,
   workspaceDirectory,
+  workspaceTabs,
 } from "@/features/tabs";
 import type { createTerminalFeature } from "@/features/terminal";
 import {
@@ -92,6 +91,7 @@ import {
 import { loadUpdaterNotice } from "@/features/updater";
 import { loadWelcome } from "@/features/welcome";
 import { Dialog } from "@/ui/dialog";
+import { toast } from "@/ui/toast";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
@@ -1228,36 +1228,54 @@ export function App(props: {
                   render={(card) => bar(false, undefined, card)}
                 />
                 <For each={panels()} keyed={(tab) => tab.id}>
-                  {(tab) => (
-                    <Show when={!tab().cold || cards.shown(tab().id)}>
-                      <div
-                        data-active-panel={String(tab().id === active()?.id)}
-                        data-card={tab().id}
-                        class="card-content"
-                        hidden={!cards.shown(tab().id)}
-                        style={cardStyle(cards.rect(tab().id))}
-                        onPointerDown={() => focusCard(tab().id)}
-                        onFocusIn={() => focusCard(tab().id)}
-                      >
+                  {(tab) => {
+                    const shown = () => cards.shown(tab().id);
+                    // Keep the last rect for a hidden card so an embedded
+                    // preview keeps its layout instead of collapsing to zero.
+                    let lastRect: ReturnType<typeof cardStyle>;
+                    const style = () => {
+                      const rect = cardStyle(cards.rect(tab().id));
+                      if (rect) lastRect = rect;
+                      return shown()
+                        ? rect
+                        : {
+                            ...lastRect,
+                            visibility: "hidden" as const,
+                            pointerEvents: "none" as const,
+                          };
+                    };
+                    return (
+                      <Show when={!tab().cold || shown()}>
                         <div
-                          class={[
-                            "card-body",
-                            tab().kind === "terminal" && "card-terminal",
-                          ]}
+                          data-active-panel={String(tab().id === active()?.id)}
+                          data-card={tab().id}
+                          class="card-content"
+                          aria-hidden={!shown() ? "true" : undefined}
+                          inert={!shown()}
+                          style={style()}
+                          onPointerDown={() => focusCard(tab().id)}
+                          onFocusIn={() => focusCard(tab().id)}
                         >
-                          <PaneTree
-                            tab={tab()}
-                            visible={cards.shown(tab().id)}
-                            focused={active()?.id === tab().id}
-                            registry={registry}
-                            runtime={paneRuntime}
-                            onError={reportError}
-                            onVisibleLeavesChanged={visibleLeaves}
-                          />
+                          <div
+                            class={[
+                              "card-body",
+                              tab().kind === "terminal" && "card-terminal",
+                            ]}
+                          >
+                            <PaneTree
+                              tab={tab()}
+                              visible={shown()}
+                              focused={active()?.id === tab().id}
+                              registry={registry}
+                              runtime={paneRuntime}
+                              onError={reportError}
+                              onVisibleLeavesChanged={visibleLeaves}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    </Show>
-                  )}
+                      </Show>
+                    );
+                  }}
                 </For>
               </div>
               <WorkspaceInputBar
