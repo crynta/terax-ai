@@ -32,6 +32,10 @@ static CONFIGURED_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// cached probe results.
 pub fn set_configured_shell(shell: &str) -> bool {
     let path = configured_shell(shell);
+    // Wait for any in-flight wider-PATH capture before comparing or storing the
+    // shell, so a concurrent call for the same shell only returns early once
+    // the previous change has invalidated the cached environment.
+    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
     {
         let mut configured = CONFIGURED_SHELL
             .lock()
@@ -41,7 +45,6 @@ pub fn set_configured_shell(shell: &str) -> bool {
         }
         *configured = path;
     }
-    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
     *ENV.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *TERMINAL.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *last = None;
@@ -610,6 +613,37 @@ mod tests {
                 .map(String::as_str),
             Some("second")
         );
+
+        assert!(set_configured_shell(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_change_waits_for_invalidation_before_taking_effect() {
+        let _guard = CONFIGURED_SHELL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let first = executable(dir.path(), "bash", "#!/bin/sh\n");
+        let second_dir = dir.path().join("second");
+        std::fs::create_dir_all(&second_dir).unwrap();
+        let second = executable(&second_dir, "bash", "#!/bin/sh\n");
+
+        assert!(set_configured_shell(first.to_str().unwrap()));
+        let held = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = second.clone();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(set_configured_shell(target.to_str().unwrap()));
+        });
+        // While a wider-PATH capture holds the lock, the change waits and the
+        // old shell stays visible instead of being accepted as already set.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(shell(), first);
+        drop(held);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        handle.join().unwrap();
+        assert_eq!(shell(), second);
 
         assert!(set_configured_shell(""));
     }
