@@ -2,7 +2,8 @@
 //! typescript-language-server need the user's PATH themselves to find
 //! `node`. Capture the login shell env once, reuse for detect and spawn.
 //! What it does not know is looked up in the PATH of an interactive shell:
-//! many installers write only to `.zshrc` or `.bashrc`.
+//! many installers write only to `.zshrc` or `.bashrc`. When Terax is
+//! configured to use another shell, that shell is the one asked.
 
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -20,6 +21,55 @@ const TERMINAL_AGE: Duration = Duration::from_secs(30);
 
 type Env = Arc<HashMap<String, String>>;
 static ENV: Mutex<Option<Env>> = Mutex::new(None);
+static TERMINAL: Mutex<Option<(Instant, Env)>> = Mutex::new(None);
+static WIDER_PATH_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static CONFIGURED_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Remembers the shell Terax opens terminals with (Settings →
+/// `terminalShell`), so environment probes ask the same shell instead of the
+/// login shell. Blank, missing or non-interactive programs keep the login
+/// shell. Returns whether the configured shell changed, so callers can drop
+/// cached probe results.
+pub fn set_configured_shell(shell: &str) -> bool {
+    let path = configured_shell(shell);
+    {
+        let mut configured = CONFIGURED_SHELL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *configured == path {
+            return false;
+        }
+        *configured = path;
+    }
+    *ENV.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *TERMINAL.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    true
+}
+
+/// Only shells whose arguments match the capture below (`-l -i -c`) are used;
+/// other configured programs keep the login shell rather than failing it.
+fn configured_shell(shell: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let shell = shell.trim();
+        if shell.is_empty() {
+            return None;
+        }
+        let path = which::which(shell).ok()?;
+        let name = path.file_name()?.to_str()?;
+        matches!(
+            name,
+            "zsh" | "bash" | "fish" | "sh" | "dash" | "ksh" | "mksh"
+        )
+        .then_some(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = shell;
+        None
+    }
+}
 
 /// Empty on Windows (full user env is inherited there) or if capture failed.
 pub fn server_env_overlay() -> Env {
@@ -36,18 +86,43 @@ fn login_env() -> HashMap<String, String> {
 
 #[cfg(unix)]
 fn login_env() -> HashMap<String, String> {
-    capture(&shell(), &["-l", "-c"], |_| {}).unwrap_or_else(|| {
+    capture_shell(&["-l", "-c"], |_| {}).unwrap_or_else(|| {
         log::warn!("lsp: login shell env capture failed, using process env");
         HashMap::new()
     })
+}
+
+/// Runs `capture` with `shell` first, falling back to `login` when the
+/// configured shell is unavailable or does not answer.
+#[cfg(unix)]
+fn capture_with_fallback(
+    shell: &Path,
+    login: &Path,
+    flags: &[&str],
+    prepare: impl Fn(&mut std::process::Command) + Copy,
+) -> Option<HashMap<String, String>> {
+    capture(shell, flags, prepare).or_else(|| {
+        (login != shell)
+            .then(|| capture(login, flags, prepare))
+            .flatten()
+    })
+}
+
+/// Runs `capture` with the configured shell first, falling back to the login
+/// shell when it is unavailable or does not answer.
+#[cfg(unix)]
+fn capture_shell(
+    flags: &[&str],
+    prepare: impl Fn(&mut std::process::Command) + Copy,
+) -> Option<HashMap<String, String>> {
+    capture_with_fallback(&shell(), &login_shell(), flags, prepare)
 }
 
 /// What a program gets when the person starts it by hand in a new terminal: also
 /// what only an interactive shell sets. For sessions they open in a pane, never
 /// for programs Terax runs by itself. Empty on Windows, where it is inherited.
 pub fn terminal_env() -> Env {
-    static LAST: Mutex<Option<(Instant, Env)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = TERMINAL.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((at, env)) = &*last {
         if at.elapsed() < TERMINAL_AGE {
             return env.clone();
@@ -65,8 +140,8 @@ fn read_terminal_env() -> HashMap<String, String> {
 
 #[cfg(unix)]
 fn read_terminal_env() -> HashMap<String, String> {
-    let read = |flags: &[&str]| {
-        capture(&shell(), flags, |cmd| {
+    let read = |shell: &Path, flags: &[&str]| {
+        capture(shell, flags, |cmd| {
             for (key, value) in crate::modules::workspace::appimage_env_overrides() {
                 match value {
                     Some(value) => cmd.env(key, value),
@@ -75,10 +150,16 @@ fn read_terminal_env() -> HashMap<String, String> {
             }
         })
     };
+    let shell = shell();
     // Something in the interactive files can hang without a terminal.
-    let mut env = read(&["-l", "-i", "-c"])
-        .or_else(|| read(&["-l", "-c"]))
-        .unwrap_or_default();
+    let mut env = read(&shell, &["-l", "-i", "-c"]).or_else(|| read(&shell, &["-l", "-c"]));
+    if env.is_none() {
+        let login = login_shell();
+        if login != shell {
+            env = read(&login, &["-l", "-i", "-c"]).or_else(|| read(&login, &["-l", "-c"]));
+        }
+    }
+    let mut env = env.unwrap_or_default();
     env.retain(|key, _| !belongs_to_the_shell(key));
     env
 }
@@ -125,8 +206,7 @@ fn find(command: &str) -> Option<PathBuf> {
 /// than `fresh` ago. Only its PATH is taken: other variables of an interactive
 /// shell, such as keys, are not for programs that Terax starts.
 fn look_further(fresh: Duration) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
     if last.is_some_and(|at| at.elapsed() < fresh) {
         return;
     }
@@ -163,6 +243,15 @@ fn join(first: &str, second: &str) -> String {
 
 #[cfg(unix)]
 fn shell() -> PathBuf {
+    CONFIGURED_SHELL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(login_shell)
+}
+
+#[cfg(unix)]
+fn login_shell() -> PathBuf {
     std::env::var_os("SHELL")
         .filter(|shell| !shell.is_empty())
         .map_or_else(|| "/bin/sh".into(), PathBuf::from)
@@ -170,7 +259,7 @@ fn shell() -> PathBuf {
 
 #[cfg(unix)]
 fn wider_path() -> Option<String> {
-    let path = capture(&shell(), &["-l", "-i", "-c"], |_| {})?.remove("PATH");
+    let path = capture_shell(&["-l", "-i", "-c"], |_| {})?.remove("PATH");
     if path.is_none() {
         log::warn!("lsp: the interactive shell has no PATH");
     }
@@ -317,6 +406,10 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
+    /// Tests that swap the process-wide configured shell take turns.
+    #[cfg(unix)]
+    static CONFIGURED_SHELL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn folders_keep_their_order_and_appear_once() {
         let path = |folders: &[&str]| {
@@ -402,5 +495,121 @@ mod tests {
         let missing = Path::new("/nowhere/shell");
         assert!(capture(missing, &["-l", "-c"], |_| {}).is_none());
         assert!(capture(Path::new("/usr/bin/true"), &["-l", "-c"], |_| {}).is_none());
+    }
+
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str, content: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_shell_accepts_known_shells_and_ignores_other_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let fish = executable(dir.path(), "fish", "#!/bin/sh\n");
+        assert_eq!(configured_shell(fish.to_str().unwrap()), Some(fish));
+        let nu = executable(dir.path(), "nu", "#!/bin/sh\n");
+        assert_eq!(configured_shell(nu.to_str().unwrap()), None);
+        assert_eq!(configured_shell(""), None);
+        assert_eq!(configured_shell("   "), None);
+        assert_eq!(configured_shell("/nowhere/terax-no-such-shell"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_configured_shell_falls_back_to_the_login_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = executable(dir.path(), "fish", "#!/bin/sh\nexit 1\n");
+        let env = capture_with_fallback(&broken, Path::new("/bin/sh"), &["-l", "-c"], |_| {})
+            .expect("the login shell answers when the configured shell fails");
+        assert!(env.contains_key("PATH"));
+
+        let working = executable(
+            dir.path(),
+            "bash",
+            "#!/bin/sh\nexport TERAX_TEST_SHELL=configured\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
+        );
+        let env = capture_with_fallback(&working, Path::new("/bin/sh"), &["-l", "-c"], |_| {})
+            .expect("the configured shell answers");
+        assert_eq!(
+            env.get("TERAX_TEST_SHELL").map(String::as_str),
+            Some("configured")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_configured_shell_provides_the_probed_environment() {
+        let _guard = CONFIGURED_SHELL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let fish = executable(
+            dir.path(),
+            "fish",
+            "#!/bin/sh\nexport TERAX_TEST_SHELL=configured\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
+        );
+
+        assert!(set_configured_shell(fish.to_str().unwrap()));
+        assert_eq!(shell(), fish);
+        let env = capture(&shell(), &["-l", "-c"], |_| {}).unwrap();
+        assert_eq!(
+            env.get("TERAX_TEST_SHELL").map(String::as_str),
+            Some("configured")
+        );
+
+        assert!(set_configured_shell(""));
+        assert_ne!(shell(), fish);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_the_configured_shell_drops_the_cached_environment() {
+        let _guard = CONFIGURED_SHELL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let first_dir = dir.path().join("first");
+        std::fs::create_dir_all(&first_dir).unwrap();
+        let first = executable(
+            &first_dir,
+            "fish",
+            "#!/bin/sh\nexport TERAX_TEST_SHELL=first\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
+        );
+        let second_dir = dir.path().join("second");
+        std::fs::create_dir_all(&second_dir).unwrap();
+        let second = executable(
+            &second_dir,
+            "fish",
+            "#!/bin/sh\nexport TERAX_TEST_SHELL=second\nprintf %s __TERAX_ENV__\n/usr/bin/env -0\nprintf %s __TERAX_ENV__\n",
+        );
+
+        assert!(set_configured_shell(first.to_str().unwrap()));
+        assert_eq!(
+            server_env_overlay()
+                .get("TERAX_TEST_SHELL")
+                .map(String::as_str),
+            Some("first")
+        );
+        assert!(!set_configured_shell(first.to_str().unwrap()));
+        assert_eq!(
+            server_env_overlay()
+                .get("TERAX_TEST_SHELL")
+                .map(String::as_str),
+            Some("first")
+        );
+        assert!(set_configured_shell(second.to_str().unwrap()));
+        assert_eq!(
+            server_env_overlay()
+                .get("TERAX_TEST_SHELL")
+                .map(String::as_str),
+            Some("second")
+        );
+
+        assert!(set_configured_shell(""));
     }
 }
