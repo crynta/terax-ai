@@ -24,6 +24,9 @@ static ENV: Mutex<Option<Env>> = Mutex::new(None);
 static TERMINAL: Mutex<Option<(Instant, Env)>> = Mutex::new(None);
 static WIDER_PATH_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static CONFIGURED_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Serializes actual shell changes with each other, without making unchanged
+/// calls wait for an in-flight wider-PATH capture.
+static CONFIGURED_SHELL_SETTER: Mutex<()> = Mutex::new(());
 
 /// Remembers the shell Terax opens terminals with (Settings →
 /// `terminalShell`), so environment probes ask the same shell instead of the
@@ -32,19 +35,28 @@ static CONFIGURED_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// cached probe results.
 pub fn set_configured_shell(shell: &str) -> bool {
     let path = configured_shell(shell);
-    // Wait for any in-flight wider-PATH capture before comparing or storing the
-    // shell, so a concurrent call for the same shell only returns early once
-    // the previous change has invalidated the cached environment.
-    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
+    // Only a change takes the setter lock: an unchanged shell returns at once
+    // instead of waiting for a capture holding WIDER_PATH_AT. A concurrent call
+    // for the same new shell still waits here until the previous change has
+    // invalidated the cached environment.
+    let _setter = CONFIGURED_SHELL_SETTER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     {
-        let mut configured = CONFIGURED_SHELL
+        let configured = CONFIGURED_SHELL
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if *configured == path {
             return false;
         }
-        *configured = path;
     }
+    // Wait for any in-flight wider-PATH capture before storing the new shell
+    // and clearing the caches, so an old capture cannot repopulate them after
+    // invalidation.
+    let mut last = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
+    *CONFIGURED_SHELL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = path;
     *ENV.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *TERMINAL.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *last = None;
@@ -644,6 +656,34 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
         handle.join().unwrap();
         assert_eq!(shell(), second);
+
+        assert!(set_configured_shell(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_shell_does_not_wait_for_an_in_flight_capture() {
+        let _guard = CONFIGURED_SHELL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let first = executable(dir.path(), "bash", "#!/bin/sh\n");
+
+        assert!(set_configured_shell(first.to_str().unwrap()));
+        let held = WIDER_PATH_AT.lock().unwrap_or_else(PoisonError::into_inner);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = first.clone();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(set_configured_shell(target.to_str().unwrap()));
+        });
+        // The unchanged setting is answered without waiting for the capture.
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)).ok(),
+            Some(false)
+        );
+        drop(held);
+        handle.join().unwrap();
+        assert_eq!(shell(), first);
 
         assert!(set_configured_shell(""));
     }
