@@ -544,6 +544,11 @@ pub async fn pty_open(
         .try_state::<ControlState>()
         .ok_or("control state is unavailable")?;
     let app = webview.app_handle().clone();
+    // Environment probes (servers, resumed agents) follow the shell this
+    // terminal opens with; drop cached probes when it changes here first.
+    if crate::modules::lsp::env::set_configured_shell(shell.as_deref().unwrap_or("")) {
+        crate::modules::lsp::clear_binary_probes(&app);
+    }
     // A Windows helper cannot execute inside WSL without explicit path and
     // network translation. Do not inject credentials for a broken command.
     let control_env = if workspace.is_wsl() {

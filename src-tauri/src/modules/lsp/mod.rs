@@ -8,9 +8,34 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use tauri::ipc::{Channel, Response};
 use tauri::Manager;
+use terax_state::settings_store::SettingsStore;
 
 use crate::modules::workspace::{authorize_spawn_cwd, WorkspaceEnv, WorkspaceRegistry};
 use session::LspSession;
+
+/// Clears every cached binary probe so a shell change is picked up even when
+/// another entry point (`pty_open`, `lsp_detect`, `lsp_spawn`) changed the
+/// shell first.
+pub(crate) fn clear_binary_probes(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<LspState>() {
+        state.clear_binary_probes();
+    }
+}
+
+/// Asks the environment probes the shell Terax is configured to open, so a
+/// server installed only in that shell's startup files is found. Returns
+/// whether the shell changed, meaning cached probe results are stale.
+fn apply_settings_shell(app: &tauri::AppHandle) -> bool {
+    let Some(store) = app.try_state::<SettingsStore>() else {
+        return false;
+    };
+    let shell = store.read_settings(|settings| settings.terminal_shell.clone());
+    let changed = env::set_configured_shell(&shell);
+    if changed {
+        clear_binary_probes(app);
+    }
+    changed
+}
 
 const MAX_SESSIONS_PER_PRESET: usize = 4;
 
@@ -47,6 +72,13 @@ impl Default for LspState {
 }
 
 impl LspState {
+    fn clear_binary_probes(&self) {
+        self.binary_probes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     fn reserve(&self, id: u32, owner: String, identity: Option<Identity>) -> Result<(), String> {
         let mut sessions = self.sessions.write().unwrap();
         if let Some(identity) = &identity {
@@ -151,7 +183,8 @@ pub fn lsp_host_pid() -> u32 {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn lsp_detect(command: String) -> Option<String> {
+pub async fn lsp_detect(app: tauri::AppHandle, command: String) -> Option<String> {
+    apply_settings_shell(&app);
     tauri::async_runtime::spawn_blocking(move || resolve_binary_path(&command))
         .await
         .ok()
@@ -165,6 +198,7 @@ fn resolve_binary_path(command: &str) -> Option<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) -> Option<String> {
+    apply_settings_shell(&app);
     let probe = app
         .state::<LspState>()
         .binary_probes
@@ -207,6 +241,7 @@ pub async fn lsp_spawn(
     if workspace.is_wsl() {
         return Err("lsp: WSL workspaces are not supported yet".into());
     }
+    apply_settings_shell(&app);
     let root = authorize_spawn_cwd(&registry, Some(root.as_str()), &workspace)?
         .ok_or("lsp: workspace root is required")?;
 
@@ -320,6 +355,19 @@ mod ownership_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_binary_probes_drops_cached_results() {
+        let state = LspState::default();
+        let probe: BinaryProbe = Arc::new(Mutex::new(Some(None)));
+        state
+            .binary_probes
+            .lock()
+            .unwrap()
+            .insert("gopls".to_owned(), probe);
+        state.clear_binary_probes();
+        assert!(state.binary_probes.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn resolve_root_finds_nearest_marker() {

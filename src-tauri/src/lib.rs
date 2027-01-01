@@ -666,6 +666,10 @@ pub fn run() {
                 .state::<modules::state_stream::StateStream>()
                 .publisher();
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
+            let terminal_shell = _app
+                .state::<SettingsStore>()
+                .read_settings(|settings| settings.terminal_shell.clone());
+            lsp::env::set_configured_shell(&terminal_shell);
             if _app
                 .state::<SettingsStore>()
                 .read_settings(|settings| settings.restore_window_state)
